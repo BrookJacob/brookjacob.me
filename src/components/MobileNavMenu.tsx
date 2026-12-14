@@ -16,6 +16,8 @@ interface MobileNavMenuProps {
 }
 
 export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'root' }) => {
+  const isPrintsNav = activeDomain === 'prints' || activeDomain === 'bio';
+
   return (
     <Dialog.Root>
       <Dialog.Trigger asChild>
@@ -46,7 +48,7 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                 <Dialog.Description className="text-xs text-paper-muted dark:text-carbon-muted mt-1">
                   {activeDomain === 'code'
                     ? 'Developer Showcase'
-                    : activeDomain === 'prints'
+                    : isPrintsNav
                       ? 'Printmaking Studio'
                       : 'Printmaker & Developer'}
                 </Dialog.Description>
@@ -108,7 +110,7 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                     <span className="text-xs font-mono opacity-60">&rarr;</span>
                   </a>
                 </>
-              ) : activeDomain === 'prints' ? (
+              ) : isPrintsNav ? (
                 <>
                   <a
                     href={DOMAINS.portal}
@@ -120,7 +122,11 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.prints}
-                    className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent"
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
+                      activeDomain === 'prints'
+                        ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
+                        : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+                    }`}
                   >
                     <span>Prints</span>
                     <span className="text-xs font-mono opacity-60">Gallery</span>
@@ -128,7 +134,11 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.bio}
-                    className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20"
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
+                      activeDomain === 'bio'
+                        ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
+                        : 'border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+                    }`}
                   >
                     <span>Bio</span>
                     <span className="text-xs font-mono opacity-60">About</span>
@@ -193,10 +203,7 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.bio}
-                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'bio'
-                        ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
-                        : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-                      }`}
+                    className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20"
                   >
                     <span>Bio</span>
                     <span className="text-xs font-mono opacity-60">About</span>
