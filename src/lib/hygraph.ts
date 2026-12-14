@@ -8,6 +8,7 @@
 
 import { GraphQLClient } from 'graphql-request';
 import type { Artwork, BlogPost, Project, Print, Article } from './types';
+import { PROJECT_CASE_STUDIES } from './projectCaseStudies';
 import { getEnvVar } from './env';
 
 /**
@@ -23,32 +24,35 @@ const MOCK_PROJECTS: Project[] = [
   {
     id: 'proj-1',
     slug: 'able-roadmap',
-    title: 'ABLE — Daily Momentum Coach & Life Roadmap Workspace',
-    description: 'All-in-one daily momentum workspace helping users manage schedules, organize tasks, build healthy habits, track finances, and leverage AI workspace coaching.',
-    longDescription: 'Engineered as a full-stack SaaS platform featuring gamified habit tracking, digital passport badges, interactive courses, AI coaching assistant, and integrated budgeting/banking tools.',
-    techStack: ['React', 'TypeScript', 'Node.js', 'Tailwind CSS', 'AI Chat', 'SaaS Architecture'],
+    title: 'ABLE — Multi-Tenant K–12 Student Orchestration Platform',
+    description: 'Multi-tenant K–12 student readiness, check-in, and life-skill platform built with single-project Identity Platform tenancy, per-district Firestore isolation, zero-touch Terraform provisioning, Google Classroom sync, Plaid, and Firebase Genkit AI.',
+    longDescription: 'Architected as a multi-tenant K–12 SaaS platform (Able SOE) featuring zero-touch Terraform district provisioning, per-district native Firestore databases, role-branched React 19 workflows, Google Workspace/Classroom sync, server-isolated Plaid integration, and Zod-validated Genkit AI flows.',
+    techStack: ['React 19', 'TypeScript', 'Firebase', 'Firestore', 'Terraform IaC', 'Genkit AI', 'Plaid'],
     liveUrl: 'https://ableroadmap.com',
     featured: true,
+    caseStudy: PROJECT_CASE_STUDIES['able-roadmap'],
   },
   {
     id: 'proj-2',
     slug: 'satori-trailheads',
     title: 'Satori Trailheads — Mentored Experiential Adventure Platform',
-    description: 'Web platform powering mentored outdoor leadership experiences, custom trailheads, and developmental pathways for youth and young adults.',
-    longDescription: 'Interactive web platform providing program discovery, custom pathway planning, video hero media integration, and inquiry management for wilderness leadership programs.',
-    techStack: ['React', 'TypeScript', 'Netlify', 'Tailwind CSS', 'Video Media API'],
+    description: 'Production web platform powering mentored outdoor leadership programs for teens and young adults, featuring age-grouped pathway discovery, Netlify Image CDN media optimization, and spam-hardened guardian/participant intake.',
+    longDescription: 'Built with React Router v7, TypeScript, Radix UI primitives, and Netlify Edge/Forms infrastructure to deliver accessible program discovery, compressed video storytelling, and zero-backend family application intake.',
+    techStack: ['React Router v7', 'TypeScript', 'Radix UI', 'Vite', 'Netlify', 'Netlify Forms'],
     liveUrl: 'https://satoritrailheads.com',
     featured: true,
+    caseStudy: PROJECT_CASE_STUDIES['satori-trailheads'],
   },
   {
     id: 'proj-3',
     slug: 'hygraph-astro-monorepo',
-    title: 'Multi-Domain Astro Portfolio & CMS Monorepo Core',
-    description: 'High-performance SSG portfolio monorepo bridging printmaking artwork with technical dev logs.',
-    longDescription: 'Engineered with Astro SSG, Radix UI dialog primitives, Tailwind CSS design system tokens, and automated deployment via GitHub Actions repository dispatches to Firebase Hosting.',
-    techStack: ['Astro', 'TypeScript', 'React', 'Tailwind CSS', 'Radix UI', 'Firebase'],
+    title: 'Multi-Domain Astro Portfolio & CMS Monorepo',
+    description: 'Single-repository Astro 7 SSG platform compiling into 3 isolated Firebase Hosting domains, powered by Hygraph GraphQL webhooks, automated Sharp BlurHash Cloud Functions, Firestore community voting, and GitHub Actions CI/CD.',
+    longDescription: 'Engineered with Astro 7 SSG, React interactive islands, Tailwind CSS v4 design tokens, Radix UI primitives, Firebase Cloud Functions v2, Firestore, and automated multi-target deployments via GitHub Actions.',
+    techStack: ['Astro 7', 'TypeScript', 'React', 'Tailwind CSS v4', 'Hygraph CMS', 'Firebase', 'GitHub Actions'],
     githubUrl: 'https://github.com/brookjacob/brookjacob.me',
     featured: true,
+    caseStudy: PROJECT_CASE_STUDIES['hygraph-astro-monorepo'],
   },
   {
     id: 'proj-4',
@@ -351,6 +355,7 @@ export async function getAllProjects(): Promise<Project[]> {
       techStack: art.techStack || ['TypeScript', 'Astro', 'React'],
       githubUrl: art.repoUrl || undefined,
       featured: true,
+      caseStudy: PROJECT_CASE_STUDIES[art.slug],
     }));
   }
 
