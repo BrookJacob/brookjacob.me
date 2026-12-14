@@ -84,7 +84,7 @@ if (fs.existsSync(printsDir)) {
     }
   }
 
-  // Copy top-level prints gallery index.html and print slug pages into dist/prints (resolves /nora, /whiskey, etc.)
+  // Copy top-level prints gallery index.html, bio page, and print slug pages into dist/prints (resolves /bio, /nora, /whiskey, etc.)
   copyDirSync(tempPrintsDir, printsDir);
 
   // Mirror individual print slug subdirectories into dist/prints/prints/[slug] (resolves /prints/nora, /prints/whiskey, etc.)
@@ -92,7 +92,7 @@ if (fs.existsSync(printsDir)) {
   fs.mkdirSync(nestedPrintsDir, { recursive: true });
   const printEntries = fs.readdirSync(tempPrintsDir, { withFileTypes: true });
   for (const entry of printEntries) {
-    if (entry.isDirectory()) {
+    if (entry.isDirectory() && entry.name !== 'bio') {
       copyDirSync(path.join(tempPrintsDir, entry.name), path.join(nestedPrintsDir, entry.name));
     }
   }
