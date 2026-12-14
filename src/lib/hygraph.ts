@@ -86,6 +86,41 @@ export function getOptimizedCdnUrl(url: string, _width = 800, _quality = 80): st
 }
 
 /**
+ * Maps Hygraph `method` enumeration API values to their Studio display names.
+ */
+const PRINT_METHOD_LABELS: Record<string, string> = {
+  reductionLinocut: 'Reduction Linocut',
+};
+
+/**
+ * Formats Hygraph enum values (e.g. `reductionLinocut`, `Reduction_Linocut`, `REDUCTION_LINOCUT`)
+ * into their human-readable display labels (e.g. `Reduction Linocut`).
+ *
+ * @param {string | null} [rawMethod] - Raw enum value from Hygraph CMS.
+ * @returns {string | undefined} Formatted method label or undefined if absent.
+ */
+function formatPrintMethod(rawMethod?: string | null): string | undefined {
+  if (!rawMethod) return undefined;
+  const trimmed = rawMethod.trim();
+  if (!trimmed) return undefined;
+
+  if (PRINT_METHOD_LABELS[trimmed]) {
+    return PRINT_METHOD_LABELS[trimmed];
+  }
+
+  // Replace underscores with spaces and split camelCase/PascalCase boundaries
+  const spaced = trimmed
+    .replace(/_/g, ' ')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Normalize all-caps enum values and ensure every word is capitalized
+  const normalized = spaced === spaced.toUpperCase() ? spaced.toLowerCase() : spaced;
+  return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
+/**
  * Maps raw Hygraph `Print` model into UI-compatible `Artwork` structure.
  * 
  * @param {Print} print - Raw Hygraph Print entity.
@@ -93,6 +128,7 @@ export function getOptimizedCdnUrl(url: string, _width = 800, _quality = 80): st
  */
 function mapPrintToArtwork(print: Print): Artwork {
   const cleanSlug = normalizeSlug(print.slug);
+  const formattedMethod = formatPrintMethod(print.method);
   const rawCoverUrl = print.mainImage?.url || 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?q=80&w=1200&auto=format&fit=crop';
   const coverImage = {
     id: rawCoverUrl || print.id,
@@ -131,7 +167,8 @@ function mapPrintToArtwork(print: Print): Artwork {
     coverImage,
     galleryImages,
     processImages,
-    technique: 'Reduction Linocut',
+    method: formattedMethod,
+    technique: formattedMethod,
     paperStock: print.paperDimensions || undefined,
     editionSize: print.editionTotal ? `${print.editionTotal}` : undefined,
     blockDimensions: print.imageDimensions || undefined,
@@ -167,6 +204,7 @@ export async function getAllArtworks(): Promise<Artwork[]> {
             imageDimensions
             display
             printStatus
+            method
             mainImage {
               url
               width

@@ -18,6 +18,23 @@ interface Props {
 
 const { placard } = Astro.props;
 const hasProcessImages = placard.processImages && placard.processImages.length > 0;
+
+const formattedPrice =
+  typeof placard.price === 'number' && !Number.isNaN(placard.price) && placard.price > 0
+    ? new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+        maximumFractionDigits: 0,
+      }).format(Math.round(placard.price))
+    : null;
+
+const specRows = [
+  placard.method ? { label: 'Method', value: placard.method } : null,
+  placard.editionSize ? { label: 'Edition', value: `Edition of ${placard.editionSize}` } : null,
+  placard.paperStock ? { label: 'Paper', value: placard.paperStock } : null,
+  placard.blockDimensions ? { label: 'Dimensions', value: placard.blockDimensions } : null,
+  formattedPrice ? { label: 'Price', value: formattedPrice } : null,
+].filter((row): row is { label: string; value: string } => row !== null);
 ---
 
 <aside class="w-full bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border p-6 sm:p-8 transition-colors">
@@ -27,65 +44,27 @@ const hasProcessImages = placard.processImages && placard.processImages.length >
       <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text tracking-tight">
         {placard.title}
       </h2>
-      <span class="font-sans text-xs text-paper-muted dark:text-carbon-muted">
+      <span class="font-sans text-xs text-paper-muted dark:text-carbon-muted shrink-0">
         {placard.year}
       </span>
     </div>
-    <p class="text-xs font-mono text-paper-muted dark:text-carbon-muted mt-1">
-      Relief edition · Brooklyn studio
-    </p>
   </div>
 
   <!-- Print Specifications -->
-  <dl class="grid grid-cols-1 sm:grid-cols-2 gap-y-4 gap-x-6 text-xs font-mono border-b border-paper-border dark:border-carbon-border pb-6 mb-6">
-    <!-- Medium & Technique -->
-    {placard.technique && (
-      <div>
-        <dt class="uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold text-[10px]">
-          Medium & Technique
-        </dt>
-        <dd class="text-paper-text dark:text-carbon-text font-medium mt-1">
-          {placard.technique}
-        </dd>
-      </div>
-    )}
-
-    <!-- Edition Size -->
-    {placard.editionSize && (
-      <div>
-        <dt class="uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold text-[10px]">
-          Edition Size
-        </dt>
-        <dd class="text-paper-text dark:text-carbon-text font-medium mt-1">
-          Edition of {placard.editionSize}
-        </dd>
-      </div>
-    )}
-
-    <!-- Paper Stock -->
-    {placard.paperStock && (
-      <div>
-        <dt class="uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold text-[10px]">
-          Paper
-        </dt>
-        <dd class="text-paper-text dark:text-carbon-text font-medium mt-1">
-          {placard.paperStock}
-        </dd>
-      </div>
-    )}
-
-    <!-- Dimensions -->
-    {placard.blockDimensions && (
-      <div>
-        <dt class="uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold text-[10px]">
-          Dimensions
-        </dt>
-        <dd class="text-paper-text dark:text-carbon-text font-medium mt-1">
-          {placard.blockDimensions}
-        </dd>
-      </div>
-    )}
-  </dl>
+  {specRows.length > 0 && (
+    <dl class="divide-y divide-paper-border/60 dark:divide-carbon-border/60 text-xs font-mono border-b border-paper-border dark:border-carbon-border pb-4 mb-6">
+      {specRows.map((row) => (
+        <div class="flex items-baseline justify-between gap-4 py-2.5 first:pt-0">
+          <dt class="uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold text-[10px] shrink-0">
+            {row.label}
+          </dt>
+          <dd class="text-paper-text dark:text-carbon-text font-medium text-right">
+            {row.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  )}
 
   <!-- Process Notes & Artist Narrative -->
   {placard.processNotes && placard.processNotes.trim().length > 0 && (

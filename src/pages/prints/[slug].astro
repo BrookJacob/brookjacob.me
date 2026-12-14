@@ -36,6 +36,14 @@ if (!artwork) {
 }
 
 const galleryUrl = getPrintUrl();
+const metaParts = [
+  artwork.method,
+  artwork.paperStock ? `on ${artwork.paperStock}` : null,
+  artwork.editionSize ? `Edition of ${artwork.editionSize}` : null,
+].filter(Boolean);
+const metaDescription = metaParts.length > 0
+  ? `${artwork.title} — ${metaParts.join('. ')}.`
+  : `${artwork.title} (${artwork.year}) — Jacob Brook Studio.`;
 ---
 
 <html lang="en">
@@ -47,7 +55,7 @@ const galleryUrl = getPrintUrl();
     <title>{`${artwork.title} (${artwork.year}) — Jacob Brook Studio`}</title>
     <meta 
       name="description" 
-      content={`${artwork.title} - ${artwork.technique} on ${artwork.paperStock}. Edition of ${artwork.editionSize}.`} 
+      content={metaDescription} 
     />
     <ClientRouter />
   </head>
@@ -86,10 +94,11 @@ const galleryUrl = getPrintUrl();
             placard={{
               title: artwork.title,
               year: artwork.year,
-              technique: artwork.technique,
+              method: artwork.method,
               paperStock: artwork.paperStock,
               editionSize: artwork.editionSize,
               blockDimensions: artwork.blockDimensions,
+              price: artwork.price,
               processNotes: artwork.processNotes,
               processImages: artwork.processImages,
             }}

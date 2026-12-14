@@ -56,12 +56,13 @@ export function formatPrintDimensions(artwork: Artwork): string | null {
 }
 
 /**
- * Returns printmaking technique if recorded.
+ * Returns printmaking method/technique if recorded.
  * Returns null if absent.
  */
 export function formatPrintMedium(artwork: Artwork): string | null {
-  if (!artwork.technique) return null;
-  const trimmed = artwork.technique.trim();
+  const medium = artwork.method || artwork.technique;
+  if (!medium) return null;
+  const trimmed = medium.trim();
   if (trimmed.length === 0) return null;
   return trimmed;
 }

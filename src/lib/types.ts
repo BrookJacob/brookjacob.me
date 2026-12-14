@@ -31,6 +31,7 @@ export interface Print {
   imageDimensions?: string | null;
   display?: boolean;
   printStatus?: string;
+  method?: string | null;
   mainImage: CMSImage;
   galleryImages?: CMSImage[] | null;
   processImages?: CMSImage[] | null;
@@ -119,11 +120,12 @@ export interface Author {
 export interface MuseumPlacardData {
   title: string;
   year: number;
-  technique: string;
-  paperStock: string;
-  editionSize: string;
-  blockDimensions: string;
-  processNotes: string;
+  method?: string;
+  paperStock?: string;
+  editionSize?: string;
+  blockDimensions?: string;
+  price?: number | null;
+  processNotes?: string;
   processImages?: CMSImage[] | null;
   codeCaseStudySlug?: string;
 }
