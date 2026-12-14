@@ -30,7 +30,7 @@ const { slug } = Astro.params;
 const project = await getProjectBySlug(slug as string);
 
 if (!project) {
-  return Astro.redirect('/');
+  return Astro.redirect(DOMAINS.code);
 }
 
 // Fetch physical printmaking artworks for cross-linking (excluding "Woman")
@@ -45,6 +45,20 @@ const hasExternalLiveUrl = Boolean(
   !project.liveUrl.includes('brookjacob.me') &&
   !project.liveUrl.startsWith('/')
 );
+
+const actionCardTitle =
+  project.githubUrl && hasExternalLiveUrl
+    ? 'Source Code & Live Platform'
+    : project.githubUrl
+      ? 'Source Code & Repository'
+      : 'Live Platform';
+
+const actionCardDescription =
+  project.githubUrl && hasExternalLiveUrl
+    ? 'Inspect the repository architecture or visit the live deployment.'
+    : project.githubUrl
+      ? 'Inspect repository commits, scripts, and architecture breakdowns.'
+      : 'Explore the live production deployment.';
 ---
 
 <html lang="en">
@@ -64,7 +78,7 @@ const hasExternalLiveUrl = Boolean(
       <!-- Return Navigation -->
       <div class="mb-8">
         <a 
-          href="/" 
+          href={DOMAINS.code} 
           class="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text transition-colors"
         >
           &larr; Return to Developer Showcase
@@ -93,11 +107,124 @@ const hasExternalLiveUrl = Boolean(
       </header>
 
       <!-- Project Detail Body -->
-      <article class="prose dark:prose-invert max-w-none text-paper-text dark:text-carbon-text leading-relaxed min-w-0 overflow-x-hidden">
-        <h2 class="font-serif text-2xl font-bold mb-4">System Overview</h2>
-        <p class="text-base sm:text-lg mb-8 font-serif leading-relaxed">
-          {project.longDescription}
-        </p>
+      <article class="max-w-none text-paper-text dark:text-carbon-text leading-relaxed min-w-0 overflow-x-hidden">
+        {project.caseStudy ? (
+          <div class="space-y-12 mb-12">
+            <!-- At-a-Glance Metadata Strip -->
+            <dl class="grid grid-cols-1 sm:grid-cols-3 gap-4 p-5 rounded-xl bg-paper-border/15 dark:bg-carbon-border/20 border border-paper-border dark:border-carbon-border">
+              <div>
+                <dt class="text-[11px] font-mono uppercase tracking-widest text-paper-muted dark:text-carbon-muted">
+                  My Role
+                </dt>
+                <dd class="text-sm font-semibold text-paper-text dark:text-carbon-text mt-1">
+                  {project.caseStudy.roleTitle}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-[11px] font-mono uppercase tracking-widest text-paper-muted dark:text-carbon-muted">
+                  Scope
+                </dt>
+                <dd class="text-sm font-semibold text-paper-text dark:text-carbon-text mt-1">
+                  {project.caseStudy.scope}
+                </dd>
+              </div>
+              <div>
+                <dt class="text-[11px] font-mono uppercase tracking-widest text-paper-muted dark:text-carbon-muted">
+                  Status
+                </dt>
+                <dd class="text-sm font-semibold text-paper-text dark:text-carbon-text mt-1">
+                  {project.caseStudy.status}
+                </dd>
+              </div>
+            </dl>
+
+            <!-- 1. The Problem -->
+            <section class="space-y-4">
+              <span class="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 block">
+                01 / Context
+              </span>
+              <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text">
+                The Problem
+              </h2>
+              <div class="space-y-4 font-serif text-base sm:text-lg text-paper-text/90 dark:text-carbon-text/90 leading-relaxed">
+                {project.caseStudy.problem.map((paragraph) => (
+                  <p>{paragraph}</p>
+                ))}
+              </div>
+            </section>
+
+            <!-- 2. My Role -->
+            <section class="space-y-4 pt-8 border-t border-paper-border dark:border-carbon-border">
+              <span class="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 block">
+                02 / Ownership
+              </span>
+              <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text">
+                My Role
+              </h2>
+              <p class="font-serif text-base sm:text-lg text-paper-text/90 dark:text-carbon-text/90 leading-relaxed">
+                {project.caseStudy.roleSummary}
+              </p>
+              <ul class="space-y-2.5 pt-2">
+                {project.caseStudy.roleHighlights.map((item) => (
+                  <li class="flex items-start gap-3 text-sm sm:text-base text-paper-muted dark:text-carbon-muted leading-relaxed">
+                    <span class="mt-2 h-1.5 w-1.5 rounded-full bg-blue-600 dark:bg-blue-400 shrink-0" aria-hidden="true"></span>
+                    <span>{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+
+            <!-- 3. Key Decisions -->
+            <section class="space-y-5 pt-8 border-t border-paper-border dark:border-carbon-border">
+              <span class="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 block">
+                03 / Architecture &amp; Trade-Offs
+              </span>
+              <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text">
+                Key Decisions
+              </h2>
+              <div class="grid grid-cols-1 gap-4">
+                {project.caseStudy.keyDecisions.map((decision) => (
+                  <div class="p-5 sm:p-6 rounded-xl bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border">
+                    <h3 class="font-serif text-lg sm:text-xl font-bold text-paper-text dark:text-carbon-text mb-2">
+                      {decision.title}
+                    </h3>
+                    <p class="text-sm sm:text-base text-paper-muted dark:text-carbon-muted leading-relaxed">
+                      {decision.summary}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+
+            <!-- 4. The Outcome -->
+            <section class="space-y-4 pt-8 border-t border-paper-border dark:border-carbon-border">
+              <span class="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 block">
+                04 / Results
+              </span>
+              <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text">
+                The Outcome
+              </h2>
+              <p class="font-serif text-base sm:text-lg text-paper-text/90 dark:text-carbon-text/90 leading-relaxed">
+                {project.caseStudy.outcomeSummary}
+              </p>
+              <ul class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
+                {project.caseStudy.outcomeHighlights.map((result) => (
+                  <li class="p-4 rounded-lg bg-paper-border/15 dark:bg-carbon-border/20 border border-paper-border/80 dark:border-carbon-border/80 text-sm text-paper-text dark:text-carbon-text leading-relaxed flex items-start gap-2.5">
+                    <span class="text-blue-600 dark:text-blue-400 font-mono font-bold shrink-0" aria-hidden="true">&rarr;</span>
+                    <span>{result}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+        ) : (
+          <div class="prose dark:prose-invert max-w-none">
+            <h2 class="font-serif text-2xl font-bold mb-4">System Overview</h2>
+            <p class="text-base sm:text-lg mb-8 font-serif leading-relaxed">
+              {project.longDescription}
+            </p>
+          </div>
+        )}
 
         {/* Embedded Interactive React Quantization Studio for image-quantization project */}
         {slug === 'image-quantization' && (
@@ -152,35 +279,37 @@ const hasExternalLiveUrl = Boolean(
           </section>
         )}
 
-        <!-- Repository Actions -->
-        <div class="p-6 bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl flex items-center justify-between gap-4">
-          <div>
-            <h3 class="font-serif text-lg font-bold">Source Code & Repository</h3>
-            <p class="text-xs text-paper-muted dark:text-carbon-muted">Inspect repository commits and architecture breakdowns.</p>
+        <!-- Repository & Live Site Actions -->
+        {(project.githubUrl || hasExternalLiveUrl) && (
+          <div class="p-6 bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <h3 class="font-serif text-lg font-bold">{actionCardTitle}</h3>
+              <p class="text-xs text-paper-muted dark:text-carbon-muted mt-1">{actionCardDescription}</p>
+            </div>
+            <div class="flex flex-wrap gap-3">
+              {project.githubUrl && (
+                <a 
+                  href={project.githubUrl} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  class="px-4 py-2 text-xs font-semibold rounded bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg hover:opacity-90 transition-opacity"
+                >
+                  GitHub Repo &rarr;
+                </a>
+              )}
+              {hasExternalLiveUrl && (
+                <a 
+                  href={project.liveUrl} 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  class="px-4 py-2 text-xs font-semibold rounded border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text hover:bg-paper-border/30 dark:hover:bg-carbon-border/30 transition-colors"
+                >
+                  Live Site &rarr;
+                </a>
+              )}
+            </div>
           </div>
-          <div class="flex gap-3">
-            {project.githubUrl && (
-              <a 
-                href={project.githubUrl} 
-                target="_blank" 
-                rel="noopener noreferrer"
-                class="px-4 py-2 text-xs font-semibold rounded bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg hover:opacity-90 transition-opacity"
-              >
-                GitHub Repo &rarr;
-              </a>
-            )}
-            {hasExternalLiveUrl && (
-              <a 
-                href={project.liveUrl} 
-                target="_blank" 
-                rel="noopener noreferrer"
-                class="px-4 py-2 text-xs font-semibold rounded border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text hover:bg-paper-border/30 dark:hover:bg-carbon-border/30 transition-colors"
-              >
-                Live Site &rarr;
-              </a>
-            )}
-          </div>
-        </div>
+        )}
       </article>
 
     </main>
