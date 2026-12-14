@@ -48,7 +48,7 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                     ? 'Developer Showcase'
                     : activeDomain === 'prints'
                       ? 'Printmaking Studio'
-                      : 'Studio & Lab'}
+                      : 'Printmaker & Developer'}
                 </Dialog.Description>
               </div>
 
@@ -155,11 +155,10 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                 <>
                   <a
                     href={DOMAINS.portal}
-                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
-                      activeDomain === 'root'
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'root'
                         ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
                         : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-                    }`}
+                      }`}
                   >
                     <span>Studio & Lab</span>
                     <span className="text-xs font-mono opacity-60">Home</span>
@@ -183,11 +182,10 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.blog}
-                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
-                      activeDomain === 'blog'
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'blog'
                         ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
                         : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-                    }`}
+                      }`}
                   >
                     <span>Essays</span>
                     <span className="text-xs font-mono opacity-60">Writing</span>
@@ -195,11 +193,10 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.bio}
-                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
-                      activeDomain === 'bio'
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'bio'
                         ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
                         : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-                    }`}
+                      }`}
                   >
                     <span>Bio</span>
                     <span className="text-xs font-mono opacity-60">About</span>
