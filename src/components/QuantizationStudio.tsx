@@ -904,10 +904,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             }}
             className="text-xs px-2.5 py-1.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer max-w-full truncate min-w-0"
           >
-            <option value="sunset">🌄 Mountain Sunset Preset</option>
-            <option value="wave">🌊 Ocean Wave Preset</option>
-            <option value="forest">🌲 Foggy Pine Forest Preset</option>
-            {initialImageSrc && <option value="initial">🖼️ Custom Studio Artwork</option>}
+            <option value="sunset">Mountain Sunset Preset</option>
+            <option value="wave">Ocean Wave Preset</option>
+            <option value="forest">Foggy Pine Forest Preset</option>
+            {initialImageSrc && <option value="initial">Custom Studio Artwork</option>}
           </select>
 
           <input
@@ -925,7 +925,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             htmlFor={fileInputId}
             className="cursor-pointer inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded bg-paper-accent dark:bg-carbon-accent text-white hover:opacity-90 transition-opacity shrink-0"
           >
-            📷 Upload Custom Image
+            Upload Custom Image
           </label>
         </div>
       </div>
@@ -1104,9 +1104,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               onChange={(e) => setColorSpace(e.target.value as 'lab' | 'false-lab' | 'rgb')}
               className="text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium max-w-full sm:max-w-xs truncate min-w-0 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
-              <option value="lab">✨ CIELAB Perceptual (GIMP Plugin Standard)</option>
-              <option value="false-lab">🔮 Serendipitous False CIELAB ("View From A Distance")</option>
-              <option value="rgb">🎨 Standard sRGB</option>
+              <option value="lab">CIELAB Perceptual (GIMP Plugin Standard)</option>
+              <option value="false-lab">Serendipitous False CIELAB ("View From A Distance")</option>
+              <option value="rgb">Standard sRGB</option>
             </select>
           </div>
 
@@ -1129,7 +1129,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 onChange={(e) => setIsMirrored(e.target.checked)}
                 className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
               />
-              <span className="text-paper-text dark:text-carbon-text">🪞 Press Mirror</span>
+              <span className="text-paper-text dark:text-carbon-text">Press Mirror</span>
             </label>
           </div>
         </div>
@@ -1147,7 +1147,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               }`}
               title="Pick a color from either image to lock it into your ink palette"
             >
-              <span>🎯</span>
               <span>{isEyedropperActive ? 'Click Image to Pick (Esc to Cancel)' : 'Eyedropper (Pick Color)'}</span>
             </button>
 
@@ -1209,10 +1208,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         {/* Eyedropper Active Banner */}
         {isEyedropperActive && (
           <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 font-medium text-xs flex items-center justify-between gap-2">
-            <span className="flex items-center gap-2">
-              <span className="animate-bounce">🎯</span>
-              <span>Click or tap anywhere on either image below to lock that exact color into your ink palette.</span>
-            </span>
+            <span>Click or tap anywhere on either image below to lock that exact color into your ink palette.</span>
             <button
               type="button"
               onClick={() => setIsEyedropperActive(false)}
@@ -1235,7 +1231,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
           }`}
         >
-          🖼️ Studio Canvas View
+          Studio Canvas View
         </button>
         <button
           onClick={() => setActiveTab('swatches')}
@@ -1245,7 +1241,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
           }`}
         >
-          🎨 Ink Palette ({swatches.length})
+          Ink Palette ({swatches.length})
         </button>
         <button
           onClick={() => setActiveTab('script')}
@@ -1255,7 +1251,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
           }`}
         >
-          📜 Carving Script Guide
+          Carving Script Guide
         </button>
       </div>
 
@@ -1268,9 +1264,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               Continuous Tone Input
             </span>
             {isEyedropperActive ? (
-              <span className="text-xs text-red-500 font-semibold animate-pulse flex items-center gap-1">
-                <span>🎯</span>
-                <span>Click image to sample</span>
+              <span className="text-xs text-red-500 font-semibold animate-pulse">
+                Click image to sample
               </span>
             ) : (
               <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
@@ -1319,10 +1314,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                   <span>Saved!</span>
                 </>
               ) : (
-                <>
-                  <span>💾</span>
-                  <span>Save Image</span>
-                </>
+                <span>Save Image</span>
               )}
             </button>
           </div>
@@ -1350,7 +1342,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               />
             ) : (
               <div className="py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center gap-2">
-                <span className="animate-spin text-lg">⏳</span>
+                <span className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-blue-600 dark:border-t-blue-400 animate-spin" aria-hidden="true" />
                 <span>Rendering preview...</span>
               </div>
             )}
@@ -1359,7 +1351,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           {/* Clean helper caption without duplicate buttons */}
           <div className="w-full mt-2 text-xs">
             <p className="text-[11px] text-paper-muted dark:text-carbon-muted text-center sm:text-left">
-              💡 Long-press on mobile or right-click on desktop to save/copy image, or click Save Image.
+              Long-press on mobile or right-click on desktop to save/copy image, or click Save Image.
             </p>
           </div>
         </div>
@@ -1381,8 +1373,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               style={{ backgroundColor: swatch.hex }}
             >
               {swatch.isPinned && (
-                <span className="text-sm bg-black/40 text-white rounded-full px-1.5 py-0.5" title="User Pinned Locked Ink">
-                  📌
+                <span className="text-[10px] font-mono uppercase tracking-wider bg-black/60 text-white rounded px-1.5 py-0.5" title="User Pinned Locked Ink">
+                  Pinned
                 </span>
               )}
             </div>
@@ -1411,7 +1403,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         {swatches.map((swatch, idx) => (
           <div key={swatch.hex} className="p-2 border border-paper-border dark:border-carbon-border rounded flex items-center justify-between min-w-0 gap-2">
             <div className="min-w-0">
-              <strong>Step {idx + 1}: Print Ink Pass {swatch.inkPass} ({swatch.hex}) {swatch.isPinned ? '📌 [Pinned Ink]' : ''}</strong>
+              <strong>Step {idx + 1}: Print Ink Pass {swatch.inkPass} ({swatch.hex}){swatch.isPinned ? ' [Pinned Ink]' : ''}</strong>
               <div className="text-[11px] text-paper-muted dark:text-carbon-muted font-sans mt-0.5">
                 {idx < swatches.length - 1
                   ? `After printing, carve away all regions that should remain ${swatch.hex} on paper.`
