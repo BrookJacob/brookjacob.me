@@ -367,6 +367,18 @@ const ALLOWED_ORIGINS = [
 ];
 
 /**
+ * Escapes HTML special characters for safe interpolation inside email templates.
+ */
+function escapeHtml(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
  * 1. submitContactForm Cloud Function
  * 
  * Callable function for multi-subdomain contact message submissions.
@@ -379,7 +391,7 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
     throw new HttpsError('failed-precondition', 'App Check verification required.');
   }
 
-  const { senderName, senderEmail, message, sourceSubdomain } = request.data || {};
+  const { senderName, senderEmail, message, sourceSubdomain, printName, printUrl } = request.data || {};
 
   // 2. Input Validation & Sanitization
   if (!senderName || typeof senderName !== 'string' || senderName.trim().length === 0) {
@@ -398,17 +410,26 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
   const cleanSubdomain = (sourceSubdomain && typeof sourceSubdomain === 'string')
     ? sourceSubdomain.trim().toLowerCase().slice(0, 50)
     : 'main';
+  const cleanPrintName = (printName && typeof printName === 'string' && printName.trim().length > 0)
+    ? printName.trim().slice(0, 200)
+    : null;
+  const rawPrintUrl = (printUrl && typeof printUrl === 'string') ? printUrl.trim().slice(0, 500) : '';
+  const cleanPrintUrl = /^https?:\/\/\S+$/i.test(rawPrintUrl) ? rawPrintUrl : null;
 
   try {
     // 3. Write to Firestore contact_messages collection
-    const docRef = await db.collection('contact_messages').add({
+    const docData = {
       sourceSubdomain: cleanSubdomain,
       senderName: cleanName,
       senderEmail: cleanEmail,
       message: cleanMessage,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
       status: 'unread',
-    });
+    };
+    if (cleanPrintName) docData.printName = cleanPrintName;
+    if (cleanPrintUrl) docData.printUrl = cleanPrintUrl;
+
+    const docRef = await db.collection('contact_messages').add(docData);
 
     logger.info(`Contact message created successfully: ${docRef.id} from ${cleanSubdomain} (${cleanEmail})`);
 
@@ -458,12 +479,43 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
 
         logger.info(`Resend headers resolved: Admin="${adminFromHeader}", Sender="${senderFromHeader}" (Domain: ${fullSubdomainHost})`);
 
+        const safeName = escapeHtml(cleanName);
+        const safeEmail = escapeHtml(cleanEmail);
+        const safeMessage = escapeHtml(cleanMessage);
+        const safePrintName = cleanPrintName ? escapeHtml(cleanPrintName) : null;
+        const safePrintUrl = cleanPrintUrl ? escapeHtml(cleanPrintUrl) : null;
+
+        const adminPrintMetaRows = [
+          safePrintName
+            ? `<tr><td class="meta-label">Print Name:</td><td><strong>${safePrintName}</strong></td></tr>`
+            : '',
+          safePrintUrl
+            ? `<tr><td class="meta-label">Print Link:</td><td><a href="${safePrintUrl}" style="color: #c85a32; text-decoration: none; word-break: break-all;">${safePrintUrl}</a></td></tr>`
+            : '',
+        ].join('');
+
+        const senderPrintSection = (safePrintName || safePrintUrl)
+          ? `
+                    <div style="background: #ffffff; border: 1px solid #e5e2da; padding: 16px 20px; border-radius: 8px; margin: 20px 0; font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 14px; line-height: 1.5;">
+                      <div style="font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: #6b6965; font-weight: 600; margin-bottom: 6px;">Referenced Print</div>
+                      ${safePrintName ? `<div style="font-weight: 700; color: #1c1b1a; margin-bottom: 4px;">${safePrintName}</div>` : ''}
+                      ${safePrintUrl ? `<div><a href="${safePrintUrl}" style="color: #c85a32; text-decoration: none; word-break: break-all;">${safePrintUrl}</a></div>` : ''}
+                    </div>
+          `
+          : '';
+
         // A. Dispatch Admin Notification Email to brookjacob@gmail.com
+        const adminReplySubject = cleanPrintName
+          ? `Re: Print Inquiry — ${cleanPrintName}`
+          : `Re: Inquiry from ${fullSubdomainHost}`;
+
         const adminRes = await resend.emails.send({
           from: adminFromHeader,
           to: adminEmail,
           replyTo: cleanEmail,
-          subject: `[${fullSubdomainHost.toUpperCase()}] Contact Inquiry from ${cleanName}`,
+          subject: cleanPrintName
+            ? `[${fullSubdomainHost.toUpperCase()}] Print Inquiry: ${cleanPrintName} — from ${cleanName}`
+            : `[${fullSubdomainHost.toUpperCase()}] Contact Inquiry from ${cleanName}`,
           html: `
             <!DOCTYPE html>
             <html>
@@ -487,18 +539,19 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
                 <div class="container">
                   <div class="header">
                     <span class="badge">${fullSubdomainHost}</span>
-                    <h2 style="margin: 4px 0 0 0; font-size: 20px; font-weight: 700;">New Contact Form Submission</h2>
+                    <h2 style="margin: 4px 0 0 0; font-size: 20px; font-weight: 700;">${safePrintName ? `New Print Inquiry — ${safePrintName}` : 'New Contact Form Submission'}</h2>
                   </div>
                   <div class="content">
                     <table class="meta-table">
                       <tr>
                         <td class="meta-label">Sender Name:</td>
-                        <td><strong>${cleanName}</strong></td>
+                        <td><strong>${safeName}</strong></td>
                       </tr>
                       <tr>
                         <td class="meta-label">Sender Email:</td>
-                        <td><a href="mailto:${cleanEmail}" style="color: #c85a32; text-decoration: none;">${cleanEmail}</a></td>
+                        <td><a href="mailto:${safeEmail}" style="color: #c85a32; text-decoration: none;">${safeEmail}</a></td>
                       </tr>
+                      ${adminPrintMetaRows}
                       <tr>
                         <td class="meta-label">Subdomain Origin:</td>
                         <td><code>${fullSubdomainHost}</code></td>
@@ -510,10 +563,10 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
                     </table>
 
                     <div style="font-weight: 600; color: #6b6965; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">Message Content:</div>
-                    <div class="message-box">${cleanMessage}</div>
+                    <div class="message-box">${safeMessage}</div>
 
                     <div style="text-align: center;">
-                      <a href="mailto:${cleanEmail}?subject=Re:%20Inquiry%20from%20${fullSubdomainHost}" class="action-btn">Reply to ${cleanName} &rarr;</a>
+                      <a href="mailto:${safeEmail}?subject=${encodeURIComponent(adminReplySubject)}" class="action-btn">Reply to ${safeName} &rarr;</a>
                     </div>
                   </div>
                   <div class="footer">
@@ -562,7 +615,7 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
                     <div class="studio-subtitle">${studioSubtitle}</div>
                   </div>
                   <div class="content">
-                    <p style="margin-top: 0;">Hi ${cleanName},</p>
+                    <p style="margin-top: 0;">Hi ${safeName},</p>
                     <p>
                       Thank you for reaching out through <strong>${fullSubdomainHost}</strong>.
                       I have received your message and will review it shortly.
@@ -573,11 +626,11 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
                     <p>
                       ${senderBodyCopy}
                     </p>
-
+                    ${senderPrintSection}
                     <div style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; font-size: 12px; text-transform: uppercase; letter-spacing: 1px; color: #6b6965; margin-top: 28px; font-weight: 600;">
                       Summary of Your Submitted Message:
                     </div>
-                    <div class="message-preview">${cleanMessage}</div>
+                    <div class="message-preview">${safeMessage}</div>
 
                     <div class="signature">
                       <p style="margin: 0; font-weight: 700;">Warm regards,</p>
