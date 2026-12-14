@@ -19,6 +19,7 @@
 
 import { MobileNavMenu } from './MobileNavMenu';
 import { DOMAINS } from '../lib/urls';
+import { SHOW_ESSAYS } from '../lib/features';
 
 interface Props {
   activeDomain?: 'root' | 'prints' | 'code' | 'blog' | 'bio';
@@ -92,12 +93,14 @@ const isPrintsSubdomain = activeDomain === 'prints' || activeDomain === 'bio';
             Projects
           </a>
 
-          <a 
-            href={DOMAINS.blog} 
-            class="px-3.5 py-1.5 rounded-lg transition-colors text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text"
-          >
-            Essays
-          </a>
+          {SHOW_ESSAYS && (
+            <a 
+              href={DOMAINS.blog} 
+              class="px-3.5 py-1.5 rounded-lg transition-colors text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text"
+            >
+              Essays
+            </a>
+          )}
 
           <a 
             href="https://github.com/brookjacob" 
@@ -167,16 +170,18 @@ const isPrintsSubdomain = activeDomain === 'prints' || activeDomain === 'bio';
             Developer
           </a>
 
-          <a 
-            href={DOMAINS.blog} 
-            class={`px-3.5 py-1.5 rounded-lg transition-colors ${
-              activeDomain === 'blog'
-                ? 'text-paper-accent dark:text-carbon-accent bg-paper-border/30 dark:bg-carbon-border/30 font-semibold'
-                : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-            }`}
-          >
-            Essays
-          </a>
+          {SHOW_ESSAYS && (
+            <a 
+              href={DOMAINS.blog} 
+              class={`px-3.5 py-1.5 rounded-lg transition-colors ${
+                activeDomain === 'blog'
+                  ? 'text-paper-accent dark:text-carbon-accent bg-paper-border/30 dark:bg-carbon-border/30 font-semibold'
+                  : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+              }`}
+            >
+              Essays
+            </a>
+          )}
 
           <a 
             href={DOMAINS.bio} 

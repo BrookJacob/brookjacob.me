@@ -16,6 +16,7 @@ import DeveloperAvatar from '../../components/DeveloperAvatar';
 import WebsiteHoverCard from '../../components/WebsiteHoverCard';
 import ContactFormModal from '../../components/ContactFormModal';
 import { getAllProjects, getAllBlogPosts } from '../../lib/hygraph';
+import { SHOW_ESSAYS } from '../../lib/features';
 import '../../styles/global.css';
 
 // Fetch software projects and tech essays statically at build time
@@ -99,8 +100,8 @@ const techPosts = blogPosts.filter((p) => p.category === 'software' || p.categor
         </div>
       </section>
 
-      <!-- Technical Write-ups & Articles Section (Rendered conditionally only if posts exist) -->
-      {techPosts.length > 0 && (
+      <!-- Technical Write-ups & Articles Section (Rendered conditionally only if essays are enabled and posts exist) -->
+      {SHOW_ESSAYS && techPosts.length > 0 && (
         <section class="pt-8 border-t border-paper-border dark:border-carbon-border">
           <div class="flex items-center justify-between mb-8">
             <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text">

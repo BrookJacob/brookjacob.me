@@ -10,6 +10,7 @@
 import React from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { DOMAINS } from '../lib/urls';
+import { SHOW_ESSAYS } from '../lib/features';
 
 interface MobileNavMenuProps {
   activeDomain?: 'root' | 'prints' | 'code' | 'blog' | 'bio';
@@ -87,13 +88,15 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                     <span className="text-xs font-mono opacity-60">Overview</span>
                   </a>
 
-                  <a
-                    href={DOMAINS.blog}
-                    className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20"
-                  >
-                    <span>Technical Essays</span>
-                    <span className="text-xs font-mono opacity-60">Articles</span>
-                  </a>
+                  {SHOW_ESSAYS && (
+                    <a
+                      href={DOMAINS.blog}
+                      className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20"
+                    >
+                      <span>Technical Essays</span>
+                      <span className="text-xs font-mono opacity-60">Articles</span>
+                    </a>
+                  )}
 
                   <a
                     href="https://github.com/brookjacob"
@@ -190,16 +193,18 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
                     <span className="text-xs font-mono opacity-60">Projects</span>
                   </a>
 
-                  <a
-                    href={DOMAINS.blog}
-                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'blog'
-                        ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
-                        : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-                      }`}
-                  >
-                    <span>Essays</span>
-                    <span className="text-xs font-mono opacity-60">Writing</span>
-                  </a>
+                  {SHOW_ESSAYS && (
+                    <a
+                      href={DOMAINS.blog}
+                      className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${activeDomain === 'blog'
+                          ? 'bg-paper-border/40 dark:bg-carbon-border/40 text-paper-accent dark:text-carbon-accent'
+                          : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+                        }`}
+                    >
+                      <span>Essays</span>
+                      <span className="text-xs font-mono opacity-60">Writing</span>
+                    </a>
+                  )}
 
                   <a
                     href={DOMAINS.bio}
