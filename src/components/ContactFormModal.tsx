@@ -17,6 +17,8 @@ export interface ContactFormModalProps {
   triggerButtonClassName?: string;
   isEmbedded?: boolean;
   initialMessage?: string;
+  printName?: string;
+  printUrl?: string;
 }
 
 /**
@@ -48,14 +50,25 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
   triggerButtonClassName = '',
   isEmbedded = false,
   initialMessage = '',
+  printName: initialPrintName = '',
+  printUrl: initialPrintUrl = '',
 }) => {
   const [internalIsOpen, setInternalIsOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
+  const [printName, setPrintName] = useState<string>(initialPrintName);
   const [message, setMessage] = useState<string>(initialMessage);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
+
+  useEffect(() => {
+    setPrintName(initialPrintName);
+  }, [initialPrintName]);
+
+  useEffect(() => {
+    setMessage(initialMessage);
+  }, [initialMessage]);
 
   const isModalOpen = externalIsOpen !== undefined ? externalIsOpen : internalIsOpen;
 
@@ -81,7 +94,10 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
     setStatusMessage(null);
 
     const subdomain = customSubdomain || detectSubdomain();
-    const result = await submitContactMessage(subdomain, name, email, message);
+    const result = await submitContactMessage(subdomain, name, email, message, {
+      printName: printName || undefined,
+      printUrl: initialPrintUrl || undefined,
+    });
 
     setIsSubmitting(false);
     setStatusMessage(result.message);
@@ -90,11 +106,13 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
     if (result.success) {
       setName('');
       setEmail('');
-      setMessage('');
+      setMessage(initialMessage);
+      setPrintName(initialPrintName);
     }
   };
 
   const activeSubdomain = customSubdomain || detectSubdomain();
+  const showPrintFields = activeSubdomain === 'print' || Boolean(initialPrintName || initialPrintUrl);
 
   const formContent = (
     <div className="w-full">
@@ -150,6 +168,21 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
             className="w-full px-3.5 py-2.5 rounded-lg bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text text-sm font-sans focus:outline-none focus:ring-2 focus:ring-paper-accent dark:focus:ring-carbon-accent transition-all"
           />
         </div>
+
+        {showPrintFields && (
+          <div>
+            <label className="block text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted mb-1.5 font-medium">
+              Print Name
+            </label>
+            <input
+              type="text"
+              value={printName}
+              onChange={(e) => setPrintName(e.target.value)}
+              placeholder="Optional print title"
+              className="w-full px-3.5 py-2.5 rounded-lg bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text text-sm font-sans focus:outline-none focus:ring-2 focus:ring-paper-accent dark:focus:ring-carbon-accent transition-all"
+            />
+          </div>
+        )}
 
         <div>
           <label className="block text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted mb-1.5 font-medium">
@@ -219,7 +252,7 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
       {/* Modal Backdrop */}
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in">
-          <div className="relative w-full max-w-lg p-6 sm:p-8 rounded-2xl bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border shadow-2xl">
+          <div className="relative w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 sm:p-8 rounded-2xl bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border shadow-2xl">
             {/* Close Icon Button */}
             <button
               onClick={handleClose}
