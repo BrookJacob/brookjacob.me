@@ -36,10 +36,10 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
     <HeadFonts />
-    <title>Printmaking Studio — Jacob Brook</title>
+    <title>Jacob Brook — Relief Printmaker</title>
     <meta 
       name="description" 
-      content="Original multi-layer reduction linocuts hand-carved and hand-pressed on archival paper by Jacob Brook." 
+      content="Multi-layer reduction linocuts by Jacob Brook — hand-carved from a single block and hand-burnished onto BFK Rives cotton rag in Brooklyn, NY." 
     />
     <ClientRouter />
   </head>
@@ -49,22 +49,22 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
     <main class="flex-grow max-w-6xl mx-auto px-4 sm:px-6 py-12">
       <!-- Gallery Feed Header & Contact Action -->
       <section class="mb-8 border-b border-paper-border dark:border-carbon-border pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
-        <div>
+        <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span class="text-xs uppercase tracking-widest font-semibold text-paper-accent dark:text-carbon-accent font-mono">
-              Original Editions
+              Jacob Brook &middot; Relief Printmaker, Brooklyn NY
             </span>
             <ActiveExhibitionBadge client:load variant="prints-eyebrow" />
           </div>
-          <h1 class="font-serif text-4xl sm:text-5xl font-extrabold text-paper-text dark:text-carbon-text mt-2">
-            Printmaking Studio
+          <h1 class="font-serif text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.12] tracking-tight text-balance text-paper-text dark:text-carbon-text mt-3 max-w-3xl">
+            One linoleum block, carved away one color at a time.
           </h1>
-          <p class="text-base sm:text-lg text-paper-muted dark:text-carbon-muted mt-3 max-w-3xl font-serif">
-            Multi-layer reduction linocuts carved and hand-pressed from a single block on archival cotton rag.
+          <p class="text-base sm:text-lg text-paper-muted dark:text-carbon-muted mt-3 max-w-2xl font-serif leading-relaxed text-pretty">
+            Hand-burnished reduction linocuts on BFK Rives cotton rag, printed in small signed editions.
           </p>
         </div>
 
-        <div>
+        <div class="shrink-0">
           <ContactFormModal
             client:load
             sourceSubdomain="print"
