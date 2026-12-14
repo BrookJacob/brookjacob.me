@@ -10,6 +10,7 @@
  */
 
 import type { MuseumPlacardData } from '../lib/types';
+import { getPrintUrl } from '../lib/urls';
 import ProcessPhotosCarousel from './ProcessPhotosCarousel';
 import ContactFormModal from './ContactFormModal';
 
@@ -19,6 +20,7 @@ interface Props {
 
 const { placard } = Astro.props;
 const hasProcessImages = placard.processImages && placard.processImages.length > 0;
+const printUrl = placard.slug ? getPrintUrl(placard.slug) : undefined;
 
 const formattedPrice =
   typeof placard.price === 'number' && !Number.isNaN(placard.price) && placard.price > 0
@@ -72,7 +74,9 @@ const specRows = [
     <ContactFormModal
       client:load
       sourceSubdomain="print"
-      triggerButtonText="Inquire to Purchase"
+      triggerButtonText="Reach Out to Purchase"
+      printName={placard.title}
+      printUrl={printUrl}
       initialMessage={`Hi Jacob, I'm interested in purchasing "${placard.title}".`}
       triggerButtonClassName="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 border border-paper-text/80 dark:border-carbon-text/80 hover:bg-paper-text hover:text-paper-bg dark:hover:bg-carbon-text dark:hover:text-carbon-bg text-paper-text dark:text-carbon-text font-mono text-xs tracking-wider uppercase transition-colors cursor-pointer"
     />
