@@ -23,6 +23,16 @@
       ],
       "redirects": [
         {
+          "source": "/bio",
+          "destination": "https://printmaker.brookjacob.studio/bio",
+          "type": 301
+        },
+        {
+          "source": "/bio/**",
+          "destination": "https://printmaker.brookjacob.studio/bio",
+          "type": 301
+        },
+        {
           "source": "/prints",
           "destination": "https://printmaker.brookjacob.studio",
           "type": 301
