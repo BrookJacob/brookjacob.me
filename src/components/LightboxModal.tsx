@@ -3,13 +3,14 @@
  * 
  * An accessible client-side image zoom lightbox component built on Radix UI Dialog primitives.
  * Constrains initial print page view to fit within viewport height without scrolling.
- * Features an interactive Pan & Zoom engine (zoom in/out buttons, mouse wheel zoom, and click-drag panning)
+ * Features an interactive Pan & Zoom engine (zoom in/out buttons, mouse wheel zoom, mobile pinch-to-zoom, and click-drag panning)
  * for inspecting high-res printmaking details.
  */
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { BlurhashCanvas } from './BlurhashCanvas';
+import { usePanZoom } from '../hooks/usePanZoom';
 
 export interface LightboxModalProps {
   /** High-resolution image URL to render inside the expanded modal viewport */
@@ -32,92 +33,23 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
   technique,
 }) => {
   const [open, setOpen] = useState<boolean>(false);
-  const [scale, setScale] = useState<number>(1);
-  const [position, setPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const {
+    containerRef,
+    scale,
+    position,
+    isInteracting,
+    resetZoom,
+    handleZoomIn,
+    handleZoomOut,
+    mouseHandlers,
+  } = usePanZoom({ minScale: 1, maxScale: 4, buttonStep: 0.5 });
 
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Reset scale and position when modal closes or opens
+  // Reset scale and position when modal closes
   useEffect(() => {
     if (!open) {
       resetZoom();
     }
-  }, [open]);
-
-  const resetZoom = () => {
-    setScale(1);
-    setPosition({ x: 0, y: 0 });
-    setIsDragging(false);
-  };
-
-  const handleZoomIn = () => {
-    setScale((prev) => Math.min(prev + 0.5, 4));
-  };
-
-  const handleZoomOut = () => {
-    setScale((prev) => {
-      const nextScale = Math.max(prev - 0.5, 1);
-      if (nextScale === 1) setPosition({ x: 0, y: 0 });
-      return nextScale;
-    });
-  };
-
-  // Mouse wheel zoom inside modal
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    if (e.deltaY < 0) {
-      setScale((prev) => Math.min(prev + 0.25, 4));
-    } else {
-      setScale((prev) => {
-        const nextScale = Math.max(prev - 0.25, 1);
-        if (nextScale === 1) setPosition({ x: 0, y: 0 });
-        return nextScale;
-      });
-    }
-  };
-
-  // Drag-to-pan event handlers
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (scale <= 1) return;
-    setIsDragging(true);
-    setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || scale <= 1) return;
-    setPosition({
-      x: e.clientX - dragStart.x,
-      y: e.clientY - dragStart.y,
-    });
-  };
-
-  const handleMouseUp = () => {
-    setIsDragging(false);
-  };
-
-  // Touch drag handlers for mobile devices
-  const handleTouchStart = (e: React.TouchEvent) => {
-    if (scale <= 1 || e.touches.length !== 1) return;
-    setIsDragging(true);
-    setDragStart({
-      x: e.touches[0].clientX - position.x,
-      y: e.touches[0].clientY - position.y,
-    });
-  };
-
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (!isDragging || scale <= 1 || e.touches.length !== 1) return;
-    setPosition({
-      x: e.touches[0].clientX - dragStart.x,
-      y: e.touches[0].clientY - dragStart.y,
-    });
-  };
-
-  const handleTouchEnd = () => {
-    setIsDragging(false);
-  };
+  }, [open, resetZoom]);
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -219,20 +151,13 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
           {/* Interactive Pan & Zoom Canvas Area */}
           <div
             ref={containerRef}
-            onWheel={handleWheel}
-            onMouseDown={handleMouseDown}
-            onMouseMove={handleMouseMove}
-            onMouseUp={handleMouseUp}
-            onMouseLeave={handleMouseUp}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
+            {...mouseHandlers}
             className={`relative flex-grow w-full overflow-hidden rounded-xl bg-black/40 flex items-center justify-center select-none touch-none ${
-              scale > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
+              scale > 1 ? (isInteracting ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
             }`}
           >
             <div
-              className="transition-transform duration-75 ease-out flex items-center justify-center w-full h-full p-2 sm:p-4"
+              className={`${isInteracting ? 'transition-none' : 'transition-transform duration-75 ease-out'} flex items-center justify-center w-full h-full p-2 sm:p-4 will-change-transform`}
               style={{
                 transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
               }}
@@ -247,8 +172,8 @@ export const LightboxModal: React.FC<LightboxModalProps> = ({
 
             {/* Hint Badge for Mobile / Pan Navigation */}
             {scale > 1 && (
-              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/70 backdrop-blur text-white text-[11px] font-mono px-3 py-1 rounded-full pointer-events-none z-30">
-                Drag to Pan • Scroll to Zoom
+              <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-black/70 backdrop-blur text-white text-[11px] font-mono px-3 py-1 rounded-full pointer-events-none z-30 whitespace-nowrap">
+                Drag to Pan &bull; Scroll or Pinch to Zoom
               </div>
             )}
           </div>

@@ -2,7 +2,7 @@
  * InteractiveImageViewer Component
  * 
  * In-page interactive image viewer component built directly into artwork detail pages.
- * Features smooth pan & zoom capabilities (zoom buttons, wheel zoom, drag panning)
+ * Features smooth pan & zoom capabilities (zoom buttons, scrollwheel zoom, mobile pinch-to-zoom, drag panning)
  * and thumbnail selection for mainImage and all galleryImages.
  * 
  * Sizing is strictly locked to `object-contain` to prevent scale pops, with padding
@@ -11,8 +11,9 @@
  * @component
  */
 
-import React, { useState, useRef } from 'react';
+import React, { useState } from 'react';
 import type { CMSImage } from '../lib/types';
+import { usePanZoom } from '../hooks/usePanZoom';
 
 export interface InteractiveImageViewerProps {
   mainImage: CMSImage;
@@ -37,86 +38,18 @@ export const InteractiveImageViewer: React.FC<InteractiveImageViewerProps> = ({
   );
 
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
-  const [scale, setScale] = useState<number>(1);
-  const [position, setPosition] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [isDragging, setIsDragging] = useState<boolean>(false);
-  const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const {
+    containerRef,
+    scale,
+    position,
+    isInteracting,
+    resetZoom,
+    handleZoomIn,
+    handleZoomOut,
+    mouseHandlers,
+  } = usePanZoom({ minScale: 1, maxScale: 4, buttonStep: 0.5 });
 
-  const containerRef = useRef<HTMLDivElement>(null);
   const activeImage = allImages[selectedIndex] || mainImage;
-
-  const resetZoom = () => {
-    setScale(1);
-    setPosition({ x: 0, y: 0 });
-    setIsDragging(false);
-  };
-
-  const handleZoomIn = () => {
-    setScale((prev) => Math.min(prev + 0.5, 4));
-  };
-
-  const handleZoomOut = () => {
-    setScale((prev) => {
-      const nextScale = Math.max(prev - 0.5, 1);
-      if (nextScale === 1) setPosition({ x: 0, y: 0 });
-      return nextScale;
-    });
-  };
-
-  // Mouse wheel zoom handler
-  const handleWheel = (e: React.WheelEvent) => {
-    e.preventDefault();
-    if (e.deltaY < 0) {
-      setScale((prev) => Math.min(prev + 0.25, 4));
-    } else {
-      setScale((prev) => {
-        const nextScale = Math.max(prev - 0.25, 1);
-        if (nextScale === 1) setPosition({ x: 0, y: 0 });
-        return nextScale;
-      });
-    }
-  };
-
-  // Mouse drag handlers for panning
-  const handleMouseDown = (e: React.MouseEvent) => {
-    if (scale <= 1) return;
-    setIsDragging(true);
-    setDragStart({ x: e.clientX - position.x, y: e.clientY - position.y });
-  };
-
-  const handleMouseMove = (e: React.MouseEvent) => {
-    if (!isDragging || scale <= 1) return;
-    setPosition({
-      x: e.clientX - dragStart.x,
-      y: e.clientY - dragStart.y,
-    });
-  };
-
-  const handleMouseUp = () => {
-    setIsDragging(false);
-  };
-
-  // Touch drag handlers for mobile devices
-  const handleTouchStart = (e: React.TouchEvent) => {
-    if (scale <= 1 || e.touches.length !== 1) return;
-    setIsDragging(true);
-    setDragStart({
-      x: e.touches[0].clientX - position.x,
-      y: e.touches[0].clientY - position.y,
-    });
-  };
-
-  const handleTouchMove = (e: React.TouchEvent) => {
-    if (!isDragging || scale <= 1 || e.touches.length !== 1) return;
-    setPosition({
-      x: e.touches[0].clientX - dragStart.x,
-      y: e.touches[0].clientY - dragStart.y,
-    });
-  };
-
-  const handleTouchEnd = () => {
-    setIsDragging(false);
-  };
 
   return (
     <div className="flex flex-col gap-2.5 w-full">
@@ -166,20 +99,15 @@ export const InteractiveImageViewer: React.FC<InteractiveImageViewerProps> = ({
       {/* Main Image Viewport Area: Locked to object-contain to eliminate scale pop */}
       <div
         ref={containerRef}
-        onWheel={handleWheel}
-        onMouseDown={handleMouseDown}
-        onMouseMove={handleMouseMove}
-        onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className={`relative w-full h-[50vh] sm:h-[56vh] max-h-[540px] overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/20 flex items-center justify-center p-3 select-none touch-none ${
-          scale > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
+        {...mouseHandlers}
+        className={`relative w-full h-[50vh] sm:h-[56vh] max-h-[540px] overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/20 flex items-center justify-center p-3 select-none ${
+          scale > 1
+            ? `touch-none ${isInteracting ? 'cursor-grabbing' : 'cursor-grab'}`
+            : 'touch-pan-y cursor-default'
         }`}
       >
         <div
-          className="transition-transform duration-75 ease-out flex items-center justify-center w-full h-full"
+          className={`${isInteracting ? 'transition-none' : 'transition-transform duration-75 ease-out'} flex items-center justify-center w-full h-full will-change-transform`}
           style={{
             transform: `translate(${position.x}px, ${position.y}px) scale(${scale})`,
           }}
@@ -193,8 +121,8 @@ export const InteractiveImageViewer: React.FC<InteractiveImageViewerProps> = ({
 
         {/* Pan Hint Overlay when zoomed in */}
         {scale > 1 && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur text-paper-text dark:text-carbon-text text-[11px] font-mono px-3 py-1 rounded-full border border-paper-border dark:border-carbon-border pointer-events-none z-20 shadow-md">
-            Drag to Pan • Scroll to Zoom
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur text-paper-text dark:text-carbon-text text-[11px] font-mono px-3 py-1 rounded-full border border-paper-border dark:border-carbon-border pointer-events-none z-20 shadow-md whitespace-nowrap">
+            Drag to Pan &bull; Scroll or Pinch to Zoom
           </div>
         )}
       </div>
