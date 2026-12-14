@@ -14,6 +14,8 @@ export interface ContactFormRequestPayload {
   senderName: string;
   senderEmail: string;
   message: string;
+  printName?: string;
+  printUrl?: string;
 }
 
 /**
@@ -51,7 +53,8 @@ export async function submitContactMessage(
   sourceSubdomain: string,
   senderName: string,
   senderEmail: string,
-  message: string
+  message: string,
+  options?: { printName?: string; printUrl?: string }
 ): Promise<ContactActionResult> {
   try {
     // 1. Obtain callable function reference
@@ -61,13 +64,20 @@ export async function submitContactMessage(
       'submitContactForm'
     );
 
-    // 2. Call Cloud Function
-    const response = await submitFormCallable({
+    const payload: ContactFormRequestPayload = {
       sourceSubdomain: sourceSubdomain || 'main',
       senderName,
       senderEmail,
       message,
-    });
+    };
+
+    const trimmedPrintName = options?.printName?.trim();
+    const trimmedPrintUrl = options?.printUrl?.trim();
+    if (trimmedPrintName) payload.printName = trimmedPrintName;
+    if (trimmedPrintUrl) payload.printUrl = trimmedPrintUrl;
+
+    // 2. Call Cloud Function
+    const response = await submitFormCallable(payload);
 
     if (response.data?.success) {
       return {
