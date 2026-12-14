@@ -16,8 +16,6 @@ export interface ArtworkWallLabelProps {
   year?: number | null;
   edition?: string | null;
   medium?: string | null;
-  paper?: string | null;
-  dimensions?: string | null;
   description?: string | null;
   activeExhibition?: ExhibitionShow | null;
   printUrl: string;
@@ -29,18 +27,12 @@ export const ArtworkWallLabel: React.FC<ArtworkWallLabelProps> = ({
   year,
   edition,
   medium,
-  paper,
-  dimensions,
   description,
   activeExhibition,
   printUrl,
   onLinkClick,
 }) => {
-  // Collect only the specification fields that genuinely have data
-  const specItems = [medium, paper, dimensions].filter(
-    (item): item is string => typeof item === 'string' && item.trim().length > 0
-  );
-
+  const hasMedium = typeof medium === 'string' && medium.trim().length > 0;
   const hasDescription = typeof description === 'string' && description.trim().length > 0;
 
   return (
@@ -73,15 +65,10 @@ export const ArtworkWallLabel: React.FC<ArtworkWallLabelProps> = ({
         )}
       </div>
 
-      {/* Specifications Line: only render if at least one spec field genuinely exists */}
-      {specItems.length > 0 && (
+      {/* Medium Line: only render if genuinely present in CMS */}
+      {hasMedium && (
         <p className="mt-1 text-[11px] text-paper-muted dark:text-carbon-muted tracking-tight font-mono">
-          {specItems.map((item, idx) => (
-            <React.Fragment key={idx}>
-              {idx > 0 && <span className="mx-1.5 opacity-60">·</span>}
-              <span>{item}</span>
-            </React.Fragment>
-          ))}
+          {medium!.trim()}
         </p>
       )}
 
