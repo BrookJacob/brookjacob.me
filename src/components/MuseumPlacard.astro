@@ -11,6 +11,7 @@
 
 import type { MuseumPlacardData } from '../lib/types';
 import ProcessPhotosCarousel from './ProcessPhotosCarousel';
+import ContactFormModal from './ContactFormModal';
 
 interface Props {
   placard: MuseumPlacardData;
@@ -65,6 +66,17 @@ const specRows = [
       ))}
     </dl>
   )}
+
+  <!-- Purchase Inquiry CTA -->
+  <div class="mb-6">
+    <ContactFormModal
+      client:load
+      sourceSubdomain="print"
+      triggerButtonText="Inquire to Purchase"
+      initialMessage={`Hi Jacob, I'm interested in purchasing "${placard.title}".`}
+      triggerButtonClassName="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 border border-paper-text/80 dark:border-carbon-text/80 hover:bg-paper-text hover:text-paper-bg dark:hover:bg-carbon-text dark:hover:text-carbon-bg text-paper-text dark:text-carbon-text font-mono text-xs tracking-wider uppercase transition-colors cursor-pointer"
+    />
+  </div>
 
   <!-- Process Notes & Artist Narrative -->
   {placard.processNotes && placard.processNotes.trim().length > 0 && (
