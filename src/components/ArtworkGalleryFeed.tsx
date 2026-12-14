@@ -21,8 +21,6 @@ import {
   getPrintOrigin,
   getPrintEdition,
   formatPrintMedium,
-  formatPrintPaper,
-  formatPrintDimensions,
 } from '../lib/printStories';
 
 export interface ArtworkGalleryFeedProps {
@@ -187,8 +185,6 @@ export const ArtworkGalleryFeed: React.FC<ArtworkGalleryFeedProps> = ({
           const description = getPrintOrigin(artwork);
           const edition = getPrintEdition(artwork);
           const medium = formatPrintMedium(artwork);
-          const paper = formatPrintPaper(artwork);
-          const dimensions = formatPrintDimensions(artwork);
 
           return (
             <article
@@ -217,8 +213,6 @@ export const ArtworkGalleryFeed: React.FC<ArtworkGalleryFeedProps> = ({
                 year={artwork.year}
                 edition={edition}
                 medium={medium}
-                paper={paper}
-                dimensions={dimensions}
                 description={description}
                 activeExhibition={activeShowBySlug.get(artwork.slug) ?? null}
                 onLinkClick={handleLinkClick}
