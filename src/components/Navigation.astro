@@ -5,7 +5,8 @@
  * Renders the top editorial navigation header across monorepo domains.
  * Brand lockup uses a split link:
  *  - 'Jacob Brook' always links back to the root portal (brookjacob.studio).
- *  - The context badge ('Studio & Lab' | 'Printmaker' | 'Developer') links to that domain's home.
+ *  - Subdomain pages display their context badge ('Printmaker' | 'Developer') linking to that domain's home.
+ *  - Portal pages (root / bio / blog) display both 'Printmaker' and 'Developer' badges linking to their respective sites.
  * 
  * Adapts right-side navigation links to the active domain:
  *  - root / bio / blog (portal): Prints, Developer, Essays, Bio.
@@ -61,13 +62,22 @@ const isPrintsSubdomain = activeDomain === 'prints';
           Printmaker
         </a>
       ) : (
-        <a 
-          href={DOMAINS.portal} 
-          class="text-xs uppercase tracking-widest whitespace-nowrap shrink-0 no-underline text-paper-muted dark:text-carbon-muted px-2 py-0.5 border border-paper-border dark:border-carbon-border rounded hover:border-paper-accent dark:hover:border-carbon-accent hover:text-paper-text dark:hover:text-carbon-text transition-colors"
-          aria-label="Jacob Brook Studio & Lab — Return to Home"
-        >
-          Studio & Lab
-        </a>
+        <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          <a 
+            href={DOMAINS.prints} 
+            class="text-[10px] sm:text-xs uppercase tracking-wider sm:tracking-widest whitespace-nowrap shrink-0 no-underline text-paper-accent dark:text-carbon-accent px-1.5 sm:px-2 py-0.5 border border-paper-accent/30 dark:border-carbon-accent/30 rounded bg-paper-accent/10 dark:bg-carbon-accent/10 hover:bg-paper-accent/15 dark:hover:bg-carbon-accent/15 transition-colors font-mono"
+            aria-label="Jacob Brook Printmaking Studio — Explore Prints"
+          >
+            Printmaker
+          </a>
+          <a 
+            href={DOMAINS.code} 
+            class="text-[10px] sm:text-xs uppercase tracking-wider sm:tracking-widest whitespace-nowrap shrink-0 no-underline text-blue-600 dark:text-blue-400 px-1.5 sm:px-2 py-0.5 border border-blue-500/30 rounded bg-blue-500/10 hover:bg-blue-500/15 hover:border-blue-500/50 transition-colors font-mono"
+            aria-label="Jacob Brook Developer Showcase — Explore Projects"
+          >
+            Developer
+          </a>
+        </div>
       )}
     </div>
 
