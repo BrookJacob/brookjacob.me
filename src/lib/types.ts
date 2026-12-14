@@ -88,6 +88,30 @@ export interface BlogPost {
 }
 
 /**
+ * Structured architectural decision entry for project case studies.
+ */
+export interface ProjectDecision {
+  title: string;
+  summary: string;
+}
+
+/**
+ * Structured case study content answering the core questions hiring clients ask:
+ * the problem, role, key architectural decisions, and measurable outcome.
+ */
+export interface ProjectCaseStudy {
+  roleTitle: string;
+  scope: string;
+  status: string;
+  problem: string[];
+  roleSummary: string;
+  roleHighlights: string[];
+  keyDecisions: ProjectDecision[];
+  outcomeSummary: string;
+  outcomeHighlights: string[];
+}
+
+/**
  * Software Engineering Project domain model.
  */
 export interface Project {
@@ -102,6 +126,7 @@ export interface Project {
   featured?: boolean;
   coverImage?: CMSImage;
   relatedPrintSlugs?: string[];
+  caseStudy?: ProjectCaseStudy;
 }
 
 /**
