@@ -118,6 +118,7 @@ export interface Author {
  * Museum Placard metadata payload format for artwork detail views.
  */
 export interface MuseumPlacardData {
+  slug?: string;
   title: string;
   year: number;
   method?: string;
