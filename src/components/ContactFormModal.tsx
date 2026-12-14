@@ -16,6 +16,7 @@ export interface ContactFormModalProps {
   triggerButtonText?: string;
   triggerButtonClassName?: string;
   isEmbedded?: boolean;
+  initialMessage?: string;
 }
 
 /**
@@ -29,6 +30,16 @@ function detectSubdomain(): string {
   return 'main';
 }
 
+function getFormDescription(subdomain: string): string {
+  if (subdomain === 'print' || subdomain === 'bio') {
+    return 'Have a question about available print editions, purchasing a piece, or custom commissions? Send a message below.';
+  }
+  if (subdomain === 'dev') {
+    return 'Have a question about software engineering projects, web development, or working together? Send a message below.';
+  }
+  return 'Have a question about print editions, custom commissions, or software engineering projects? Send a message below.';
+}
+
 export const ContactFormModal: React.FC<ContactFormModalProps> = ({
   isOpen: externalIsOpen,
   onClose: externalOnClose,
@@ -36,11 +47,12 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
   triggerButtonText = 'Contact Studio',
   triggerButtonClassName = '',
   isEmbedded = false,
+  initialMessage = '',
 }) => {
   const [internalIsOpen, setInternalIsOpen] = useState<boolean>(false);
   const [name, setName] = useState<string>('');
   const [email, setEmail] = useState<string>('');
-  const [message, setMessage] = useState<string>('');
+  const [message, setMessage] = useState<string>(initialMessage);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [isSuccess, setIsSuccess] = useState<boolean>(false);
@@ -82,17 +94,19 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
     }
   };
 
+  const activeSubdomain = customSubdomain || detectSubdomain();
+
   const formContent = (
     <div className="w-full">
       <div className="mb-6">
         <span className="text-[10px] font-mono uppercase tracking-widest font-semibold text-paper-accent dark:text-carbon-accent">
-          Direct Inquiry ({customSubdomain || detectSubdomain()})
+          Direct Inquiry
         </span>
         <h3 className="font-serif text-2xl font-bold text-paper-text dark:text-carbon-text mt-1">
           Send a Message
         </h3>
         <p className="text-xs text-paper-muted dark:text-carbon-muted mt-1 font-serif">
-          Have a question about print editions, custom commissions, or software engineering projects? Send a message below.
+          {getFormDescription(activeSubdomain)}
         </p>
       </div>
 
