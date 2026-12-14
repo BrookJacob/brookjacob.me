@@ -9,13 +9,14 @@
  * so returning from a detail page feels immediate and seamless.
  */
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import type { Artwork } from '../lib/types';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import type { Artwork, ExhibitionShow } from '../lib/types';
 import type { PotentialPrint } from '../lib/potentialPrints';
 import { BlurhashCanvas } from './BlurhashCanvas';
 import { InProductionPrintCard } from './InProductionPrintCard';
 import { ArtworkWallLabel } from './ArtworkWallLabel';
 import { getPrintUrl } from '../lib/urls';
+import { getActiveShows } from '../lib/shows';
 import {
   getPrintOrigin,
   getPrintEdition,
@@ -41,8 +42,14 @@ export const ArtworkGalleryFeed: React.FC<ArtworkGalleryFeedProps> = ({
 }) => {
   // Always initialize with batchSize to guarantee 100% hydration match with server HTML
   const [visibleCount, setVisibleCount] = useState<number>(() => Math.min(batchSize, artworks.length));
+  // Evaluate active exhibitions client-side after mount to keep SSG hydration exact
+  const [activeShows, setActiveShows] = useState<ExhibitionShow[]>([]);
 
   const sentinelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setActiveShows(getActiveShows());
+  }, []);
 
   // After hydration completes, restore saved count from sessionStorage if user previously scrolled further
   useEffect(() => {
@@ -134,7 +141,35 @@ export const ArtworkGalleryFeed: React.FC<ArtworkGalleryFeedProps> = ({
     };
   }, [visibleCount, artworks.length, batchSize]);
 
-  const visibleArtworks = artworks.slice(0, visibleCount);
+  const activeShowBySlug = useMemo(() => {
+    const map = new Map<string, ExhibitionShow>();
+    for (const show of activeShows) {
+      if (!show.printSlugs) continue;
+      for (const slug of show.printSlugs) {
+        if (!map.has(slug)) {
+          map.set(slug, show);
+        }
+      }
+    }
+    return map;
+  }, [activeShows]);
+
+  // Promote prints currently on view to the front of the feed (right after InProductionPrintCard)
+  const orderedArtworks = useMemo(() => {
+    if (activeShowBySlug.size === 0) return artworks;
+    const exhibited: Artwork[] = [];
+    const rest: Artwork[] = [];
+    for (const artwork of artworks) {
+      if (activeShowBySlug.has(artwork.slug)) {
+        exhibited.push(artwork);
+      } else {
+        rest.push(artwork);
+      }
+    }
+    return [...exhibited, ...rest];
+  }, [artworks, activeShowBySlug]);
+
+  const visibleArtworks = orderedArtworks.slice(0, visibleCount);
 
   return (
     <div className="w-full">
@@ -185,6 +220,7 @@ export const ArtworkGalleryFeed: React.FC<ArtworkGalleryFeedProps> = ({
                 paper={paper}
                 dimensions={dimensions}
                 description={description}
+                activeExhibition={activeShowBySlug.get(artwork.slug) ?? null}
                 onLinkClick={handleLinkClick}
                 printUrl={printUrl}
               />

@@ -13,6 +13,7 @@ import Footer from '../components/Footer.astro';
 import HeadFonts from '../components/HeadFonts.astro';
 import WebsiteHoverCard from '../components/WebsiteHoverCard';
 import ContactFormModal from '../components/ContactFormModal';
+import ActiveExhibitionBadge from '../components/ActiveExhibitionBadge';
 import { DOMAINS } from '../lib/urls';
 import '../styles/global.css';
 ---
@@ -66,9 +67,7 @@ import '../styles/global.css';
               <span class="text-xs font-mono font-semibold uppercase tracking-widest text-paper-accent dark:text-carbon-accent">
                 printmaker.brookjacob.studio
               </span>
-              <span class="text-xs font-serif italic text-paper-muted dark:text-carbon-muted">
-                Selected Editions
-              </span>
+              <ActiveExhibitionBadge client:load variant="portal-card" />
             </div>
 
             <h2 class="font-serif text-2xl sm:text-3xl font-bold text-paper-text dark:text-carbon-text mb-3 group-hover:text-paper-accent dark:group-hover:text-carbon-accent transition-colors">

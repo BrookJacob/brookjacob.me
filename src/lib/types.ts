@@ -149,5 +149,6 @@ export interface ExhibitionShow {
   reception?: string; // Optional opening reception note or date
   url?: string;      // Gallery or exhibition website
   note?: string;     // e.g. "Juried Group Exhibition", "Solo Show", "Print Invitational"
+  printSlugs?: string[]; // Optional slugs of prints featured in this exhibition
 }
 

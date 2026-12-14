@@ -7,6 +7,9 @@
  */
 
 import React from 'react';
+import type { ExhibitionShow } from '../lib/types';
+import { formatShortDate } from '../lib/shows';
+import { DOMAINS } from '../lib/urls';
 
 export interface ArtworkWallLabelProps {
   title: string;
@@ -16,6 +19,7 @@ export interface ArtworkWallLabelProps {
   paper?: string | null;
   dimensions?: string | null;
   description?: string | null;
+  activeExhibition?: ExhibitionShow | null;
   printUrl: string;
   onLinkClick?: () => void;
 }
@@ -28,6 +32,7 @@ export const ArtworkWallLabel: React.FC<ArtworkWallLabelProps> = ({
   paper,
   dimensions,
   description,
+  activeExhibition,
   printUrl,
   onLinkClick,
 }) => {
@@ -85,6 +90,21 @@ export const ArtworkWallLabel: React.FC<ArtworkWallLabelProps> = ({
         <p className="mt-2 font-serif italic text-xs sm:text-sm text-paper-text/85 dark:text-carbon-text/85 leading-snug line-clamp-3">
           "{description!.trim()}"
         </p>
+      )}
+
+      {/* Active Exhibition Callout: quiet museum note when print is currently on view */}
+      {activeExhibition && (
+        <div className="mt-2">
+          <a
+            href={`${DOMAINS.bio}#shows`}
+            className="inline-flex items-center gap-1.5 text-[11px] font-mono text-emerald-700 dark:text-emerald-400 hover:underline"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+            <span>
+              On view at {activeExhibition.venue} &middot; through {formatShortDate(activeExhibition.endDate)}
+            </span>
+          </a>
+        </div>
       )}
 
       {/* Conversational Action Link */}

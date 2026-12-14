@@ -17,7 +17,8 @@ export const EXHIBITIONS: ExhibitionShow[] = [
     endDate: '2027-01-09',
     reception: '',
     note: 'SAGA\'s Miniature Print Show',
-    url: 'https://sagaprints.com/'
+    url: 'https://sagaprints.com/',
+    printSlugs: ['strawberries-cream']
   }
 ];
 
@@ -102,4 +103,51 @@ export function formatDateRange(startDateStr: string, endDateStr: string): strin
   }
 
   return `${startMonth} ${startDay}, ${startYear} – ${endMonth} ${endDay}, ${endYear}`;
+}
+
+/**
+ * Formats an ISO date string into a short month + day label (e.g. "Jan 9").
+ */
+export function formatShortDate(dateStr: string): string {
+  const parts = dateStr.split('-').map(Number);
+  const date = new Date(parts[0], parts[1] - 1, parts[2]);
+  const monthNames = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+  ];
+  return `${monthNames[date.getMonth()]} ${date.getDate()}`;
+}
+
+/**
+ * Returns currently active exhibitions sorted by soonest end date.
+ */
+export function getActiveShows(
+  shows: ExhibitionShow[] = EXHIBITIONS,
+  refDate: Date = new Date()
+): ExhibitionShow[] {
+  return groupShows(shows, refDate).current;
+}
+
+/**
+ * Returns all exhibitions (current, upcoming, or past) that feature a given print slug.
+ */
+export function getShowsForPrint(
+  slug: string,
+  shows: ExhibitionShow[] = EXHIBITIONS
+): ExhibitionShow[] {
+  if (!slug) return [];
+  return shows.filter((show) => show.printSlugs?.includes(slug));
+}
+
+/**
+ * Returns the currently active exhibition featuring a given print slug, if any.
+ */
+export function getActiveShowForPrint(
+  slug: string,
+  shows: ExhibitionShow[] = EXHIBITIONS,
+  refDate: Date = new Date()
+): ExhibitionShow | null {
+  if (!slug) return null;
+  const active = getActiveShows(shows, refDate);
+  return active.find((show) => show.printSlugs?.includes(slug)) ?? null;
 }
