@@ -24,7 +24,7 @@ export const ExhibitionsList: React.FC<ExhibitionsListProps> = ({
   }, [selectedFilter, current, upcoming, past, initialShows]);
 
   return (
-    <section className="space-y-6 pt-10 border-t border-paper-border dark:border-carbon-border">
+    <section id="shows" className="scroll-mt-20 space-y-6 pt-10 border-t border-paper-border dark:border-carbon-border">
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>

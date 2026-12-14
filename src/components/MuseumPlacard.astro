@@ -11,8 +11,10 @@
 
 import type { MuseumPlacardData } from '../lib/types';
 import { getPrintUrl } from '../lib/urls';
+import { getShowsForPrint } from '../lib/shows';
 import ProcessPhotosCarousel from './ProcessPhotosCarousel';
 import ContactFormModal from './ContactFormModal';
+import PrintExhibitionNotice from './PrintExhibitionNotice';
 
 interface Props {
   placard: MuseumPlacardData;
@@ -20,6 +22,7 @@ interface Props {
 
 const { placard } = Astro.props;
 const hasProcessImages = placard.processImages && placard.processImages.length > 0;
+const hasExhibitionHistory = Boolean(placard.slug && getShowsForPrint(placard.slug).length > 0);
 const printUrl = placard.slug ? getPrintUrl(placard.slug) : undefined;
 
 const formattedPrice =
@@ -67,6 +70,11 @@ const specRows = [
         </div>
       ))}
     </dl>
+  )}
+
+  <!-- Exhibition Status / Provenance (only hydrated when print has exhibition records) -->
+  {hasExhibitionHistory && placard.slug && (
+    <PrintExhibitionNotice client:load slug={placard.slug} />
   )}
 
   <!-- Purchase Inquiry CTA -->

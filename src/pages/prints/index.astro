@@ -13,6 +13,7 @@ import Footer from '../../components/Footer.astro';
 import HeadFonts from '../../components/HeadFonts.astro';
 import PotentialPrintsAccordion from '../../components/PotentialPrintsAccordion';
 import ContactFormModal from '../../components/ContactFormModal';
+import ActiveExhibitionBadge from '../../components/ActiveExhibitionBadge';
 import { ArtworkGalleryFeed } from '../../components/ArtworkGalleryFeed';
 import { getAllArtworks } from '../../lib/hygraph';
 import { fetchPotentialPrints, partitionPotentialPrints } from '../../lib/potentialPrints';
@@ -49,9 +50,12 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
       <!-- Gallery Feed Header & Contact Action -->
       <section class="mb-8 border-b border-paper-border dark:border-carbon-border pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
         <div>
-          <span class="text-xs uppercase tracking-widest font-semibold text-paper-accent dark:text-carbon-accent font-mono">
-            Original Editions
-          </span>
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span class="text-xs uppercase tracking-widest font-semibold text-paper-accent dark:text-carbon-accent font-mono">
+              Original Editions
+            </span>
+            <ActiveExhibitionBadge client:load variant="prints-eyebrow" />
+          </div>
           <h1 class="font-serif text-4xl sm:text-5xl font-extrabold text-paper-text dark:text-carbon-text mt-2">
             Printmaking Studio
           </h1>
