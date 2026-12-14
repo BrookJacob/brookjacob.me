@@ -32,10 +32,10 @@ const techPosts = blogPosts.filter((p) => p.category === 'software' || p.categor
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
     <HeadFonts />
-    <title>Developer Showcase — Jacob Brook</title>
+    <title>Jacob Brook — Full-Stack Web Developer</title>
     <meta 
       name="description" 
-      content="Showcase of software engineering projects, repository links, type-safe web systems, and technical write-ups." 
+      content="Full-stack web applications and cloud platforms by Jacob Brook — building ABLE Roadmap, Satori Trailheads, and type-safe web systems in Brooklyn, NY." 
     />
   </head>
   <body class="min-h-screen flex flex-col justify-between">
@@ -44,41 +44,28 @@ const techPosts = blogPosts.filter((p) => p.category === 'software' || p.categor
     <main class="flex-grow max-w-6xl mx-auto px-4 sm:px-6 py-12 flex flex-col gap-16">
       
       <!-- Developer Bio & Header Section -->
-      <section class="border-b border-paper-border dark:border-carbon-border pb-10 flex flex-col md:flex-row md:items-end justify-between gap-6">
-        <div>
-          <span class="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
-            Web Applications & Platforms
-          </span>
-          <h1 class="font-serif text-4xl sm:text-5xl font-extrabold text-paper-text dark:text-carbon-text mt-2">
-            Developer Showcase
+      <section class="border-b border-paper-border dark:border-carbon-border pb-8 flex flex-col md:flex-row md:items-end justify-between gap-6">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span class="text-xs uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 font-mono">
+              Jacob Brook &middot; Full-Stack Developer, Brooklyn NY
+            </span>
+          </div>
+          <h1 class="font-serif text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.12] tracking-tight text-balance text-paper-text dark:text-carbon-text mt-3 max-w-3xl">
+            Full-stack web platforms, built from architecture to interface.
           </h1>
-          <p class="text-lg text-paper-muted dark:text-carbon-muted mt-4 max-w-3xl leading-relaxed font-serif">
-            Developer behind <WebsiteHoverCard client:load href="https://ableroadmap.com" label="ABLE Roadmap" title="ABLE Roadmap — Daily Momentum Coach" description="A daily momentum coach & life roadmap workspace to track habits, goals, and deep work focus." domain="ableroadmap.com" images={['/images/previews/able/slide1.webp', '/images/previews/able/slide2.webp', '/images/previews/able/slide3.webp']} accentColor="blue" /> — a daily momentum coach & life roadmap workspace — and <WebsiteHoverCard client:load href="https://satoritrailheads.com" label="Satori Trailheads" title="Satori Trailheads — Outdoor Expeditions" description="Interactive mountain trailheads, topographic telemetry, and field guide waypoint maps." domain="satoritrailheads.com" images={['/images/previews/satori/slide1.webp', '/images/previews/satori/slide2.webp', '/images/previews/satori/slide3.webp']} accentColor="blue" />. Building full-stack web platforms, interactive tools, and web applications.
+          <p class="text-base sm:text-lg text-paper-muted dark:text-carbon-muted mt-3 max-w-2xl font-serif leading-relaxed text-pretty">
+            Creator of <WebsiteHoverCard client:load href="https://ableroadmap.com" label="ABLE Roadmap" title="ABLE Roadmap — Daily Momentum Coach" description="A daily momentum coach & life roadmap workspace to track habits, goals, and deep work focus." domain="ableroadmap.com" images={['/images/previews/able/slide1.webp', '/images/previews/able/slide2.webp', '/images/previews/able/slide3.webp']} accentColor="blue" /> and <WebsiteHoverCard client:load href="https://satoritrailheads.com" label="Satori Trailheads" title="Satori Trailheads — Outdoor Expeditions" description="Interactive mountain trailheads, topographic telemetry, and field guide waypoint maps." domain="satoritrailheads.com" images={['/images/previews/satori/slide1.webp', '/images/previews/satori/slide2.webp', '/images/previews/satori/slide3.webp']} accentColor="blue" />, crafting interactive tools and production web systems.
           </p>
         </div>
 
-        <div>
+        <div class="shrink-0">
           <ContactFormModal
             client:load
             sourceSubdomain="dev"
-            triggerButtonText="Inquire / Work Together"
-            triggerButtonClassName="px-5 py-3 rounded-lg bg-blue-600 dark:bg-blue-500 text-white font-mono text-xs font-semibold tracking-wide hover:opacity-90 active:scale-95 transition-all shadow-sm flex items-center gap-2 whitespace-nowrap"
+            triggerButtonText="Project Inquiries"
+            triggerButtonClassName="px-4 py-2.5 border border-paper-text/70 dark:border-carbon-text/70 hover:bg-paper-text hover:text-paper-bg dark:hover:bg-carbon-text dark:hover:text-carbon-bg text-paper-text dark:text-carbon-text font-mono text-xs tracking-wider uppercase transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
           />
-        </div>
-      </section>
-
-      <!-- Developer Bio Callout Card -->
-      <section className="-mt-8">
-        <div class="p-6 bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl flex flex-col sm:flex-row items-start sm:items-center gap-6">
-          <DeveloperAvatar client:load src="/avatar.jpg" alt="Jacob Brook profile" fallbackText="JB" />
-          <div>
-            <h2 class="font-serif text-lg font-bold text-paper-text dark:text-carbon-text">
-              Jacob Brook — Full-Stack Web Developer
-            </h2>
-            <p class="text-xs sm:text-sm text-paper-muted dark:text-carbon-muted mt-1 leading-relaxed">
-              Building <WebsiteHoverCard client:load href="https://ableroadmap.com" label="ABLE Roadmap" title="ABLE Roadmap — Daily Momentum Coach" description="A daily momentum coach & life roadmap workspace to track habits, goals, and deep work focus." domain="ableroadmap.com" images={['/images/previews/able/slide1.webp', '/images/previews/able/slide2.webp', '/images/previews/able/slide3.webp']} accentColor="blue" /> (ableroadmap.com), <WebsiteHoverCard client:load href="https://satoritrailheads.com" label="Satori Trailheads" title="Satori Trailheads — Outdoor Expeditions" description="Interactive mountain trailheads, topographic telemetry, and field guide waypoint maps." domain="satoritrailheads.com" images={['/images/previews/satori/slide1.webp', '/images/previews/satori/slide2.webp', '/images/previews/satori/slide3.webp']} accentColor="blue" /> (satoritrailheads.com), and the multi-site web portal for brookjacob.studio.
-            </p>
-          </div>
         </div>
       </section>
 
