@@ -1,6 +1,15 @@
-@import url('https://fonts.googleapis.com/css2?family=Caveat:wght@400..700&family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Instrument+Sans:ital,wght@0,400..700;1,400..700&family=Newsreader:ital,opsz,wght@0,6..72,300..800;1,6..72,300..800&display=swap');
 @import "tailwindcss";
 @config "../../tailwind.config.mjs";
+
+/* Metric-matched fallback for Newsreader to prevent font-swap resizing (CLS) */
+@font-face {
+  font-family: 'Newsreader Fallback';
+  src: local('Times New Roman'), local('Times'), local('Georgia');
+  size-adjust: 96%;
+  ascent-override: 90.6%;
+  descent-override: 26%;
+  line-gap-override: 0%;
+}
 
 /**
  * Global CSS Variables & Theme Configuration
@@ -17,7 +26,7 @@
     --color-muted: #6B6965;
     --color-border: #E5E2DA;
     --color-accent: #C85A32;
-    --font-serif: 'Newsreader', Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif;
+    --font-serif: 'Newsreader', 'Newsreader Fallback', Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif;
     --font-sans: 'Instrument Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     --font-handwriting: 'Caveat', cursive, sans-serif;
@@ -61,7 +70,11 @@
     background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
   }
 
-  h1, h2, h3, h4, .font-serif-editorial {
+  h1,
+  h2,
+  h3,
+  h4,
+  .font-serif-editorial {
     font-family: var(--font-serif);
     letter-spacing: -0.015em;
   }
@@ -71,6 +84,7 @@
  * Custom Interaction & Typography Utilities
  */
 @layer utilities {
+
   /* Printmaker Colophon Small-Caps Branding */
   .brand-smallcaps {
     font-family: var(--font-serif);
@@ -87,7 +101,9 @@
   .focus-tactile {
     transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .focus-tactile:hover, .focus-tactile:focus-visible {
+
+  .focus-tactile:hover,
+  .focus-tactile:focus-visible {
     border-color: var(--color-accent);
     box-shadow: 0 8px 24px -4px rgba(200, 90, 50, 0.18), 0 2px 6px -1px rgba(0, 0, 0, 0.06);
     transform: translateY(-2px);
@@ -97,7 +113,9 @@
   .focus-tech {
     transition: all 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
   }
-  .focus-tech:hover, .focus-tech:focus-visible {
+
+  .focus-tech:hover,
+  .focus-tech:focus-visible {
     border-color: #3B82F6;
     box-shadow: 0 8px 24px -4px rgba(59, 130, 246, 0.2), 0 2px 6px -1px rgba(0, 0, 0, 0.08);
     transform: translateY(-2px);

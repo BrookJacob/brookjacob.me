@@ -10,6 +10,7 @@
 
 import Navigation from '../../components/Navigation.astro';
 import Footer from '../../components/Footer.astro';
+import HeadFonts from '../../components/HeadFonts.astro';
 import { getAllBlogPosts, getBlogPostBySlug } from '../../lib/hygraph';
 import { Image } from 'astro:assets';
 import '../../styles/global.css';
@@ -38,6 +39,7 @@ if (!post) {
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
     <title>{`${post.title} — Jacob Brook Essays`}</title>
     <meta name="description" content={post.excerpt} />
   </head>

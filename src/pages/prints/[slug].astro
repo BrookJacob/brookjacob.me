@@ -11,6 +11,7 @@
 
 import Navigation from '../../components/Navigation.astro';
 import Footer from '../../components/Footer.astro';
+import HeadFonts from '../../components/HeadFonts.astro';
 import MuseumPlacard from '../../components/MuseumPlacard.astro';
 import { InteractiveImageViewer } from '../../components/InteractiveImageViewer';
 import { getAllArtworks, getArtworkBySlug } from '../../lib/hygraph';
@@ -52,6 +53,7 @@ const metaDescription = metaParts.length > 0
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
     <title>{`${artwork.title} (${artwork.year}) — Jacob Brook Studio`}</title>
     <meta 
       name="description" 
