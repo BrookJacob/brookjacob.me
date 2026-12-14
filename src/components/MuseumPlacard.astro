@@ -38,7 +38,7 @@ const specRows = [
   placard.method ? { label: 'Method', value: placard.method } : null,
   placard.editionSize ? { label: 'Edition', value: `Edition of ${placard.editionSize}` } : null,
   placard.paperStock ? { label: 'Paper', value: placard.paperStock } : null,
-  placard.blockDimensions ? { label: 'Dimensions', value: placard.blockDimensions } : null,
+  placard.blockDimensions ? { label: 'Image Dimensions', value: placard.blockDimensions } : null,
   formattedPrice ? { label: 'Price', value: formattedPrice } : null,
 ].filter((row): row is { label: string; value: string } => row !== null);
 ---
