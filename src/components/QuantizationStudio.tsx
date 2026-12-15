@@ -566,19 +566,41 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
     const blurredData = blurCtx.getImageData(0, 0, width, height).data;
 
-    // Step 2: Semi-Supervised K-Means++ with Pinned Locked Colors
+    // Step 2: Semi-Supervised K-Means++ with Pinned Locked Colors (in active color space)
+    const toClusterSpace = (r: number, g: number, b: number): [number, number, number] => {
+      if (colorSpace === 'lab') return rgbToLab(r, g, b);
+      if (colorSpace === 'false-lab') return rgbToFalseLab(r, g, b);
+      return [r, g, b];
+    };
+
+    const fromClusterSpace = (c0: number, c1: number, c2: number): [number, number, number] => {
+      if (colorSpace === 'lab') return labToRgb(c0, c1, c2);
+      if (colorSpace === 'false-lab') {
+        return [
+          Math.min(255, Math.max(0, Math.round((c0 / 100) * 255))),
+          Math.min(255, Math.max(0, Math.round(c1 + 128))),
+          Math.min(255, Math.max(0, Math.round(c2 + 128))),
+        ];
+      }
+      return [
+        Math.min(255, Math.max(0, Math.round(c0))),
+        Math.min(255, Math.max(0, Math.round(c1))),
+        Math.min(255, Math.max(0, Math.round(c2))),
+      ];
+    };
+
     const samplePoints: [number, number, number][] = [];
     const step = Math.max(1, Math.floor(data.length / 4000));
     for (let i = 0; i < blurredData.length; i += step * 4) {
-      samplePoints.push([blurredData[i], blurredData[i + 1], blurredData[i + 2]]);
+      samplePoints.push(toClusterSpace(blurredData[i], blurredData[i + 1], blurredData[i + 2]));
     }
 
-    let centroids: [number, number, number][] = [];
+    const centroids: [number, number, number][] = [];
     const pinnedRgbList = pinnedColors.map(hexToRgb);
 
-    // Initialize locked user-pinned centroids first
+    // Initialize locked user-pinned centroids first (in active clustering space)
     pinnedRgbList.forEach((c) => {
-      centroids.push([c.r, c.g, c.b]);
+      centroids.push(toClusterSpace(c.r, c.g, c.b));
     });
 
     // Fill remaining centroid slots using K-Means++ distance sampling
@@ -590,7 +612,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         for (const p of samplePoints) {
           let minDistToCentroids = Infinity;
           for (const c of centroids) {
-            const dist = (p[0] - c[0]) ** 2 + (p[1] - c[1]) ** 2 + (p[2] - c[2]) ** 2;
+            const dist = labDistSq(p, c);
             if (dist < minDistToCentroids) {
               minDistToCentroids = dist;
             }
@@ -604,7 +626,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       }
     }
 
-    // Run 6 iterations of K-Means clustering (preserving pinned centroids)
+    // Run 6 iterations of K-Means clustering in active color space (preserving pinned centroids)
     const numPinned = pinnedRgbList.length;
     for (let iter = 0; iter < 6; iter++) {
       const clusters: [number, number, number][][] = Array.from({ length: paletteSize }, () => []);
@@ -612,10 +634,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         let minDist = Infinity;
         let bestK = 0;
         for (let k = 0; k < paletteSize; k++) {
-          const dist =
-            (p[0] - centroids[k][0]) ** 2 +
-            (p[1] - centroids[k][1]) ** 2 +
-            (p[2] - centroids[k][2]) ** 2;
+          const dist = labDistSq(p, centroids[k]);
           if (dist < minDist) {
             minDist = dist;
             bestK = k;
@@ -624,27 +643,37 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         clusters[bestK].push(p);
       }
 
-      // Update only unpinned centroids
+      // Update only unpinned centroids (keep floating-point precision in clustering space)
       for (let k = numPinned; k < paletteSize; k++) {
         if (clusters[k].length > 0) {
-          const sum = clusters[k].reduce(
-            (acc, curr) => [acc[0] + curr[0], acc[1] + curr[1], acc[2] + curr[2]],
-            [0, 0, 0]
-          );
-          centroids[k] = [
-            Math.round(sum[0] / clusters[k].length),
-            Math.round(sum[1] / clusters[k].length),
-            Math.round(sum[2] / clusters[k].length),
-          ];
+          let s0 = 0;
+          let s1 = 0;
+          let s2 = 0;
+          for (const curr of clusters[k]) {
+            s0 += curr[0];
+            s1 += curr[1];
+            s2 += curr[2];
+          }
+          const len = clusters[k].length;
+          centroids[k] = [s0 / len, s1 / len, s2 / len];
         }
       }
     }
+
+    // Convert clustered centroids back to sRGB (preserving exact RGB for pinned colors)
+    const rgbCentroids: [number, number, number][] = centroids.map((c, idx) => {
+      if (idx < numPinned) {
+        const pinned = pinnedRgbList[idx];
+        return [pinned.r, pinned.g, pinned.b];
+      }
+      return fromClusterSpace(c[0], c[1], c[2]);
+    });
 
     // Step 3: Mother Color Harmony Integration & False CIELAB Translation
     const motherRgb = hexToRgb(motherHex);
     const mixRatio = motherMix / 100;
 
-    const harmonizedCentroids = centroids.map(([r, g, b], idx) => {
+    const harmonizedCentroids = rgbCentroids.map(([r, g, b], idx) => {
       // Pinned colors (indices 0 to numPinned - 1) MUST stay locked to user's exact chosen swatch!
       if (idx < numPinned) {
         return [r, g, b];
