@@ -20,6 +20,7 @@ export interface QuantizeRequestPayload {
   pinnedColors: string[];
   colorSpace: ColorSpaceMode;
   speckleCleanup: number;
+  labBuffer?: Float32Array;
 }
 
 export interface QuantizeResultPayload {
@@ -115,6 +116,18 @@ export const labToRgb = (L: number, a: number, b: number): [number, number, numb
     Math.min(255, Math.max(0, Math.round(gamma(gLinear) * 255))),
     Math.min(255, Math.max(0, Math.round(gamma(bLinear) * 255))),
   ];
+};
+
+// Precompute a packed Float32Array [L*, a*, b*, ...] buffer for an entire RGBA pixel buffer
+export const buildLabBuffer = (pixels: Uint8ClampedArray, numPixels: number): Float32Array => {
+  const labBuffer = new Float32Array(numPixels * 3);
+  for (let p = 0, i = 0, j = 0; p < numPixels; p++, i += 4, j += 3) {
+    const [L, a, b] = rgbToLab(pixels[i], pixels[i + 1], pixels[i + 2]);
+    labBuffer[j] = L;
+    labBuffer[j + 1] = a;
+    labBuffer[j + 2] = b;
+  }
+  return labBuffer;
 };
 
 // Map speckle cleanup level (0..25) to minimum carvable island area in pixels
@@ -581,35 +594,74 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
   const numPixels = width * height;
   const rawIndices = new Uint8Array(numPixels);
 
-  for (let p = 0, i = 0; p < numPixels; p++, i += 4) {
-    const r = sourceData[i];
-    const g = sourceData[i + 1];
-    const b = sourceData[i + 2];
+  if (colorSpace === 'lab') {
+    const labBuf =
+      req.labBuffer && req.labBuffer.length === numPixels * 3
+        ? req.labBuffer
+        : buildLabBuffer(sourceData, numPixels);
 
-    let minDist = Infinity;
-    let bestIdx = 0;
+    for (let p = 0, j = 0; p < numPixels; p++, j += 3) {
+      const L = labBuf[j];
+      const a = labBuf[j + 1];
+      const b = labBuf[j + 2];
 
-    if (colorSpace === 'lab' || colorSpace === 'false-lab') {
-      const pixLab = colorSpace === 'false-lab' ? rgbToFalseLab(r, g, b) : rgbToLab(r, g, b);
+      let minDist = Infinity;
+      let bestIdx = 0;
       for (let sIdx = 0; sIdx < swatchLabs.length; sIdx++) {
-        const dist = labDistSq(pixLab, swatchLabs[sIdx].lab);
+        const slab = swatchLabs[sIdx].lab;
+        const dL = L - slab[0];
+        const da = a - slab[1];
+        const db = b - slab[2];
+        const dist = dL * dL + da * da + db * db;
         if (dist < minDist) {
           minDist = dist;
           bestIdx = sIdx;
         }
       }
-    } else {
+      rawIndices[p] = bestIdx;
+    }
+  } else if (colorSpace === 'false-lab') {
+    for (let p = 0, i = 0; p < numPixels; p++, i += 4) {
+      const L = (sourceData[i] / 255) * 100;
+      const a = sourceData[i + 1] - 128;
+      const b = sourceData[i + 2] - 128;
+
+      let minDist = Infinity;
+      let bestIdx = 0;
+      for (let sIdx = 0; sIdx < swatchLabs.length; sIdx++) {
+        const slab = swatchLabs[sIdx].lab;
+        const dL = L - slab[0];
+        const da = a - slab[1];
+        const db = b - slab[2];
+        const dist = dL * dL + da * da + db * db;
+        if (dist < minDist) {
+          minDist = dist;
+          bestIdx = sIdx;
+        }
+      }
+      rawIndices[p] = bestIdx;
+    }
+  } else {
+    for (let p = 0, i = 0; p < numPixels; p++, i += 4) {
+      const r = sourceData[i];
+      const g = sourceData[i + 1];
+      const b = sourceData[i + 2];
+
+      let minDist = Infinity;
+      let bestIdx = 0;
       for (let sIdx = 0; sIdx < swatchesList.length; sIdx++) {
         const swatch = swatchesList[sIdx];
-        const dist = (r - swatch.r) ** 2 + (g - swatch.g) ** 2 + (b - swatch.b) ** 2;
+        const dr = r - swatch.r;
+        const dg = g - swatch.g;
+        const db = b - swatch.b;
+        const dist = dr * dr + dg * dg + db * db;
         if (dist < minDist) {
           minDist = dist;
           bestIdx = sIdx;
         }
       }
+      rawIndices[p] = bestIdx;
     }
-
-    rawIndices[p] = bestIdx;
   }
 
   const cleanedIndices = cleanLabelMap(rawIndices, width, height, swatchesList.length, speckleCleanup);

@@ -1,6 +1,7 @@
 import {
   quantizeImage,
   cleanLabelMap,
+  buildLabBuffer,
   type QuantizeRequestPayload,
   type QuantizeResultPayload,
 } from '../lib/quantization';
@@ -9,7 +10,8 @@ export type QuantizeWorkerRequest =
   | ({
       type: 'quantize';
       requestId: number;
-    } & QuantizeRequestPayload)
+      imageVersion: number;
+    } & Omit<QuantizeRequestPayload, 'labBuffer'>)
   | {
       type: 'cleanup';
       requestId: number;
@@ -36,11 +38,37 @@ const workerScope = self as unknown as {
   postMessage: (message: QuantizeWorkerResponse, transfer?: Transferable[]) => void;
 };
 
+// Cached per-image CIELAB Float32Array buffer (invalidated only when source imageVersion changes)
+let cachedImageVersion = -1;
+let cachedLabBuffer: Float32Array | null = null;
+
 workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'quantize') {
-    const result = quantizeImage(msg);
+    const numPixels = msg.width * msg.height;
+    let labBuffer: Float32Array | undefined;
+
+    if (msg.colorSpace === 'lab') {
+      if (
+        cachedImageVersion !== msg.imageVersion ||
+        !cachedLabBuffer ||
+        cachedLabBuffer.length !== numPixels * 3
+      ) {
+        cachedLabBuffer = buildLabBuffer(msg.pixels, numPixels);
+        cachedImageVersion = msg.imageVersion;
+      }
+      labBuffer = cachedLabBuffer;
+    } else if (cachedImageVersion !== msg.imageVersion) {
+      // Release stale Lab buffer when source image changes
+      cachedLabBuffer = null;
+      cachedImageVersion = -1;
+    }
+
+    const result = quantizeImage({
+      ...msg,
+      labBuffer,
+    });
     const transfer: Transferable[] = [result.rawIndices.buffer];
     if (result.indices.buffer !== result.rawIndices.buffer) {
       transfer.push(result.indices.buffer);
