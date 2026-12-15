@@ -65,11 +65,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [isCumulativeMode, setIsCumulativeMode] = useState<boolean>(true);
   const [isMirrored, setIsMirrored] = useState<boolean>(false);
   const [colorSpace, setColorSpace] = useState<ColorSpaceMode>('lab');
-  const [quantizedImageUrl, setQuantizedImageUrl] = useState<string>('');
+  const [hasOutput, setHasOutput] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const outputImgRef = useRef<HTMLImageElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workerRef = useRef<Worker | null>(null);
@@ -78,11 +77,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const cleanupRequestIdRef = useRef<number>(0);
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
-  const isMirroredRef = useRef<boolean>(isMirrored);
   const speckleCleanupRef = useRef<number>(speckleCleanup);
   currentStepRef.current = currentStep;
   isCumulativeModeRef.current = isCumulativeMode;
-  isMirroredRef.current = isMirrored;
   speckleCleanupRef.current = speckleCleanup;
 
   const clusterAssignmentsRef = useRef<{
@@ -288,13 +285,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
   }, [initialImageSrc]);
 
-  // Synchronize quantized image export when mirror toggle changes
-  useEffect(() => {
-    if (canvasRef.current && imageVersion > 0) {
-      updateQuantizedImageUrl(canvasRef.current, isMirrored);
-    }
-  }, [isMirrored]);
-
   // Synchronize pending mother color when active motherHex changes
   useEffect(() => {
     setPendingMotherHex(motherHex);
@@ -311,63 +301,48 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isEyedropperActive]);
 
-  // Update quantized image data URL (baking in press-mirror flip if active)
-  const updateQuantizedImageUrl = (sourceCanvas: HTMLCanvasElement, mirrored: boolean) => {
-    if (!mirrored) {
-      setQuantizedImageUrl(sourceCanvas.toDataURL('image/png'));
-      return;
-    }
-    const mirrorCanvas = document.createElement('canvas');
-    mirrorCanvas.width = sourceCanvas.width;
-    mirrorCanvas.height = sourceCanvas.height;
-    const mCtx = mirrorCanvas.getContext('2d');
-    if (mCtx) {
-      mCtx.save();
-      mCtx.translate(sourceCanvas.width, 0);
-      mCtx.scale(-1, 1);
-      mCtx.drawImage(sourceCanvas, 0, 0);
-      mCtx.restore();
-      setQuantizedImageUrl(mirrorCanvas.toDataURL('image/png'));
-    } else {
-      setQuantizedImageUrl(sourceCanvas.toDataURL('image/png'));
-    }
-  };
-
-  // Handle Save Image download process (Single primary save action)
+  // Handle Save Image download process: encode PNG Blob on demand (baking in mirror flip if active)
   const handleSaveImage = async () => {
-    if (!quantizedImageUrl) return;
+    const sourceCanvas = canvasRef.current;
+    if (!sourceCanvas || !hasOutput || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) return;
 
     const passSuffix = `pass-${currentStep}-of-${swatches.length || paletteSize}`;
     const mirrorSuffix = isMirrored ? '-mirrored' : '';
     const fileName = `linocut-${selectedPreset}-${passSuffix}${mirrorSuffix}.png`;
 
-    try {
-      const res = await fetch(quantizedImageUrl);
-      const blob = await res.blob();
-      const blobUrl = URL.createObjectURL(blob);
-
-      const link = document.createElement('a');
-      link.href = blobUrl;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
-
-      setSaveFeedback(true);
-      setTimeout(() => setSaveFeedback(false), 2200);
-    } catch {
-      const link = document.createElement('a');
-      link.href = quantizedImageUrl;
-      link.download = fileName;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      setSaveFeedback(true);
-      setTimeout(() => setSaveFeedback(false), 2200);
+    let exportCanvas: HTMLCanvasElement = sourceCanvas;
+    if (isMirrored) {
+      const mirrorCanvas = document.createElement('canvas');
+      mirrorCanvas.width = sourceCanvas.width;
+      mirrorCanvas.height = sourceCanvas.height;
+      const mCtx = mirrorCanvas.getContext('2d');
+      if (mCtx) {
+        mCtx.save();
+        mCtx.translate(sourceCanvas.width, 0);
+        mCtx.scale(-1, 1);
+        mCtx.drawImage(sourceCanvas, 0, 0);
+        mCtx.restore();
+        exportCanvas = mirrorCanvas;
+      }
     }
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      exportCanvas.toBlob((b) => resolve(b), 'image/png')
+    );
+    if (!blob) return;
+
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+
+    setSaveFeedback(true);
+    setTimeout(() => setSaveFeedback(false), 2200);
   };
 
   // Helper: Sample pixel color from either canvas with support for mirror transformation
@@ -435,12 +410,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
   };
 
-  // Sample click/tap from Output quantized image
+  // Sample click/tap from Output quantized canvas
   const handleOutputClick = (e: MouseEvent<HTMLElement>) => {
     if (!isEyedropperActive) return;
     const hex = sampleColorAtPoint(
       canvasRef.current,
-      outputImgRef.current,
+      canvasRef.current,
       e.clientX,
       e.clientY
     );
@@ -904,7 +879,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
 
     procCtx.putImageData(outputImgData, 0, 0);
-    updateQuantizedImageUrl(procCanvas, isMirroredRef.current);
+    setHasOutput(true);
     setIsProcessing(false);
   };
 
@@ -1493,7 +1468,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             <button
               type="button"
               onClick={handleSaveImage}
-              disabled={!quantizedImageUrl || isProcessing}
+              disabled={!hasOutput || isProcessing}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg shadow-sm transition-all bg-blue-600 hover:bg-blue-700 active:scale-95 text-white disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
               title="Save quantized reduction image to your device"
             >
@@ -1514,23 +1489,18 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               isEyedropperActive ? 'cursor-crosshair ring-2 ring-red-500 shadow-md' : ''
             }`}
           >
-            {/* Calculation canvas kept mounted for pixel operations */}
-            <canvas ref={canvasRef} className="hidden" />
+            {/* Rendered directly on canvas for instant scrubbing & CSS mirroring; PNG Blob encoded only on Save */}
+            <canvas
+              ref={canvasRef}
+              aria-label={`Quantized Reduction Layer Output - Pass ${currentStep} of ${swatches.length || paletteSize}${
+                isMirrored ? ' (Mirrored for Block Transfer)' : ''
+              }`}
+              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
+                isMirrored ? '-scale-x-100' : ''
+              } ${hasOutput ? 'block' : 'hidden'}`}
+            />
 
-            {/* Displayed Image Element: Enables native mobile long-press (Save to Photos) & desktop right-click */}
-            {quantizedImageUrl ? (
-              <img
-                ref={outputImgRef}
-                src={quantizedImageUrl}
-                alt={`Quantized Reduction Layer Output - Pass ${currentStep} of ${swatches.length || paletteSize}${
-                  isMirrored ? ' (Mirrored for Block Transfer)' : ''
-                }`}
-                className="max-w-full w-full h-auto rounded-lg shadow-sm block transition-transform duration-300 pointer-events-auto"
-                style={{
-                  WebkitTouchCallout: 'default',
-                }}
-              />
-            ) : (
+            {!hasOutput && (
               <div className="py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center gap-2">
                 <span className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-blue-600 dark:border-t-blue-400 animate-spin" aria-hidden="true" />
                 <span>Rendering preview...</span>
@@ -1541,7 +1511,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           {/* Clean helper caption without duplicate buttons */}
           <div className="w-full mt-2 text-xs">
             <p className="text-[11px] text-paper-muted dark:text-carbon-muted text-center sm:text-left">
-              Long-press on mobile or right-click on desktop to save/copy image, or click Save Image.
+              Right-click on desktop to copy/save, or click Save Image to export PNG.
             </p>
           </div>
         </div>
