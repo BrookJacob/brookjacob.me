@@ -54,6 +54,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const outputImgRef = useRef<HTMLImageElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const clusterAssignmentsRef = useRef<{
@@ -436,11 +437,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   // Helper: Sample pixel color from either canvas with support for mirror transformation
   const sampleColorAtPoint = (
     canvas: HTMLCanvasElement | null,
+    displayElement: HTMLElement | null,
     clientX: number,
     clientY: number
   ): string | null => {
-    if (!canvas) return null;
-    const rect = canvas.getBoundingClientRect();
+    if (!canvas || !displayElement) return null;
+    const rect = displayElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
 
     let x = Math.floor(((clientX - rect.left) / rect.width) * canvas.width);
@@ -485,7 +487,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   // Sample click/tap from Source continuous tone canvas
   const handleSourceClick = (e: MouseEvent<HTMLElement>) => {
     if (!isEyedropperActive) return;
-    const hex = sampleColorAtPoint(originalCanvasRef.current, e.clientX, e.clientY);
+    const hex = sampleColorAtPoint(
+      originalCanvasRef.current,
+      originalCanvasRef.current,
+      e.clientX,
+      e.clientY
+    );
     if (hex) {
       addPinnedColor(hex);
       setIsEyedropperActive(false);
@@ -495,7 +502,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   // Sample click/tap from Output quantized image
   const handleOutputClick = (e: MouseEvent<HTMLElement>) => {
     if (!isEyedropperActive) return;
-    const hex = sampleColorAtPoint(canvasRef.current, e.clientX, e.clientY);
+    const hex = sampleColorAtPoint(
+      canvasRef.current,
+      outputImgRef.current,
+      e.clientX,
+      e.clientY
+    );
     if (hex) {
       addPinnedColor(hex);
       setIsEyedropperActive(false);
@@ -1331,6 +1343,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             {/* Displayed Image Element: Enables native mobile long-press (Save to Photos) & desktop right-click */}
             {quantizedImageUrl ? (
               <img
+                ref={outputImgRef}
                 src={quantizedImageUrl}
                 alt={`Quantized Reduction Layer Output - Pass ${currentStep} of ${swatches.length || paletteSize}${
                   isMirrored ? ' (Mirrored for Block Transfer)' : ''
