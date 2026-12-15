@@ -41,7 +41,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches'>('canvas');
   const [swatches, setSwatches] = useState<ColorSwatch[]>([]);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
-  const [imageLoaded, setImageLoaded] = useState<boolean>(false);
+  const [imageVersion, setImageVersion] = useState<number>(0);
   const [selectedPreset, setSelectedPreset] = useState<string>(initialImageSrc ? 'initial' : 'sunset');
 
   const [pinnedColors, setPinnedColors] = useState<string[]>([]);
@@ -101,8 +101,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       origCanvas.width = w;
       origCanvas.height = h;
       ctx.drawImage(img, 0, 0, w, h);
-      setImageLoaded(true);
-      processImage();
+      setImageVersion((v) => v + 1);
     };
     img.onerror = () => {
       const origCanvas = originalCanvasRef.current;
@@ -112,8 +111,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       origCanvas.width = 600;
       origCanvas.height = 400;
       drawSampleImage(ctx, 600, 400);
-      setImageLoaded(true);
-      processImage();
+      setImageVersion((v) => v + 1);
     };
     img.src = url;
   };
@@ -348,13 +346,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       origCanvas.width = 600;
       origCanvas.height = 400;
       drawSampleImage(ctx, 600, 400);
-      setImageLoaded(true);
+      setImageVersion((v) => v + 1);
     }
   }, [initialImageSrc]);
 
   // Synchronize quantized image export when mirror toggle changes
   useEffect(() => {
-    if (canvasRef.current && imageLoaded) {
+    if (canvasRef.current && imageVersion > 0) {
       updateQuantizedImageUrl(canvasRef.current, isMirrored);
     }
   }, [isMirrored]);
@@ -589,10 +587,40 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       ];
     };
 
-    const samplePoints: [number, number, number][] = [];
-    const step = Math.max(1, Math.floor(data.length / 4000));
-    for (let i = 0; i < blurredData.length; i += step * 4) {
-      samplePoints.push(toClusterSpace(blurredData[i], blurredData[i + 1], blurredData[i + 2]));
+    // Build a full-image weighted 5-bit-per-channel color histogram (32x32x32 = 32,768 bins)
+    // storing exact RGB channel sums per bin so every pixel contributes without quantization bias
+    const histSource = blurRadius > 0 ? blurredData : data;
+    const binCounts = new Uint32Array(32768);
+    const binSumR = new Uint32Array(32768);
+    const binSumG = new Uint32Array(32768);
+    const binSumB = new Uint32Array(32768);
+
+    for (let i = 0; i < histSource.length; i += 4) {
+      const r = histSource[i];
+      const g = histSource[i + 1];
+      const b = histSource[i + 2];
+      const binIdx = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+      binCounts[binIdx]++;
+      binSumR[binIdx] += r;
+      binSumG[binIdx] += g;
+      binSumB[binIdx] += b;
+    }
+
+    const weightedBins: { coord: [number, number, number]; weight: number }[] = [];
+    let totalWeight = 0;
+    for (let binIdx = 0; binIdx < 32768; binIdx++) {
+      const count = binCounts[binIdx];
+      if (count > 0) {
+        weightedBins.push({
+          coord: toClusterSpace(
+            binSumR[binIdx] / count,
+            binSumG[binIdx] / count,
+            binSumB[binIdx] / count
+          ),
+          weight: count,
+        });
+        totalWeight += count;
+      }
     }
 
     const centroids: [number, number, number][] = [];
@@ -603,61 +631,126 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       centroids.push(toClusterSpace(c.r, c.g, c.b));
     });
 
-    // Fill remaining centroid slots using K-Means++ distance sampling
-    if (samplePoints.length > 0) {
-      while (centroids.length < paletteSize) {
-        let maxDist = -1;
-        let bestCandidate = samplePoints[0];
+    // Deterministic seeded PRNG (Mulberry32) for repeatable K-Means++ D^2 initialization
+    let rngState = 0x6d2b79f5;
+    const nextRand = () => {
+      rngState = (rngState + 0x6d2b79f5) | 0;
+      let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
 
-        for (const p of samplePoints) {
-          let minDistToCentroids = Infinity;
-          for (const c of centroids) {
-            const dist = labDistSq(p, c);
-            if (dist < minDistToCentroids) {
-              minDistToCentroids = dist;
-            }
-          }
-          if (minDistToCentroids > maxDist) {
-            maxDist = minDistToCentroids;
-            bestCandidate = p;
+    // Fill remaining centroid slots using weighted K-Means++ (D^2) sampling
+    if (weightedBins.length > 0 && centroids.length < paletteSize) {
+      const numBins = weightedBins.length;
+      const minDistSq = new Float64Array(numBins);
+      minDistSq.fill(Infinity);
+
+      // If no pinned colors exist, pick the first centroid proportional to bin pixel count
+      if (centroids.length === 0) {
+        const target = nextRand() * totalWeight;
+        let acc = 0;
+        let chosenIdx = numBins - 1;
+        for (let i = 0; i < numBins; i++) {
+          acc += weightedBins[i].weight;
+          if (acc >= target) {
+            chosenIdx = i;
+            break;
           }
         }
-        centroids.push([...bestCandidate]);
+        centroids.push([...weightedBins[chosenIdx].coord]);
+      }
+
+      // Initialize nearest-centroid distances for all bins against existing centroids
+      for (let i = 0; i < numBins; i++) {
+        const coord = weightedBins[i].coord;
+        let best = Infinity;
+        for (const c of centroids) {
+          const d = labDistSq(coord, c);
+          if (d < best) best = d;
+        }
+        minDistSq[i] = best;
+      }
+
+      while (centroids.length < paletteSize) {
+        let totalWeightedDist = 0;
+        for (let i = 0; i < numBins; i++) {
+          totalWeightedDist += weightedBins[i].weight * minDistSq[i];
+        }
+        if (totalWeightedDist <= 0) break;
+
+        const target = nextRand() * totalWeightedDist;
+        let acc = 0;
+        let chosenIdx = numBins - 1;
+        for (let i = 0; i < numBins; i++) {
+          acc += weightedBins[i].weight * minDistSq[i];
+          if (acc >= target) {
+            chosenIdx = i;
+            break;
+          }
+        }
+
+        const newCentroid: [number, number, number] = [...weightedBins[chosenIdx].coord];
+        centroids.push(newCentroid);
+
+        for (let i = 0; i < numBins; i++) {
+          const d = labDistSq(weightedBins[i].coord, newCentroid);
+          if (d < minDistSq[i]) {
+            minDistSq[i] = d;
+          }
+        }
       }
     }
 
-    // Run 6 iterations of K-Means clustering in active color space (preserving pinned centroids)
+    // Run weighted K-Means clustering in active color space (preserving pinned centroids)
     const numPinned = pinnedRgbList.length;
-    for (let iter = 0; iter < 6; iter++) {
-      const clusters: [number, number, number][][] = Array.from({ length: paletteSize }, () => []);
-      for (const p of samplePoints) {
+    const kCount = centroids.length;
+    const numBins = weightedBins.length;
+    const binAssignments = new Int16Array(numBins);
+    binAssignments.fill(-1);
+
+    const sum0 = new Float64Array(kCount);
+    const sum1 = new Float64Array(kCount);
+    const sum2 = new Float64Array(kCount);
+    const weightSum = new Float64Array(kCount);
+
+    for (let iter = 0; iter < 10 && kCount > numPinned; iter++) {
+      sum0.fill(0);
+      sum1.fill(0);
+      sum2.fill(0);
+      weightSum.fill(0);
+      let changed = false;
+
+      for (let i = 0; i < numBins; i++) {
+        const { coord, weight } = weightedBins[i];
         let minDist = Infinity;
         let bestK = 0;
-        for (let k = 0; k < paletteSize; k++) {
-          const dist = labDistSq(p, centroids[k]);
+        for (let k = 0; k < kCount; k++) {
+          const dist = labDistSq(coord, centroids[k]);
           if (dist < minDist) {
             minDist = dist;
             bestK = k;
           }
         }
-        clusters[bestK].push(p);
+        if (binAssignments[i] !== bestK) {
+          binAssignments[i] = bestK;
+          changed = true;
+        }
+        sum0[bestK] += coord[0] * weight;
+        sum1[bestK] += coord[1] * weight;
+        sum2[bestK] += coord[2] * weight;
+        weightSum[bestK] += weight;
       }
 
       // Update only unpinned centroids (keep floating-point precision in clustering space)
-      for (let k = numPinned; k < paletteSize; k++) {
-        if (clusters[k].length > 0) {
-          let s0 = 0;
-          let s1 = 0;
-          let s2 = 0;
-          for (const curr of clusters[k]) {
-            s0 += curr[0];
-            s1 += curr[1];
-            s2 += curr[2];
-          }
-          const len = clusters[k].length;
-          centroids[k] = [s0 / len, s1 / len, s2 / len];
+      for (let k = numPinned; k < kCount; k++) {
+        const w = weightSum[k];
+        if (w > 0) {
+          centroids[k] = [sum0[k] / w, sum1[k] / w, sum2[k] / w];
         }
       }
+
+      if (!changed) break;
     }
 
     // Convert clustered centroids back to sRGB (preserving exact RGB for pinned colors)
@@ -843,12 +936,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setIsProcessing(false);
   };
 
-  // Re-run heavy K-Means clustering pipeline only when palette parameters change
+  // Re-run heavy K-Means clustering pipeline when the source image or palette parameters change
   useEffect(() => {
-    if (imageLoaded) {
+    if (imageVersion > 0) {
       processImage();
     }
-  }, [paletteSize, blurRadius, motherMix, motherHex, pinnedColors, colorSpace, imageLoaded]);
+  }, [paletteSize, blurRadius, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
 
   // Fast re-render when dragging print pass step or toggling cumulative transfer mode
   useEffect(() => {
@@ -888,8 +981,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         origCanvas.width = w;
         origCanvas.height = h;
         ctx.drawImage(img, 0, 0, w, h);
-        setImageLoaded(true);
-        processImage();
+        setImageVersion((v) => v + 1);
       };
       img.src = event.target?.result as string;
     };
@@ -927,16 +1019,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                   origCanvas.height = 400;
                   if (val === 'sunset') {
                     drawSampleImage(ctx, 600, 400);
-                    setImageLoaded(true);
-                    processImage();
+                    setImageVersion((v) => v + 1);
                   } else if (val === 'wave') {
                     drawWaveImage(ctx, 600, 400);
-                    setImageLoaded(true);
-                    processImage();
+                    setImageVersion((v) => v + 1);
                   } else if (val === 'forest') {
                     drawForestImage(ctx, 600, 400);
-                    setImageLoaded(true);
-                    processImage();
+                    setImageVersion((v) => v + 1);
                   } else if (val === 'initial' && initialImageSrc) {
                     loadImageFromUrl(initialImageSrc);
                   }
