@@ -10,7 +10,7 @@
  * - Cumulative Layer Reduction Transfer (Matching GIMP plugin pre-press logic)
  * - Press Mirror View (Horizontal Flip toggle for hand transfer registration)
  * - Label-Map Speckle Cleanup (Mode/Majority Filter + Min-Area Island Removal) & Mother Color Harmony blending
- * - Automated Perceived Luminance Linocut Carving Script Generator
+ * - Automated CIELAB Lightness (L*) Linocut Carving Script Generator
  * 
  * @component
  */
@@ -22,7 +22,7 @@ interface ColorSwatch {
   g: number;
   b: number;
   hex: string;
-  luminance: number;
+  lightness: number;
   inkPass: number;
   isPinned?: boolean;
 }
@@ -141,11 +141,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   // Helper: RGB to Hex
   const rgbToHex = (r: number, g: number, b: number): string => {
     return '#' + [r, g, b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
-  };
-
-  // Helper: Perceived Luminance
-  const getLuminance = (r: number, g: number, b: number): number => {
-    return 0.299 * r + 0.587 * g + 0.114 * b;
   };
 
   // Helper: Convert sRGB to CIELAB (L*a*b*) matching main.py (cv2.COLOR_RGB2Lab)
@@ -624,12 +619,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       g,
       b,
       hex: rgbToHex(r, g, b),
-      luminance: Math.round(getLuminance(r, g, b)),
+      lightness: rgbToLab(r, g, b)[0],
       inkPass: 1,
       isPinned,
     };
 
-    // Build reduced list tagged with original indices so we can remap pixels after luminance sort
+    // Build reduced list tagged with original indices so we can remap pixels after L* lightness sort
     const tagged: { swatch: ColorSwatch; oldIndices: number[] }[] = [];
     for (let i = 0; i < sList.length; i++) {
       if (i === keepIdx) {
@@ -639,7 +634,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       }
     }
 
-    tagged.sort((a, b) => b.swatch.luminance - a.swatch.luminance);
+    tagged.sort((a, b) => b.swatch.lightness - a.swatch.lightness);
 
     const oldToNew = new Uint8Array(sList.length);
     const nextSwatches: ColorSwatch[] = tagged.map((entry, newIdx) => {
@@ -1188,18 +1183,18 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       return [cr, cg, cb];
     });
 
-    // Step 4: Deduplicate Swatches & Sort by Perceived Luminance (Lightest to Darkest)
+    // Step 4: Deduplicate Swatches & Sort by CIELAB Lightness L* (Lightest to Darkest)
     const pinnedSet = new Set(pinnedColors.map((h) => h.toLowerCase()));
 
     const rawSwatches = harmonizedCentroids.map(([r, g, b]) => {
-      const lum = getLuminance(r, g, b);
+      const lightness = rgbToLab(r, g, b)[0];
       const hex = rgbToHex(r, g, b);
       return {
         r,
         g,
         b,
         hex,
-        luminance: Math.round(lum),
+        lightness,
         inkPass: 1,
         isPinned: pinnedSet.has(hex.toLowerCase()),
       };
@@ -1214,7 +1209,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
 
     const swatchesList: ColorSwatch[] = Array.from(uniqueSwatchesMap.values()).sort(
-      (a, b) => b.luminance - a.luminance
+      (a, b) => b.lightness - a.lightness
     );
 
     // Assign sequential ink pass order numbers (1 = Lightest, K = Darkest)
@@ -2014,7 +2009,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                   {swatch.hex}
                 </span>
                 <span className="text-[10px] text-paper-muted dark:text-carbon-muted">
-                  Pass {swatch.inkPass} • Lum: {swatch.luminance}
+                  Pass {swatch.inkPass} • L*: {Math.round(swatch.lightness)}
                 </span>
               </div>
             );
@@ -2027,7 +2022,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         <div className="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wider">
           --- AUTOMATED REDUCTION CARVING INSTRUCTIONS ---
         </div>
-        <div>Organized by Perceived Luminance (Lightest to Darkest).</div>
+        <div>Organized by CIELAB Lightness L* (Lightest to Darkest).</div>
         
         <div className="p-2 bg-yellow-500/10 border border-yellow-500/30 rounded text-yellow-800 dark:text-yellow-200">
           <strong>Step 0 (Initial Highlight Carve):</strong><br />
