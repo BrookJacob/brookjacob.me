@@ -9,7 +9,7 @@
  * - Pinned Custom Colors & Semi-Supervised K-Means (Eyedropper canvas picking)
  * - Cumulative Layer Reduction Transfer (Matching GIMP plugin pre-press logic)
  * - Press Mirror View (Horizontal Flip toggle for hand transfer registration)
- * - Separable Box Blur Smoothing & Mother Color Harmony blending
+ * - Label-Map Speckle Cleanup (Mode/Majority Filter + Min-Area Island Removal) & Mother Color Harmony blending
  * - Automated Perceived Luminance Linocut Carving Script Generator
  * 
  * @component
@@ -33,7 +33,7 @@ export interface QuantizationStudioProps {
 
 export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSrc }) => {
   const [paletteSize, setPaletteSize] = useState<number>(6);
-  const [blurRadius, setBlurRadius] = useState<number>(0);
+  const [speckleCleanup, setSpeckleCleanup] = useState<number>(0);
   const [motherMix, setMotherMix] = useState<number>(10);
   const [motherHex, setMotherHex] = useState<string>('#80828C');
   const [pendingMotherHex, setPendingMotherHex] = useState<string>('#80828C');
@@ -58,6 +58,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const clusterAssignmentsRef = useRef<{
+    rawIndices: Uint8Array;
     indices: Uint8Array;
     swatches: ColorSwatch[];
     width: number;
@@ -65,7 +66,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   } | null>(null);
 
   const kSliderId = useId();
-  const blurSliderId = useId();
+  const cleanupSliderId = useId();
   const motherMixSliderId = useId();
   const motherColorPickerId = useId();
   const stepSliderId = useId();
@@ -530,78 +531,195 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
   };
 
-  // Helper: Cross-browser O(W*H) separable box blur with clamped edge pixels
-  const applyBoxBlur = (
-    src: Uint8ClampedArray,
+  // Helper: Map speckle cleanup level (0..25) to minimum carvable island area in pixels
+  const getMinIslandArea = (level: number): number => {
+    if (level <= 0) return 0;
+    return Math.max(4, level * level * 2);
+  };
+
+  // Helper: Smooth quantized label map with a 3x3 mode/majority filter + min-area island removal
+  // Keeps crisp edges while eliminating uncarvable speckles and tiny isolated islands
+  const cleanLabelMap = (
+    rawIndices: Uint8Array,
     width: number,
     height: number,
-    radius: number
-  ): Uint8ClampedArray => {
-    const r = Math.max(1, Math.floor(radius));
-    const diam = 2 * r + 1;
-    const temp = new Uint8ClampedArray(src.length);
-    const dst = new Uint8ClampedArray(src.length);
-
-    // Horizontal pass (src -> temp)
-    for (let y = 0; y < height; y++) {
-      const rowOffset = y * width * 4;
-      let sumR = src[rowOffset] * (r + 1);
-      let sumG = src[rowOffset + 1] * (r + 1);
-      let sumB = src[rowOffset + 2] * (r + 1);
-
-      for (let k = 1; k <= r; k++) {
-        const idx = rowOffset + Math.min(k, width - 1) * 4;
-        sumR += src[idx];
-        sumG += src[idx + 1];
-        sumB += src[idx + 2];
-      }
-
-      for (let x = 0; x < width; x++) {
-        const outIdx = rowOffset + x * 4;
-        temp[outIdx] = Math.round(sumR / diam);
-        temp[outIdx + 1] = Math.round(sumG / diam);
-        temp[outIdx + 2] = Math.round(sumB / diam);
-        temp[outIdx + 3] = src[outIdx + 3];
-
-        const leftIdx = rowOffset + Math.max(0, x - r) * 4;
-        const rightIdx = rowOffset + Math.min(width - 1, x + r + 1) * 4;
-        sumR += src[rightIdx] - src[leftIdx];
-        sumG += src[rightIdx + 1] - src[leftIdx + 1];
-        sumB += src[rightIdx + 2] - src[leftIdx + 2];
-      }
+    numLabels: number,
+    strength: number
+  ): Uint8Array => {
+    const numPixels = width * height;
+    if (strength <= 0 || numLabels <= 1 || numPixels === 0) {
+      return rawIndices;
     }
 
-    // Vertical pass (temp -> dst)
-    const rowStride = width * 4;
-    for (let x = 0; x < width; x++) {
-      const colOffset = x * 4;
-      let sumR = temp[colOffset] * (r + 1);
-      let sumG = temp[colOffset + 1] * (r + 1);
-      let sumB = temp[colOffset + 2] * (r + 1);
+    // Pass 1: Iterative 3x3 Mode / Majority Filter (ties preserve center pixel for crisp edges)
+    const modePasses = strength >= 16 ? 3 : strength >= 8 ? 2 : 1;
+    const bufA = new Uint8Array(numPixels);
+    const bufB = modePasses > 1 ? new Uint8Array(numPixels) : null;
+    const counts = new Int32Array(numLabels);
 
-      for (let k = 1; k <= r; k++) {
-        const idx = Math.min(k, height - 1) * rowStride + colOffset;
-        sumR += temp[idx];
-        sumG += temp[idx + 1];
-        sumB += temp[idx + 2];
-      }
+    let src: Uint8Array = rawIndices;
+    let dst: Uint8Array = bufA;
 
+    for (let pass = 0; pass < modePasses; pass++) {
       for (let y = 0; y < height; y++) {
-        const outIdx = y * rowStride + colOffset;
-        dst[outIdx] = Math.round(sumR / diam);
-        dst[outIdx + 1] = Math.round(sumG / diam);
-        dst[outIdx + 2] = Math.round(sumB / diam);
-        dst[outIdx + 3] = temp[outIdx + 3];
+        const yUp = y > 0 ? y - 1 : 0;
+        const yDown = y < height - 1 ? y + 1 : height - 1;
+        const row = y * width;
+        const rowUp = yUp * width;
+        const rowDown = yDown * width;
 
-        const topIdx = Math.max(0, y - r) * rowStride + colOffset;
-        const bottomIdx = Math.min(height - 1, y + r + 1) * rowStride + colOffset;
-        sumR += temp[bottomIdx] - temp[topIdx];
-        sumG += temp[bottomIdx + 1] - temp[topIdx + 1];
-        sumB += temp[bottomIdx + 2] - temp[topIdx + 2];
+        for (let x = 0; x < width; x++) {
+          const idx = row + x;
+          const center = src[idx];
+
+          // Fast path for flat interior regions
+          if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
+            if (
+              src[idx - 1] === center &&
+              src[idx + 1] === center &&
+              src[idx - width] === center &&
+              src[idx + width] === center
+            ) {
+              dst[idx] = center;
+              continue;
+            }
+          }
+
+          counts.fill(0);
+          const xLeft = x > 0 ? x - 1 : 0;
+          const xRight = x < width - 1 ? x + 1 : width - 1;
+
+          counts[src[rowUp + xLeft]]++;
+          counts[src[rowUp + x]]++;
+          counts[src[rowUp + xRight]]++;
+          counts[src[row + xLeft]]++;
+          counts[center]++;
+          counts[src[row + xRight]]++;
+          counts[src[rowDown + xLeft]]++;
+          counts[src[rowDown + x]]++;
+          counts[src[rowDown + xRight]]++;
+
+          let bestLabel = center;
+          let bestCount = counts[center];
+          for (let l = 0; l < numLabels; l++) {
+            if (counts[l] > bestCount) {
+              bestCount = counts[l];
+              bestLabel = l;
+            }
+          }
+          dst[idx] = bestLabel;
+        }
+      }
+
+      if (pass + 1 < modePasses && bufB) {
+        src = dst;
+        dst = dst === bufA ? bufB : bufA;
       }
     }
 
-    return dst;
+    const labels = dst;
+
+    // Pass 2: Connected-Component Island Removal (merge islands smaller than minArea into dominant neighbor)
+    const minArea = getMinIslandArea(strength);
+    const visited = new Uint8Array(numPixels);
+    const queue = new Int32Array(numPixels);
+    const borderCounts = new Int32Array(numLabels);
+
+    for (let islandPass = 0; islandPass < 2; islandPass++) {
+      visited.fill(0);
+      let mergedAny = false;
+
+      for (let p = 0; p < numPixels; p++) {
+        if (visited[p]) continue;
+
+        const label = labels[p];
+        visited[p] = 1;
+        queue[0] = p;
+        let head = 0;
+        let tail = 1;
+
+        while (head < tail) {
+          const curr = queue[head++];
+          const y = Math.floor(curr / width);
+          const x = curr - y * width;
+
+          if (x > 0) {
+            const n = curr - 1;
+            if (!visited[n] && labels[n] === label) {
+              visited[n] = 1;
+              queue[tail++] = n;
+            }
+          }
+          if (x < width - 1) {
+            const n = curr + 1;
+            if (!visited[n] && labels[n] === label) {
+              visited[n] = 1;
+              queue[tail++] = n;
+            }
+          }
+          if (y > 0) {
+            const n = curr - width;
+            if (!visited[n] && labels[n] === label) {
+              visited[n] = 1;
+              queue[tail++] = n;
+            }
+          }
+          if (y < height - 1) {
+            const n = curr + width;
+            if (!visited[n] && labels[n] === label) {
+              visited[n] = 1;
+              queue[tail++] = n;
+            }
+          }
+        }
+
+        if (tail < minArea) {
+          borderCounts.fill(0);
+          for (let i = 0; i < tail; i++) {
+            const curr = queue[i];
+            const y = Math.floor(curr / width);
+            const x = curr - y * width;
+
+            if (x > 0) {
+              const nl = labels[curr - 1];
+              if (nl !== label) borderCounts[nl]++;
+            }
+            if (x < width - 1) {
+              const nl = labels[curr + 1];
+              if (nl !== label) borderCounts[nl]++;
+            }
+            if (y > 0) {
+              const nl = labels[curr - width];
+              if (nl !== label) borderCounts[nl]++;
+            }
+            if (y < height - 1) {
+              const nl = labels[curr + width];
+              if (nl !== label) borderCounts[nl]++;
+            }
+          }
+
+          let replacement = -1;
+          let maxBorder = 0;
+          for (let l = 0; l < numLabels; l++) {
+            if (borderCounts[l] > maxBorder) {
+              maxBorder = borderCounts[l];
+              replacement = l;
+            }
+          }
+
+          if (replacement !== -1) {
+            for (let i = 0; i < tail; i++) {
+              labels[queue[i]] = replacement;
+            }
+            mergedAny = true;
+          }
+        }
+      }
+
+      if (!mergedAny) break;
+    }
+
+    return labels;
   };
 
   // Process Quantization & Rendering Pipeline
@@ -623,9 +741,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     const imgData = origCtx.getImageData(0, 0, width, height);
     const data = imgData.data;
 
-    // Step 1: Separable Spatial Box Blur (Simulating block gougeability & noise reduction)
-    // Pure pixel-buffer pass avoids Safari ctx.filter quirks and self-draw edge artifacts
-    const sourceData = blurRadius > 0 ? applyBoxBlur(data, width, height, blurRadius) : data;
+    // Step 1: Use crisp un-blurred pixel data for accurate clustering and razor-sharp edges
+    // (Speckle & tiny-island cleanup is applied directly to the quantized label map in Step 6)
+    const sourceData = data;
 
     // Step 2: Semi-Supervised K-Means++ with Pinned Locked Colors (in active color space)
     const toClusterSpace = (r: number, g: number, b: number): [number, number, number] => {
@@ -933,10 +1051,18 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       indices[p] = bestIdx;
     }
 
-    clusterAssignmentsRef.current = { indices, swatches: swatchesList, width, height };
+    // Step 6: Label-map speckle cleanup (mode/majority filter + min-area island removal)
+    const cleanedIndices = cleanLabelMap(indices, width, height, swatchesList.length, speckleCleanup);
+    clusterAssignmentsRef.current = {
+      rawIndices: indices,
+      indices: cleanedIndices,
+      swatches: swatchesList,
+      width,
+      height,
+    };
 
     // Render the output pass using the fast mapping loop
-    renderPassOutput(currentStep, isCumulativeMode, swatchesList, indices, width, height);
+    renderPassOutput(currentStep, isCumulativeMode, swatchesList, cleanedIndices, width, height);
   };
 
   // Fast Pass Output Renderer: Renders cached cluster indices in ~1-2ms without re-running K-Means
@@ -1003,7 +1129,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     if (imageVersion > 0) {
       processImage();
     }
-  }, [paletteSize, blurRadius, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
+  }, [paletteSize, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
+
+  // Fast label-map cleanup re-run when speckle cleanup slider changes (no K-Means re-run needed)
+  useEffect(() => {
+    if (clusterAssignmentsRef.current) {
+      const { rawIndices, swatches: sList, width, height } = clusterAssignmentsRef.current;
+      const cleaned = cleanLabelMap(rawIndices, width, height, sList.length, speckleCleanup);
+      clusterAssignmentsRef.current.indices = cleaned;
+      renderPassOutput(currentStep, isCumulativeMode, sList, cleaned, width, height);
+    }
+  }, [speckleCleanup]);
 
   // Clamp currentStep whenever swatches changes (e.g. after deduplication reduces swatch count)
   useEffect(() => {
@@ -1178,25 +1314,27 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           </div>
         </div>
 
-        {/* Spatial Blur Slider */}
+        {/* Label-Map Speckle Cleanup Slider */}
         <div className="min-w-0 flex flex-col justify-between">
           <div>
             <div className="flex justify-between items-center font-medium mb-1">
-              <label htmlFor={blurSliderId}>Carving Blur Radius:</label>
-              <span className="font-mono font-bold">{blurRadius}px</span>
+              <label htmlFor={cleanupSliderId}>Speckle Cleanup:</label>
+              <span className="font-mono font-bold">
+                {speckleCleanup === 0 ? 'Off' : `${getMinIslandArea(speckleCleanup)}px min`}
+              </span>
             </div>
             <input
-              id={blurSliderId}
+              id={cleanupSliderId}
               type="range"
               min="0"
               max="25"
-              value={blurRadius}
-              onChange={(e) => setBlurRadius(parseInt(e.target.value))}
+              value={speckleCleanup}
+              onChange={(e) => setSpeckleCleanup(parseInt(e.target.value))}
               className="w-full accent-blue-600 min-w-0 cursor-pointer"
             />
           </div>
           <div className="text-[10px] text-paper-muted dark:text-carbon-muted mt-2 pt-1 border-t border-paper-border/30 dark:border-carbon-border/30 truncate">
-            Simulates gouge stroke smoothing
+            Majority filter + removes uncarvable islands
           </div>
         </div>
 
