@@ -9,7 +9,7 @@
  * - Pinned Custom Colors & Semi-Supervised K-Means (Eyedropper canvas picking)
  * - Cumulative Layer Reduction Transfer (Matching GIMP plugin pre-press logic)
  * - Press Mirror View (Horizontal Flip toggle for hand transfer registration)
- * - Directional Blur Smoothing & Mother Color Harmony blending
+ * - Separable Box Blur Smoothing & Mother Color Harmony blending
  * - Automated Perceived Luminance Linocut Carving Script Generator
  * 
  * @component
@@ -530,6 +530,80 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
   };
 
+  // Helper: Cross-browser O(W*H) separable box blur with clamped edge pixels
+  const applyBoxBlur = (
+    src: Uint8ClampedArray,
+    width: number,
+    height: number,
+    radius: number
+  ): Uint8ClampedArray => {
+    const r = Math.max(1, Math.floor(radius));
+    const diam = 2 * r + 1;
+    const temp = new Uint8ClampedArray(src.length);
+    const dst = new Uint8ClampedArray(src.length);
+
+    // Horizontal pass (src -> temp)
+    for (let y = 0; y < height; y++) {
+      const rowOffset = y * width * 4;
+      let sumR = src[rowOffset] * (r + 1);
+      let sumG = src[rowOffset + 1] * (r + 1);
+      let sumB = src[rowOffset + 2] * (r + 1);
+
+      for (let k = 1; k <= r; k++) {
+        const idx = rowOffset + Math.min(k, width - 1) * 4;
+        sumR += src[idx];
+        sumG += src[idx + 1];
+        sumB += src[idx + 2];
+      }
+
+      for (let x = 0; x < width; x++) {
+        const outIdx = rowOffset + x * 4;
+        temp[outIdx] = Math.round(sumR / diam);
+        temp[outIdx + 1] = Math.round(sumG / diam);
+        temp[outIdx + 2] = Math.round(sumB / diam);
+        temp[outIdx + 3] = src[outIdx + 3];
+
+        const leftIdx = rowOffset + Math.max(0, x - r) * 4;
+        const rightIdx = rowOffset + Math.min(width - 1, x + r + 1) * 4;
+        sumR += src[rightIdx] - src[leftIdx];
+        sumG += src[rightIdx + 1] - src[leftIdx + 1];
+        sumB += src[rightIdx + 2] - src[leftIdx + 2];
+      }
+    }
+
+    // Vertical pass (temp -> dst)
+    const rowStride = width * 4;
+    for (let x = 0; x < width; x++) {
+      const colOffset = x * 4;
+      let sumR = temp[colOffset] * (r + 1);
+      let sumG = temp[colOffset + 1] * (r + 1);
+      let sumB = temp[colOffset + 2] * (r + 1);
+
+      for (let k = 1; k <= r; k++) {
+        const idx = Math.min(k, height - 1) * rowStride + colOffset;
+        sumR += temp[idx];
+        sumG += temp[idx + 1];
+        sumB += temp[idx + 2];
+      }
+
+      for (let y = 0; y < height; y++) {
+        const outIdx = y * rowStride + colOffset;
+        dst[outIdx] = Math.round(sumR / diam);
+        dst[outIdx + 1] = Math.round(sumG / diam);
+        dst[outIdx + 2] = Math.round(sumB / diam);
+        dst[outIdx + 3] = temp[outIdx + 3];
+
+        const topIdx = Math.max(0, y - r) * rowStride + colOffset;
+        const bottomIdx = Math.min(height - 1, y + r + 1) * rowStride + colOffset;
+        sumR += temp[bottomIdx] - temp[topIdx];
+        sumG += temp[bottomIdx + 1] - temp[topIdx + 1];
+        sumB += temp[bottomIdx + 2] - temp[topIdx + 2];
+      }
+    }
+
+    return dst;
+  };
+
   // Process Quantization & Rendering Pipeline
   const processImage = () => {
     const origCanvas = originalCanvasRef.current;
@@ -549,20 +623,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     const imgData = origCtx.getImageData(0, 0, width, height);
     const data = imgData.data;
 
-    // Step 1: Spatial Box Blur (Simulating block gougeability & noise reduction)
-    const blurCanvas = document.createElement('canvas');
-    blurCanvas.width = width;
-    blurCanvas.height = height;
-    const blurCtx = blurCanvas.getContext('2d')!;
-    blurCtx.putImageData(imgData, 0, 0);
-
-    if (blurRadius > 0) {
-      blurCtx.filter = `blur(${blurRadius}px)`;
-      blurCtx.drawImage(blurCanvas, 0, 0);
-      blurCtx.filter = 'none';
-    }
-
-    const blurredData = blurCtx.getImageData(0, 0, width, height).data;
+    // Step 1: Separable Spatial Box Blur (Simulating block gougeability & noise reduction)
+    // Pure pixel-buffer pass avoids Safari ctx.filter quirks and self-draw edge artifacts
+    const sourceData = blurRadius > 0 ? applyBoxBlur(data, width, height, blurRadius) : data;
 
     // Step 2: Semi-Supervised K-Means++ with Pinned Locked Colors (in active color space)
     const toClusterSpace = (r: number, g: number, b: number): [number, number, number] => {
@@ -589,16 +652,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
     // Build a full-image weighted 5-bit-per-channel color histogram (32x32x32 = 32,768 bins)
     // storing exact RGB channel sums per bin so every pixel contributes without quantization bias
-    const histSource = blurRadius > 0 ? blurredData : data;
     const binCounts = new Uint32Array(32768);
     const binSumR = new Uint32Array(32768);
     const binSumG = new Uint32Array(32768);
     const binSumB = new Uint32Array(32768);
 
-    for (let i = 0; i < histSource.length; i += 4) {
-      const r = histSource[i];
-      const g = histSource[i + 1];
-      const b = histSource[i + 2];
+    for (let i = 0; i < sourceData.length; i += 4) {
+      const r = sourceData[i];
+      const g = sourceData[i + 1];
+      const b = sourceData[i + 2];
       const binIdx = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
       binCounts[binIdx]++;
       binSumR[binIdx] += r;
@@ -836,17 +898,14 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       lab: colorSpace === 'false-lab' ? rgbToFalseLab(s.r, s.g, s.b) : rgbToLab(s.r, s.g, s.b),
     }));
 
-    // If blurRadius == 0, use crisp raw un-blurred image data to guarantee razor-sharp edge contours
-    const renderSourceData = blurRadius > 0 ? blurredData : data;
-
     // Step 5: Assign each pixel to closest swatch index and cache in Uint8Array
     const numPixels = width * height;
     const indices = new Uint8Array(numPixels);
 
     for (let p = 0, i = 0; p < numPixels; p++, i += 4) {
-      const r = renderSourceData[i];
-      const g = renderSourceData[i + 1];
-      const b = renderSourceData[i + 2];
+      const r = sourceData[i];
+      const g = sourceData[i + 1];
+      const b = sourceData[i + 2];
 
       let minDist = Infinity;
       let bestIdx = 0;
