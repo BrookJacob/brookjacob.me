@@ -15,7 +15,7 @@
  * @component
  */
 
-import { useState, useEffect, useRef, useId, type FC, type MouseEvent, type ChangeEvent } from 'react';
+import { useState, useEffect, useRef, useId, useMemo, type FC, type MouseEvent, type ChangeEvent } from 'react';
 
 interface ColorSwatch {
   r: number;
@@ -26,6 +26,16 @@ interface ColorSwatch {
   inkPass: number;
   isPinned?: boolean;
 }
+
+interface NearDuplicatePair {
+  indexA: number;
+  indexB: number;
+  swatchA: ColorSwatch;
+  swatchB: ColorSwatch;
+  deltaE: number;
+}
+
+const NEAR_DUPLICATE_DELTA_E = 10;
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
@@ -529,6 +539,213 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   // Remove pinned color
   const removePinnedColor = (hex: string) => {
     setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
+  };
+
+  // Detect near-duplicate ink pairs (perceptual CIELAB Delta E below threshold)
+  const nearDuplicatePairs = useMemo<NearDuplicatePair[]>(() => {
+    if (swatches.length < 2) return [];
+    const labs = swatches.map((s) => rgbToLab(s.r, s.g, s.b));
+    const pairs: NearDuplicatePair[] = [];
+
+    for (let i = 0; i < swatches.length; i++) {
+      for (let j = i + 1; j < swatches.length; j++) {
+        const deltaE = Math.sqrt(labDistSq(labs[i], labs[j]));
+        if (deltaE < NEAR_DUPLICATE_DELTA_E) {
+          pairs.push({
+            indexA: i,
+            indexB: j,
+            swatchA: swatches[i],
+            swatchB: swatches[j],
+            deltaE,
+          });
+        }
+      }
+    }
+
+    return pairs.sort((a, b) => a.deltaE - b.deltaE);
+  }, [swatches]);
+
+  const nearDuplicateHexSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const pair of nearDuplicatePairs) {
+      set.add(pair.swatchA.hex);
+      set.add(pair.swatchB.hex);
+    }
+    return set;
+  }, [nearDuplicatePairs]);
+
+  // Helper: Merge two swatches in a cached cluster assignment without re-running K-Means
+  const mergePairInAssignment = (
+    sList: ColorSwatch[],
+    rawIndices: Uint8Array,
+    indexA: number,
+    indexB: number
+  ): { nextSwatches: ColorSwatch[]; nextRawIndices: Uint8Array } => {
+    const keepIdx = Math.min(indexA, indexB);
+    const dropIdx = Math.max(indexA, indexB);
+    const swatchA = sList[keepIdx];
+    const swatchB = sList[dropIdx];
+
+    let countA = 0;
+    let countB = 0;
+    for (let p = 0; p < rawIndices.length; p++) {
+      const idx = rawIndices[p];
+      if (idx === keepIdx) countA++;
+      else if (idx === dropIdx) countB++;
+    }
+
+    let r: number;
+    let g: number;
+    let b: number;
+    let isPinned = false;
+
+    if (swatchA.isPinned && !swatchB.isPinned) {
+      ({ r, g, b } = swatchA);
+      isPinned = true;
+    } else if (swatchB.isPinned && !swatchA.isPinned) {
+      ({ r, g, b } = swatchB);
+      isPinned = true;
+    } else {
+      const total = countA + countB;
+      if (total > 0) {
+        r = Math.round((swatchA.r * countA + swatchB.r * countB) / total);
+        g = Math.round((swatchA.g * countA + swatchB.g * countB) / total);
+        b = Math.round((swatchA.b * countA + swatchB.b * countB) / total);
+      } else {
+        r = Math.round((swatchA.r + swatchB.r) / 2);
+        g = Math.round((swatchA.g + swatchB.g) / 2);
+        b = Math.round((swatchA.b + swatchB.b) / 2);
+      }
+      isPinned = Boolean(swatchA.isPinned && swatchB.isPinned);
+    }
+
+    const mergedSwatch: ColorSwatch = {
+      r,
+      g,
+      b,
+      hex: rgbToHex(r, g, b),
+      luminance: Math.round(getLuminance(r, g, b)),
+      inkPass: 1,
+      isPinned,
+    };
+
+    // Build reduced list tagged with original indices so we can remap pixels after luminance sort
+    const tagged: { swatch: ColorSwatch; oldIndices: number[] }[] = [];
+    for (let i = 0; i < sList.length; i++) {
+      if (i === keepIdx) {
+        tagged.push({ swatch: mergedSwatch, oldIndices: [keepIdx, dropIdx] });
+      } else if (i !== dropIdx) {
+        tagged.push({ swatch: { ...sList[i] }, oldIndices: [i] });
+      }
+    }
+
+    tagged.sort((a, b) => b.swatch.luminance - a.swatch.luminance);
+
+    const oldToNew = new Uint8Array(sList.length);
+    const nextSwatches: ColorSwatch[] = tagged.map((entry, newIdx) => {
+      entry.swatch.inkPass = newIdx + 1;
+      for (const oldIdx of entry.oldIndices) {
+        oldToNew[oldIdx] = newIdx;
+      }
+      return entry.swatch;
+    });
+
+    const nextRawIndices = new Uint8Array(rawIndices.length);
+    for (let p = 0; p < rawIndices.length; p++) {
+      nextRawIndices[p] = oldToNew[rawIndices[p]];
+    }
+
+    return { nextSwatches, nextRawIndices };
+  };
+
+  // Merge a single near-duplicate swatch pair and re-render immediately
+  const handleMergeSwatches = (indexA: number, indexB: number) => {
+    const cached = clusterAssignmentsRef.current;
+    if (!cached || cached.swatches.length <= 2) return;
+    if (indexA === indexB || indexA >= cached.swatches.length || indexB >= cached.swatches.length) {
+      return;
+    }
+
+    const { nextSwatches, nextRawIndices } = mergePairInAssignment(
+      cached.swatches,
+      cached.rawIndices,
+      indexA,
+      indexB
+    );
+    const cleaned = cleanLabelMap(
+      nextRawIndices,
+      cached.width,
+      cached.height,
+      nextSwatches.length,
+      speckleCleanup
+    );
+
+    clusterAssignmentsRef.current = {
+      rawIndices: nextRawIndices,
+      indices: cleaned,
+      swatches: nextSwatches,
+      width: cached.width,
+      height: cached.height,
+    };
+
+    const clampedStep = Math.max(1, Math.min(currentStep, nextSwatches.length));
+    setSwatches(nextSwatches);
+    setCurrentStep(clampedStep);
+    renderPassOutput(clampedStep, isCumulativeMode, nextSwatches, cleaned, cached.width, cached.height);
+  };
+
+  // Iteratively merge all near-duplicate pairs (closest Delta E first)
+  const handleMergeAllNearDuplicates = () => {
+    const cached = clusterAssignmentsRef.current;
+    if (!cached || cached.swatches.length <= 2) return;
+
+    let currentSwatches = cached.swatches;
+    let currentRawIndices = cached.rawIndices;
+
+    while (currentSwatches.length > 2) {
+      const labs = currentSwatches.map((s) => rgbToLab(s.r, s.g, s.b));
+      let bestI = -1;
+      let bestJ = -1;
+      let bestDeltaE = NEAR_DUPLICATE_DELTA_E;
+
+      for (let i = 0; i < currentSwatches.length; i++) {
+        for (let j = i + 1; j < currentSwatches.length; j++) {
+          const dE = Math.sqrt(labDistSq(labs[i], labs[j]));
+          if (dE < bestDeltaE) {
+            bestDeltaE = dE;
+            bestI = i;
+            bestJ = j;
+          }
+        }
+      }
+
+      if (bestI === -1) break;
+
+      const merged = mergePairInAssignment(currentSwatches, currentRawIndices, bestI, bestJ);
+      currentSwatches = merged.nextSwatches;
+      currentRawIndices = merged.nextRawIndices;
+    }
+
+    const cleaned = cleanLabelMap(
+      currentRawIndices,
+      cached.width,
+      cached.height,
+      currentSwatches.length,
+      speckleCleanup
+    );
+
+    clusterAssignmentsRef.current = {
+      rawIndices: currentRawIndices,
+      indices: cleaned,
+      swatches: currentSwatches,
+      width: cached.width,
+      height: cached.height,
+    };
+
+    const clampedStep = Math.max(1, Math.min(currentStep, currentSwatches.length));
+    setSwatches(currentSwatches);
+    setCurrentStep(clampedStep);
+    renderPassOutput(clampedStep, isCumulativeMode, currentSwatches, cleaned, cached.width, cached.height);
   };
 
   // Helper: Map speckle cleanup level (0..25) to minimum carvable island area in pixels
@@ -1572,13 +1789,21 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         </button>
         <button
           onClick={() => setActiveTab('swatches')}
-          className={`px-4 py-2 border-b-2 transition-colors shrink-0 ${
+          className={`px-4 py-2 border-b-2 transition-colors shrink-0 inline-flex items-center gap-1.5 ${
             activeTab === 'swatches'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
               : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
           }`}
         >
-          Ink Palette ({swatches.length})
+          <span>Ink Palette ({swatches.length})</span>
+          {nearDuplicatePairs.length > 0 && (
+            <span
+              className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
+              title={`${nearDuplicatePairs.length} near-duplicate ink pair${nearDuplicatePairs.length === 1 ? '' : 's'} detected (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}
+            >
+              {nearDuplicatePairs.length} similar
+            </span>
+          )}
         </button>
         <button
           onClick={() => setActiveTab('script')}
@@ -1696,34 +1921,105 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       </div>
 
       {/* Tab Content: Ink Swatches Grid */}
-      <div className={activeTab === 'swatches' ? 'grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 min-w-0' : 'hidden'}>
-        {swatches.map((swatch) => (
-          <div
-            key={swatch.hex}
-            className={`p-3 rounded-lg border text-xs flex flex-col items-center transition-all min-w-0 ${
-              swatch.inkPass <= currentStep
-                ? 'border-paper-text/40 dark:border-carbon-text/40 bg-paper-border/10 dark:bg-carbon-border/10'
-                : 'opacity-40 border-dashed border-gray-400'
-            }`}
-          >
-            <div
-              className="w-full h-12 rounded border shadow-inner mb-2 relative flex items-center justify-center"
-              style={{ backgroundColor: swatch.hex }}
-            >
-              {swatch.isPinned && (
-                <span className="text-[10px] font-mono uppercase tracking-wider bg-black/60 text-white rounded px-1.5 py-0.5" title="User Pinned Locked Ink">
-                  Pinned
-                </span>
+      <div className={activeTab === 'swatches' ? 'space-y-4 min-w-0' : 'hidden'}>
+        {nearDuplicatePairs.length > 0 && (
+          <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-amber-900 dark:text-amber-200">
+                Near-Duplicate Inks Detected ({nearDuplicatePairs.length} pair{nearDuplicatePairs.length === 1 ? '' : 's'} with ΔE &lt; {NEAR_DUPLICATE_DELTA_E})
+              </div>
+              {nearDuplicatePairs.length > 1 && swatches.length > 2 && (
+                <button
+                  type="button"
+                  onClick={handleMergeAllNearDuplicates}
+                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer shrink-0"
+                >
+                  Merge All Similar
+                </button>
               )}
             </div>
-            <span className="font-mono font-bold uppercase flex items-center gap-1">
-              {swatch.hex}
-            </span>
-            <span className="text-[10px] text-paper-muted dark:text-carbon-muted">
-              Pass {swatch.inkPass} • Lum: {swatch.luminance}
-            </span>
+            <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80">
+              Separating nearly identical inks wastes a reduction carve. Merge a pair to combine their regions into one pass:
+            </p>
+            <div className="flex flex-col gap-1.5">
+              {nearDuplicatePairs.map((pair) => (
+                <div
+                  key={`${pair.swatchA.hex}-${pair.swatchB.hex}`}
+                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-amber-500/30 bg-paper-bg/80 dark:bg-carbon-bg/80"
+                >
+                  <div className="flex items-center gap-2 flex-wrap font-mono text-[11px]">
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-3.5 h-3.5 rounded border border-black/20 inline-block shrink-0"
+                        style={{ backgroundColor: pair.swatchA.hex }}
+                      />
+                      <span>Pass {pair.swatchA.inkPass} ({pair.swatchA.hex.toUpperCase()})</span>
+                    </span>
+                    <span className="text-paper-muted dark:text-carbon-muted">+</span>
+                    <span className="inline-flex items-center gap-1">
+                      <span
+                        className="w-3.5 h-3.5 rounded border border-black/20 inline-block shrink-0"
+                        style={{ backgroundColor: pair.swatchB.hex }}
+                      />
+                      <span>Pass {pair.swatchB.inkPass} ({pair.swatchB.hex.toUpperCase()})</span>
+                    </span>
+                    <span className="text-[10px] font-sans font-semibold text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded bg-amber-500/15">
+                      ΔE {pair.deltaE.toFixed(1)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleMergeSwatches(pair.indexA, pair.indexB)}
+                    disabled={swatches.length <= 2}
+                    className="px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-600/50 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
+                  >
+                    Merge
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
-        ))}
+        )}
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 min-w-0">
+          {swatches.map((swatch) => {
+            const isNearDup = nearDuplicateHexSet.has(swatch.hex);
+            return (
+              <div
+                key={swatch.hex}
+                className={`p-3 rounded-lg border text-xs flex flex-col items-center transition-all min-w-0 ${
+                  swatch.inkPass <= currentStep
+                    ? isNearDup
+                      ? 'border-amber-500/70 bg-amber-500/5'
+                      : 'border-paper-text/40 dark:border-carbon-text/40 bg-paper-border/10 dark:bg-carbon-border/10'
+                    : 'opacity-40 border-dashed border-gray-400'
+                }`}
+              >
+                <div
+                  className="w-full h-12 rounded border shadow-inner mb-2 relative flex items-center justify-center gap-1"
+                  style={{ backgroundColor: swatch.hex }}
+                >
+                  {swatch.isPinned && (
+                    <span className="text-[10px] font-mono uppercase tracking-wider bg-black/60 text-white rounded px-1.5 py-0.5" title="User Pinned Locked Ink">
+                      Pinned
+                    </span>
+                  )}
+                  {isNearDup && (
+                    <span className="text-[10px] font-mono uppercase tracking-wider bg-amber-600/90 text-white rounded px-1.5 py-0.5" title={`Close to another ink (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}>
+                      Similar
+                    </span>
+                  )}
+                </div>
+                <span className="font-mono font-bold uppercase flex items-center gap-1">
+                  {swatch.hex}
+                </span>
+                <span className="text-[10px] text-paper-muted dark:text-carbon-muted">
+                  Pass {swatch.inkPass} • Lum: {swatch.luminance}
+                </span>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Tab Content: Generated Carving Script */}
