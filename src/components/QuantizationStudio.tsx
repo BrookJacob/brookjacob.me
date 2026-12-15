@@ -826,6 +826,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     });
 
     setSwatches(swatchesList);
+    if (swatchesList.length > 0) {
+      setCurrentStep((prev) => Math.max(1, Math.min(prev, swatchesList.length)));
+    }
 
     // Pre-calculate LAB coordinates for each swatch based on active colorSpace mode
     const swatchLabs = swatchesList.map((s) => ({
@@ -942,6 +945,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       processImage();
     }
   }, [paletteSize, blurRadius, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
+
+  // Clamp currentStep whenever swatches changes (e.g. after deduplication reduces swatch count)
+  useEffect(() => {
+    if (swatches.length > 0) {
+      setCurrentStep((prev) => Math.max(1, Math.min(prev, swatches.length)));
+    }
+  }, [swatches]);
 
   // Fast re-render when dragging print pass step or toggling cumulative transfer mode
   useEffect(() => {
