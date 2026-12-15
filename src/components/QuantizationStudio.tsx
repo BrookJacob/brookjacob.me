@@ -22,6 +22,7 @@ import {
   labDistSq,
   getMinIslandArea,
   cleanLabelMap,
+  buildLabBuffer,
   quantizeImage,
   type ColorSwatch,
   type ColorSpaceMode,
@@ -72,6 +73,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const workerRef = useRef<Worker | null>(null);
+  const syncLabCacheRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
   const quantizeRequestIdRef = useRef<number>(0);
   const cleanupRequestIdRef = useRef<number>(0);
   const currentStepRef = useRef<number>(currentStep);
@@ -815,14 +817,27 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       const message: QuantizeWorkerRequest = {
         type: 'quantize',
         requestId,
+        imageVersion,
         ...payload,
       };
       workerRef.current.postMessage(message, [pixels.buffer]);
       return;
     }
 
-    // Synchronous fallback if Web Workers are unavailable
-    const result = quantizeImage(payload);
+    // Synchronous fallback if Web Workers are unavailable (with cached Float32Array Lab buffer)
+    let labBuffer: Float32Array | undefined;
+    if (colorSpace === 'lab') {
+      const numPixels = width * height;
+      const cached = syncLabCacheRef.current;
+      if (cached && cached.imageVersion === imageVersion && cached.buffer.length === numPixels * 3) {
+        labBuffer = cached.buffer;
+      } else {
+        labBuffer = buildLabBuffer(pixels, numPixels);
+        syncLabCacheRef.current = { imageVersion, buffer: labBuffer };
+      }
+    }
+
+    const result = quantizeImage({ ...payload, labBuffer });
     if (requestId !== quantizeRequestIdRef.current) return;
     applyQuantizeResult(
       result.swatches,
@@ -893,43 +908,81 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setIsProcessing(false);
   };
 
-  // Re-run heavy K-Means clustering pipeline when the source image or palette parameters change
+  const prevImmediateDepsRef = useRef({
+    motherHex,
+    pinnedColors,
+    colorSpace,
+    imageVersion,
+  });
+
+  // Re-run heavy K-Means clustering pipeline: immediate for discrete changes, debounced for slider drags
   useEffect(() => {
-    if (imageVersion > 0) {
+    if (imageVersion <= 0) return;
+
+    const prev = prevImmediateDepsRef.current;
+    const isImmediate =
+      prev.imageVersion !== imageVersion ||
+      prev.colorSpace !== colorSpace ||
+      prev.motherHex !== motherHex ||
+      prev.pinnedColors !== pinnedColors;
+
+    prevImmediateDepsRef.current = { motherHex, pinnedColors, colorSpace, imageVersion };
+
+    if (isImmediate) {
       processImage();
-    }
-  }, [paletteSize, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
-
-  // Fast label-map cleanup re-run when speckle cleanup slider changes (no K-Means re-run needed)
-  useEffect(() => {
-    const cached = clusterAssignmentsRef.current;
-    if (!cached) return;
-
-    const requestId = ++cleanupRequestIdRef.current;
-    if (workerRef.current) {
-      const rawCopy = new Uint8Array(cached.rawIndices);
-      const message: QuantizeWorkerRequest = {
-        type: 'cleanup',
-        requestId,
-        rawIndices: rawCopy,
-        width: cached.width,
-        height: cached.height,
-        numLabels: cached.swatches.length,
-        speckleCleanup,
-      };
-      workerRef.current.postMessage(message, [rawCopy.buffer]);
       return;
     }
 
-    const cleaned = cleanLabelMap(
-      cached.rawIndices,
-      cached.width,
-      cached.height,
-      cached.swatches.length,
-      speckleCleanup
-    );
-    cached.indices = cleaned;
-    renderPassOutput(currentStep, isCumulativeMode, cached.swatches, cleaned, cached.width, cached.height);
+    const timer = window.setTimeout(() => {
+      processImage();
+    }, 150);
+
+    return () => window.clearTimeout(timer);
+  }, [paletteSize, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
+
+  // Debounced label-map cleanup re-run when speckle cleanup slider changes (no K-Means re-run needed)
+  useEffect(() => {
+    if (!clusterAssignmentsRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      const cached = clusterAssignmentsRef.current;
+      if (!cached) return;
+
+      const requestId = ++cleanupRequestIdRef.current;
+      if (workerRef.current) {
+        const rawCopy = new Uint8Array(cached.rawIndices);
+        const message: QuantizeWorkerRequest = {
+          type: 'cleanup',
+          requestId,
+          rawIndices: rawCopy,
+          width: cached.width,
+          height: cached.height,
+          numLabels: cached.swatches.length,
+          speckleCleanup,
+        };
+        workerRef.current.postMessage(message, [rawCopy.buffer]);
+        return;
+      }
+
+      const cleaned = cleanLabelMap(
+        cached.rawIndices,
+        cached.width,
+        cached.height,
+        cached.swatches.length,
+        speckleCleanup
+      );
+      cached.indices = cleaned;
+      renderPassOutput(
+        currentStepRef.current,
+        isCumulativeModeRef.current,
+        cached.swatches,
+        cleaned,
+        cached.width,
+        cached.height
+      );
+    }, 100);
+
+    return () => window.clearTimeout(timer);
   }, [speckleCleanup]);
 
   // Clamp currentStep whenever swatches changes (e.g. after deduplication reduces swatch count)
