@@ -6,7 +6,8 @@
  *
  * Features:
  * - Web Worker K-Means++ Color Quantization with 5-bit Weighted Histogram (Up to 30 inks)
- * - Pinned Custom Colors & Semi-Supervised K-Means (Eyedropper canvas picking)
+ * - Pinned Target Colors & Semi-Supervised K-Means (Eyedropper canvas picking)
+ * - Linear-Light Overprint Engine (Opaque, Linear Lerp, Multiply) with Ink Solving & Reachability ΔE
  * - Cumulative Layer Reduction Transfer (Matching GIMP plugin pre-press logic)
  * - Press Mirror View (Horizontal Flip toggle for hand transfer registration)
  * - Label-Map Speckle Cleanup (Mode/Majority Filter + Min-Area Island Removal) & Mother Color Harmony
@@ -16,15 +17,36 @@
  * @component
  */
 
-import { useState, useEffect, useRef, useId, type FC, type MouseEvent, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import {
+  useState,
+  useReducer,
+  useEffect,
+  useRef,
+  useId,
+  useCallback,
+  type FC,
+  type MouseEvent,
+  type ChangeEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+} from 'react';
 import {
   rgbToHex,
   NEAR_DUPLICATE_DELTA_E,
   type ColorSpaceMode,
 } from '../lib/colorMath';
 import { getMinIslandArea } from '../lib/quantization';
+import type { OverprintMode } from '../lib/overprint';
 import { drawSampleImage, drawWaveImage, drawForestImage } from '../lib/studioPresets';
 import { useQuantizationWorker } from '../hooks/useQuantizationWorker';
+import {
+  DEFAULT_STUDIO_SETTINGS,
+  studioSettingsReducer,
+} from './quantization/studioSettings';
+import { Toolbar, type PanelId } from './quantization/Toolbar';
+import { StatusStrip } from './quantization/StatusStrip';
+import { SidePanel } from './quantization/SidePanel';
+import { SliderField } from './quantization/SliderField';
+import { ColorField } from './quantization/ColorField';
 import { CanvasViewTab } from './quantization/CanvasViewTab';
 import { InkPaletteTab } from './quantization/InkPaletteTab';
 import { CarvingScriptTab } from './quantization/CarvingScriptTab';
@@ -58,44 +80,60 @@ const sampleCanvasColor = (
   return rgbToHex(pixel[0], pixel[1], pixel[2]);
 };
 
+const PRESET_LABELS: Record<string, string> = {
+  sunset: 'Sunset',
+  wave: 'Wave',
+  forest: 'Forest',
+  initial: 'Artwork',
+  custom: 'Custom',
+};
+
 export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSrc }) => {
-  const [paletteSize, setPaletteSize] = useState<number>(6);
-  const [speckleCleanup, setSpeckleCleanup] = useState<number>(0);
-  const [motherMix, setMotherMix] = useState<number>(10);
-  const [motherHex, setMotherHex] = useState<string>('#80828C');
-  const [pendingMotherHex, setPendingMotherHex] = useState<string>('#80828C');
-  const [currentStep, setCurrentStep] = useState<number>(6);
+  const [settings, dispatchSettings] = useReducer(
+    studioSettingsReducer,
+    DEFAULT_STUDIO_SETTINGS
+  );
+
+  const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
   const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches'>('canvas');
+  const [openPanel, setOpenPanel] = useState<PanelId | null>(null);
   const [imageVersion, setImageVersion] = useState<number>(0);
   const [selectedPreset, setSelectedPreset] = useState<string>(initialImageSrc ? 'initial' : 'sunset');
 
   const [pinnedColors, setPinnedColors] = useState<string[]>([]);
-  const [pendingCustomColor, setPendingCustomColor] = useState<string>('#3b82f6');
+  const [customTargetSeed, setCustomTargetSeed] = useState<string>('#3b82f6');
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
   const [isCumulativeMode, setIsCumulativeMode] = useState<boolean>(true);
   const [isMirrored, setIsMirrored] = useState<boolean>(false);
-  const [colorSpace, setColorSpace] = useState<ColorSpaceMode>('lab');
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
+  const [scriptCopyFeedback, setScriptCopyFeedback] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const toolbarButtonRefs = useRef<Record<PanelId, HTMLButtonElement | null>>({
+    image: null,
+    palette: null,
+    carving: null,
+    inks: null,
+    export: null,
+  });
   const tabRefs = useRef<Record<'canvas' | 'swatches' | 'script', HTMLButtonElement | null>>({
     canvas: null,
     swatches: null,
     script: null,
   });
 
-  const kSliderId = useId();
-  const cleanupSliderId = useId();
-  const motherMixSliderId = useId();
-  const motherColorPickerId = useId();
-  const stepSliderId = useId();
   const fileInputId = useId();
   const presetSelectId = useId();
-  const customColorInputId = useId();
   const colorSpaceSelectId = useId();
+  const overprintModeSelectId = useId();
+  const panelImageId = useId();
+  const panelPaletteId = useId();
+  const panelCarvingId = useId();
+  const panelInksId = useId();
+  const panelExportId = useId();
   const tabCanvasId = useId();
   const panelCanvasId = useId();
   const tabSwatchesId = useId();
@@ -103,8 +141,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const tabScriptId = useId();
   const panelScriptId = useId();
 
+  const panelDomIds: Record<PanelId, string> = {
+    image: panelImageId,
+    palette: panelPaletteId,
+    carving: panelCarvingId,
+    inks: panelInksId,
+    export: panelExportId,
+  };
+
   const {
     swatches,
+    overprintPlan,
     isProcessing,
     setIsProcessing,
     hasOutput,
@@ -114,17 +161,44 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   } = useQuantizationWorker({
     originalCanvasRef,
     outputCanvasRef: canvasRef,
-    paletteSize,
-    speckleCleanup,
-    motherMix,
-    motherHex,
+    paletteSize: settings.paletteSize,
+    speckleCleanup: settings.speckleCleanup,
+    motherMix: settings.motherMix,
+    motherHex: settings.motherHex,
     pinnedColors,
-    colorSpace,
+    colorSpace: settings.colorSpace,
     imageVersion,
     currentStep,
     setCurrentStep,
     isCumulativeMode,
+    overprintMode: settings.overprintMode,
+    inkOpacity: settings.inkOpacity,
+    paperHex: settings.paperHex,
   });
+
+  const closePanel = useCallback((returnFocus: boolean) => {
+    setOpenPanel((prev) => {
+      if (prev && returnFocus) {
+        const trigger = toolbarButtonRefs.current[prev];
+        window.requestAnimationFrame(() => trigger?.focus());
+      }
+      return null;
+    });
+  }, []);
+
+  const handleTogglePanel = useCallback(
+    (panel: PanelId) => {
+      setOpenPanel((prev) => {
+        if (prev === panel) {
+          const trigger = toolbarButtonRefs.current[panel];
+          window.requestAnimationFrame(() => trigger?.focus());
+          return null;
+        }
+        return panel;
+      });
+    },
+    []
+  );
 
   // Load image from URL into the source canvas
   const loadImageFromUrl = (url: string) => {
@@ -193,30 +267,32 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
   }, [initialImageSrc]);
 
-  // Synchronize pending mother color when active motherHex changes
-  useEffect(() => {
-    setPendingMotherHex(motherHex);
-  }, [motherHex]);
-
-  // Handle Esc key to cancel active eyedropper
+  // Esc order: cancel eyedropper first, then close open panel (returning focus)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isEyedropperActive) {
+      if (e.key !== 'Escape') return;
+      if (isEyedropperActive) {
         setIsEyedropperActive(false);
+      } else if (openPanel !== null) {
+        closePanel(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEyedropperActive]);
+  }, [isEyedropperActive, openPanel, closePanel]);
 
   // Handle Save Image download process: encode PNG Blob on demand (baking in mirror flip if active)
   const handleSaveImage = async () => {
     const sourceCanvas = canvasRef.current;
     if (!sourceCanvas || !hasOutput || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) return;
 
-    const passSuffix = `pass-${currentStep}-of-${swatches.length || paletteSize}`;
+    const passSuffix = `pass-${currentStep}-of-${swatches.length || settings.paletteSize}`;
+    const modeSuffix =
+      settings.overprintMode === 'opaque'
+        ? '-opaque'
+        : `-${settings.overprintMode}${settings.inkOpacity}`;
     const mirrorSuffix = isMirrored ? '-mirrored' : '';
-    const fileName = `linocut-${selectedPreset}-${passSuffix}${mirrorSuffix}.png`;
+    const fileName = `linocut-${selectedPreset}-${passSuffix}${modeSuffix}${mirrorSuffix}.png`;
 
     let exportCanvas: HTMLCanvasElement = sourceCanvas;
     if (isMirrored) {
@@ -253,20 +329,69 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setTimeout(() => setSaveFeedback(false), 2200);
   };
 
-  // Add custom pinned locked color
+  // Export studio settings as JSON
+  const handleExportSettingsJson = () => {
+    const payload = {
+      preset: selectedPreset,
+      settings,
+      pinnedColors,
+      isCumulativeMode,
+      isMirrored,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `linocut-settings-${selectedPreset}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+  };
+
+  // Copy plain-text carving script (using inkHex) to clipboard
+  const handleCopyCarvingScript = async () => {
+    if (swatches.length === 0) return;
+    const paperHex = (overprintPlan?.paper.hex ?? settings.paperHex).toUpperCase();
+    const lines = [
+      '--- AUTOMATED REDUCTION CARVING INSTRUCTIONS ---',
+      `Mode: ${settings.overprintMode === 'opaque' ? 'Opaque' : `${settings.overprintMode} ${settings.inkOpacity}%`} | Paper: ${paperHex}`,
+      `Step 0 (Initial Highlight Carve): Carve away all paper highlight areas (${paperHex}) before printing Pass 1.`,
+      ...swatches.map((swatch, idx) => {
+        const inkHex = (overprintPlan?.inks[idx]?.hex ?? swatch.inkHex ?? swatch.hex).toUpperCase();
+        const simHex = (overprintPlan?.stack[idx]?.hex ?? swatch.hex).toUpperCase();
+        const note =
+          idx < swatches.length - 1
+            ? `After printing ink ${inkHex}, carve away all regions that should remain ${simHex}.`
+            : `Final pass completed (ink ${inkHex}).`;
+        return `Step ${idx + 1}: Print Ink Pass ${swatch.inkPass} (${inkHex}) — ${note}`;
+      }),
+    ];
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setScriptCopyFeedback(true);
+      setTimeout(() => setScriptCopyFeedback(false), 2200);
+    } catch {
+      // Clipboard API may be unavailable in insecure contexts
+    }
+  };
+
+  // Add custom pinned target color
   const addPinnedColor = (hex: string) => {
     const formatted = hex.toLowerCase();
+    setCustomTargetSeed(formatted);
     if (!pinnedColors.includes(formatted)) {
       const updated = [...pinnedColors, formatted];
       setPinnedColors(updated);
-      if (paletteSize < updated.length) {
-        setPaletteSize(updated.length);
+      if (settings.paletteSize < updated.length) {
+        dispatchSettings({ type: 'SET_PALETTE_SIZE', value: updated.length });
         setCurrentStep(updated.length);
       }
     }
   };
 
-  // Remove pinned color
+  // Remove pinned target color
   const removePinnedColor = (hex: string) => {
     setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
   };
@@ -291,6 +416,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       }
     }
 
+    setActiveTab('canvas');
     setIsEyedropperActive(true);
   };
 
@@ -358,6 +484,31 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     reader.readAsDataURL(file);
   };
 
+  // Handle preset switching
+  const handlePresetChange = (val: string) => {
+    setSelectedPreset(val);
+    setLoadError(null);
+    const origCanvas = originalCanvasRef.current;
+    if (!origCanvas) return;
+    const ctx = origCanvas.getContext('2d');
+    if (!ctx) return;
+
+    origCanvas.width = 600;
+    origCanvas.height = 400;
+    if (val === 'sunset') {
+      drawSampleImage(ctx, 600, 400);
+      setImageVersion((v) => v + 1);
+    } else if (val === 'wave') {
+      drawWaveImage(ctx, 600, 400);
+      setImageVersion((v) => v + 1);
+    } else if (val === 'forest') {
+      drawForestImage(ctx, 600, 400);
+      setImageVersion((v) => v + 1);
+    } else if (val === 'initial' && initialImageSrc) {
+      loadImageFromUrl(initialImageSrc);
+    }
+  };
+
   // Keyboard navigation for ARIA tablist (ArrowLeft, ArrowRight, Home, End)
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
     const order: ('canvas' | 'swatches' | 'script')[] = ['canvas', 'swatches', 'script'];
@@ -377,80 +528,56 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     }
   };
 
-  const totalPasses = swatches.length || paletteSize;
+  const totalPasses = swatches.length || settings.paletteSize;
+  const selectedPresetLabel = PRESET_LABELS[selectedPreset] ?? 'Custom';
+  const hasSidePanel = openPanel !== null && openPanel !== 'export';
 
   return (
-    <div className="w-full max-w-full overflow-hidden bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl shadow-md p-3 sm:p-6 my-8 font-sans min-w-0">
-
-      {/* Header Banner */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-paper-border dark:border-carbon-border pb-4 mb-6 gap-3 min-w-0">
-        <div>
-          <span className="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
-            Interactive Reduction Linocut Studio
-          </span>
-          <h2 className="font-serif text-2xl font-bold text-paper-text dark:text-carbon-text mt-1">
-            Quantization & Cumulative Transfer Engine
-          </h2>
-        </div>
-
-        {/* Preset Select & Upload Custom File Controls */}
-        <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
-          <select
-            id={presetSelectId}
-            aria-label="Choose Image Preset"
-            value={selectedPreset}
-            onChange={(e) => {
-              const val = e.target.value;
-              setSelectedPreset(val);
-              setLoadError(null);
-              const origCanvas = originalCanvasRef.current;
-              if (origCanvas) {
-                const ctx = origCanvas.getContext('2d');
-                if (ctx) {
-                  origCanvas.width = 600;
-                  origCanvas.height = 400;
-                  if (val === 'sunset') {
-                    drawSampleImage(ctx, 600, 400);
-                    setImageVersion((v) => v + 1);
-                  } else if (val === 'wave') {
-                    drawWaveImage(ctx, 600, 400);
-                    setImageVersion((v) => v + 1);
-                  } else if (val === 'forest') {
-                    drawForestImage(ctx, 600, 400);
-                    setImageVersion((v) => v + 1);
-                  } else if (val === 'initial' && initialImageSrc) {
-                    loadImageFromUrl(initialImageSrc);
-                  }
-                }
-              }
-            }}
-            className="text-xs px-2.5 py-1.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer max-w-full truncate min-w-0"
-          >
-            <option value="sunset">Mountain Sunset Preset</option>
-            <option value="wave">Ocean Wave Preset</option>
-            <option value="forest">Foggy Pine Forest Preset</option>
-            {initialImageSrc && <option value="initial">Custom Studio Artwork</option>}
-          </select>
-
-          <input
-            type="file"
-            ref={fileInputRef}
-            onChange={(e) => {
-              setSelectedPreset('custom');
-              handleFileUpload(e);
-            }}
-            accept="image/*"
-            className="hidden"
-            id={fileInputId}
-          />
-          <label
-            htmlFor={fileInputId}
-            className="cursor-pointer inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded bg-paper-accent dark:bg-carbon-accent text-white hover:opacity-90 transition-opacity shrink-0"
-          >
-            Upload Custom Image
-          </label>
-        </div>
+    <div className="w-full max-w-full overflow-clip bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl shadow-md p-3 sm:p-6 my-8 font-sans min-w-0">
+      {/* 1. Title Row */}
+      <div className="border-b border-paper-border dark:border-carbon-border pb-3 mb-4 min-w-0">
+        <span className="text-xs font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Interactive Reduction Linocut Studio
+        </span>
+        <h2 className="font-serif text-2xl font-bold text-paper-text dark:text-carbon-text mt-0.5">
+          Quantization &amp; Cumulative Transfer Engine
+        </h2>
       </div>
+
+      {/* 2. Toolbar */}
+      <Toolbar
+        openPanel={openPanel}
+        onTogglePanel={handleTogglePanel}
+        panelDomIds={panelDomIds}
+        buttonRefs={toolbarButtonRefs}
+        settings={settings}
+        selectedPresetLabel={selectedPresetLabel}
+        isCumulativeMode={isCumulativeMode}
+        onToggleCumulative={() => setIsCumulativeMode((v) => !v)}
+        isMirrored={isMirrored}
+        onToggleMirror={() => setIsMirrored((v) => !v)}
+        isEyedropperActive={isEyedropperActive}
+        onToggleEyedropper={handleToggleEyedropper}
+        hasOutput={hasOutput}
+        isProcessing={isProcessing}
+        saveFeedback={saveFeedback}
+        scriptCopyFeedback={scriptCopyFeedback}
+        onSaveImage={handleSaveImage}
+        onExportSettingsJson={handleExportSettingsJson}
+        onCopyCarvingScript={handleCopyCarvingScript}
+        onCloseExportMenu={() => closePanel(false)}
+      />
+
+      {/* 3. Status Strip */}
+      <StatusStrip
+        settings={settings}
+        pinnedCount={pinnedColors.length}
+        isMirrored={isMirrored}
+        isCumulativeMode={isCumulativeMode}
+        onOpenPanel={(panel) => setOpenPanel(panel)}
+        onToggleMirror={() => setIsMirrored((v) => !v)}
+        onToggleCumulative={() => setIsCumulativeMode((v) => !v)}
+      />
 
       {/* Visible Image Load Error Banner */}
       {loadError && (
@@ -470,412 +597,414 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         </div>
       )}
 
-      {/* Control Sliders Grid (Extended up to 30 Inks) */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4 bg-paper-border/20 dark:bg-carbon-border/20 p-4 rounded-lg text-xs min-w-0">
-
-        {/* Palette Size Slider & Number Text Box (3 to 30 Inks) */}
-        <div className="min-w-0 flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center font-medium mb-1 gap-1.5">
-              <label htmlFor={kSliderId} className="truncate" title="Total Ink Colors (K-Means Clusters)">
-                Total Ink Colors (K-Means):
-              </label>
-              <div className="flex items-center gap-1 shrink-0">
-                <input
-                  type="number"
-                  min="3"
-                  max="30"
-                  value={paletteSize}
-                  onChange={(e) => {
-                    const val = parseInt(e.target.value);
-                    if (!isNaN(val)) {
-                      const clamped = Math.min(30, Math.max(3, val));
-                      setPaletteSize(clamped);
-                      setCurrentStep(clamped);
-                    }
-                  }}
-                  aria-label="Total Ink Colors (K-Means Clusters)"
-                  className="w-12 px-1 py-0.5 text-xs text-center font-mono font-bold rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-blue-600 dark:text-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-                <span className="font-mono font-bold text-blue-600 dark:text-blue-400">Inks</span>
-              </div>
-            </div>
-            <input
-              id={kSliderId}
-              type="range"
-              min="3"
-              max="30"
-              value={paletteSize}
-              onChange={(e) => {
-                const val = parseInt(e.target.value);
-                setPaletteSize(val);
-                setCurrentStep(val);
+      {/* 4. Workspace: Main Canvas/Tabs Area + Docked Side Panel */}
+      <div className="flex flex-col md:flex-row gap-4 items-start min-w-0">
+        {/* Main Column */}
+        <div className="flex-1 min-w-0 w-full">
+          {/* Tab Navigation Controls */}
+          <div
+            role="tablist"
+            aria-label="Quantization Studio Views"
+            className="flex border-b border-paper-border dark:border-carbon-border mb-4 text-xs font-semibold overflow-x-auto whitespace-nowrap max-w-full min-w-0"
+          >
+            <button
+              ref={(el) => {
+                tabRefs.current.canvas = el;
               }}
-              className="w-full accent-blue-600 min-w-0 cursor-pointer"
-            />
-          </div>
-          <div className="text-[10px] text-paper-muted dark:text-carbon-muted mt-2 pt-1 border-t border-paper-border/30 dark:border-carbon-border/30 truncate">
-            Up to 30 reduction layers
-          </div>
-        </div>
-
-        {/* Label-Map Speckle Cleanup Slider */}
-        <div className="min-w-0 flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center font-medium mb-1">
-              <label htmlFor={cleanupSliderId}>Speckle Cleanup:</label>
-              <span className="font-mono font-bold">
-                {speckleCleanup === 0 ? 'Off' : `${getMinIslandArea(speckleCleanup)}px min`}
-              </span>
-            </div>
-            <input
-              id={cleanupSliderId}
-              type="range"
-              min="0"
-              max="25"
-              value={speckleCleanup}
-              onChange={(e) => setSpeckleCleanup(parseInt(e.target.value))}
-              className="w-full accent-blue-600 min-w-0 cursor-pointer"
-            />
-          </div>
-          <div className="text-[10px] text-paper-muted dark:text-carbon-muted mt-2 pt-1 border-t border-paper-border/30 dark:border-carbon-border/30 truncate">
-            Majority filter + removes uncarvable islands
-          </div>
-        </div>
-
-        {/* Mother Color Mix Slider & Staged Picker */}
-        <div className="min-w-0 flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center font-medium mb-1">
-              <label htmlFor={motherMixSliderId}>Mother Color Undertone:</label>
-              <span className="font-mono font-bold">{motherMix}%</span>
-            </div>
-            <input
-              id={motherMixSliderId}
-              type="range"
-              min="0"
-              max="30"
-              value={motherMix}
-              onChange={(e) => setMotherMix(parseInt(e.target.value))}
-              className="w-full accent-blue-600 min-w-0 cursor-pointer"
-            />
-          </div>
-
-          {/* Staged Mother Color Selector with explicit Set Color button */}
-          <div className="flex items-center justify-between gap-1.5 mt-2 pt-1 border-t border-paper-border/30 dark:border-carbon-border/30">
-            <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shrink-0">
-              <input
-                id={motherColorPickerId}
-                type="color"
-                aria-label="Mother Color Undertone Picker"
-                value={pendingMotherHex}
-                onChange={(e) => setPendingMotherHex(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    setMotherHex(pendingMotherHex);
-                  }
-                }}
-                className="w-4 h-4 rounded cursor-pointer border-none bg-transparent p-0 block"
-                title="Select Mother Color undertone tint"
-              />
-              <span className="font-mono text-[11px] uppercase font-semibold text-paper-muted dark:text-carbon-muted">
-                {pendingMotherHex}
-              </span>
-            </div>
-            <button
+              id={tabCanvasId}
               type="button"
-              onClick={() => setMotherHex(pendingMotherHex)}
-              disabled={pendingMotherHex.toLowerCase() === motherHex.toLowerCase()}
-              className={`px-2 py-0.5 rounded text-[11px] font-semibold transition-all shrink-0 ${
-                pendingMotherHex.toLowerCase() !== motherHex.toLowerCase()
-                  ? 'bg-paper-accent dark:bg-carbon-accent text-white hover:opacity-90 active:scale-95 shadow-xs cursor-pointer'
-                  : 'bg-paper-border/30 dark:bg-carbon-border/30 text-paper-muted dark:text-carbon-muted opacity-50 cursor-not-allowed'
+              role="tab"
+              aria-selected={activeTab === 'canvas'}
+              aria-controls={panelCanvasId}
+              tabIndex={activeTab === 'canvas' ? 0 : -1}
+              onClick={() => setActiveTab('canvas')}
+              onKeyDown={handleTabKeyDown}
+              className={`px-4 py-2 border-b-2 transition-colors shrink-0 cursor-pointer ${
+                activeTab === 'canvas'
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
+                  : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
               }`}
-              title={
-                pendingMotherHex.toLowerCase() !== motherHex.toLowerCase()
-                  ? 'Apply this undertone to palette'
-                  : 'Undertone is already active'
-              }
             >
-              {pendingMotherHex.toLowerCase() !== motherHex.toLowerCase() ? '+ Set Color' : 'Active'}
+              Canvas
             </button>
-          </div>
-        </div>
-
-        {/* Ink Pass Stepper Slider (Smooth Draggable) */}
-        <div className="min-w-0 flex flex-col justify-between">
-          <div>
-            <div className="flex justify-between items-center font-medium mb-1">
-              <label htmlFor={stepSliderId}>Print Pass Stepper:</label>
-              <span className="font-mono font-bold text-green-600 dark:text-green-400">
-                Pass {currentStep} of {totalPasses}
-              </span>
-            </div>
-            <input
-              id={stepSliderId}
-              type="range"
-              min="1"
-              max={totalPasses}
-              value={currentStep}
-              onChange={(e) => setCurrentStep(parseInt(e.target.value))}
-              className="w-full accent-green-600 min-w-0 cursor-pointer"
-            />
-          </div>
-          <div className="text-[10px] text-paper-muted dark:text-carbon-muted mt-2 pt-1 border-t border-paper-border/30 dark:border-carbon-border/30 truncate">
-            Drag to step through reduction cuts
-          </div>
-        </div>
-
-      </div>
-
-      {/* Settings & Inks Controls Toolbar */}
-      <div className="bg-paper-border/15 dark:bg-carbon-border/15 border border-paper-border/30 dark:border-carbon-border/30 rounded-xl p-4 mb-6 space-y-4 text-xs min-w-0">
-
-        {/* Row 1: Engine Color Science & Press Transfer Settings */}
-        <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-paper-border/20 dark:border-carbon-border/20 min-w-0">
-
-          {/* Color Space Selector */}
-          <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
-            <label htmlFor={colorSpaceSelectId} className="font-semibold text-paper-muted dark:text-carbon-muted shrink-0">
-              Color Space:
-            </label>
-            <select
-              id={colorSpaceSelectId}
-              aria-label="Color Space"
-              value={colorSpace}
-              onChange={(e) => setColorSpace(e.target.value as ColorSpaceMode)}
-              className="text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium max-w-full sm:max-w-xs truncate min-w-0 focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="lab">CIELAB Perceptual (GIMP Plugin Standard)</option>
-              <option value="false-lab">Serendipitous False CIELAB ("View From A Distance")</option>
-              <option value="rgb">Standard sRGB</option>
-            </select>
-          </div>
-
-          {/* Toggle Switches: Cumulative Mode & Press Mirror */}
-          <div className="flex items-center gap-4 font-medium flex-wrap shrink-0">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={isCumulativeMode}
-                onChange={(e) => setIsCumulativeMode(e.target.checked)}
-                className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
-              />
-              <span className="text-paper-text dark:text-carbon-text">Cumulative Transfer Mode</span>
-            </label>
-
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={isMirrored}
-                onChange={(e) => setIsMirrored(e.target.checked)}
-                className="w-4 h-4 accent-blue-600 rounded cursor-pointer"
-              />
-              <span className="text-paper-text dark:text-carbon-text">Press Mirror</span>
-            </label>
-          </div>
-        </div>
-
-        {/* Row 2: Eyedropper & Staged Custom Ink Picker */}
-        <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
             <button
+              ref={(el) => {
+                tabRefs.current.swatches = el;
+              }}
+              id={tabSwatchesId}
               type="button"
-              onClick={handleToggleEyedropper}
-              className={`px-3 py-1.5 rounded-lg font-semibold transition-all flex items-center gap-1.5 shadow-xs active:scale-95 ${
-                isEyedropperActive
-                  ? 'bg-red-600 text-white ring-2 ring-red-400 animate-pulse'
-                  : 'bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg hover:opacity-90'
+              role="tab"
+              aria-selected={activeTab === 'swatches'}
+              aria-controls={panelSwatchesId}
+              tabIndex={activeTab === 'swatches' ? 0 : -1}
+              onClick={() => setActiveTab('swatches')}
+              onKeyDown={handleTabKeyDown}
+              className={`px-4 py-2 border-b-2 transition-colors shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'swatches'
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
+                  : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
               }`}
-              title="Pick a color from either image to lock it into your ink palette"
             >
-              <span>{isEyedropperActive ? 'Click Image to Pick (Esc to Cancel)' : 'Eyedropper (Pick Color)'}</span>
-            </button>
-
-            {/* Staged Custom Color Picker with explicit Add button */}
-            <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shrink-0">
-              <input
-                id={customColorInputId}
-                type="color"
-                value={pendingCustomColor}
-                onChange={(e) => setPendingCustomColor(e.target.value)}
-                className="w-5 h-5 rounded cursor-pointer border-none bg-transparent p-0 block"
-                title="Select a custom color to lock"
-              />
-              <span className="font-mono text-[11px] uppercase font-semibold text-paper-muted dark:text-carbon-muted">
-                {pendingCustomColor}
-              </span>
-              <button
-                type="button"
-                onClick={() => addPinnedColor(pendingCustomColor)}
-                className="px-2 py-0.5 rounded text-[11px] font-semibold bg-paper-accent dark:bg-carbon-accent text-white hover:opacity-90 active:scale-95 transition-all"
-                title="Lock this color into the palette"
-              >
-                + Lock Color
-              </button>
-            </div>
-          </div>
-
-          {/* Pinned Swatches Chips */}
-          {pinnedColors.length > 0 ? (
-            <div className="flex items-center gap-1.5 flex-wrap min-w-0 pl-1 border-l border-paper-border/30 dark:border-carbon-border/30">
-              <span className="text-[11px] font-semibold text-paper-muted dark:text-carbon-muted shrink-0">
-                Locked Inks ({pinnedColors.length}):
-              </span>
-              {pinnedColors.map((hex) => (
+              <span>Swatches ({swatches.length})</span>
+              {nearDuplicatePairs.length > 0 && (
                 <span
-                  key={hex}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-2xs shrink-0"
+                  className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
+                  title={`${nearDuplicatePairs.length} near-duplicate ink pair${nearDuplicatePairs.length === 1 ? '' : 's'} detected (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}
                 >
-                  <span className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block" style={{ backgroundColor: hex }} />
-                  <span>{hex.toUpperCase()}</span>
-                  <button
-                    type="button"
-                    onClick={() => removePinnedColor(hex)}
-                    className="text-paper-muted hover:text-red-600 font-bold ml-1 transition-colors leading-none"
-                    title="Remove locked color"
-                  >
-                    &times;
-                  </button>
+                  {nearDuplicatePairs.length} similar
                 </span>
-              ))}
-            </div>
-          ) : (
-            <span className="text-[11px] text-paper-muted dark:text-carbon-muted italic shrink-0">
-              No locked colors. Click Eyedropper or + Custom Color to lock specific inks.
-            </span>
-          )}
-        </div>
-
-        {/* Eyedropper Active Banner */}
-        {isEyedropperActive && (
-          <div className="p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-700 dark:text-red-300 font-medium text-xs flex items-center justify-between gap-2">
-            <span>Click or tap anywhere on either image below to lock that exact color into your ink palette.</span>
+              )}
+            </button>
             <button
+              ref={(el) => {
+                tabRefs.current.script = el;
+              }}
+              id={tabScriptId}
               type="button"
-              onClick={() => setIsEyedropperActive(false)}
-              className="px-2 py-0.5 rounded border border-red-500/40 hover:bg-red-500/20 text-[11px] font-semibold shrink-0"
+              role="tab"
+              aria-selected={activeTab === 'script'}
+              aria-controls={panelScriptId}
+              tabIndex={activeTab === 'script' ? 0 : -1}
+              onClick={() => setActiveTab('script')}
+              onKeyDown={handleTabKeyDown}
+              className={`px-4 py-2 border-b-2 transition-colors shrink-0 cursor-pointer ${
+                activeTab === 'script'
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
+                  : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
+              }`}
             >
-              Cancel (Esc)
+              Carving Guide
             </button>
           </div>
+
+          {/* Tab Content Subcomponents */}
+          <CanvasViewTab
+            id={panelCanvasId}
+            labelledBy={tabCanvasId}
+            isActive={activeTab === 'canvas'}
+            originalCanvasRef={originalCanvasRef}
+            outputCanvasRef={canvasRef}
+            swatches={swatches}
+            overprintPlan={overprintPlan}
+            isEyedropperActive={isEyedropperActive}
+            onCancelEyedropper={() => setIsEyedropperActive(false)}
+            isMirrored={isMirrored}
+            currentStep={currentStep}
+            totalPasses={totalPasses}
+            onStepChange={setCurrentStep}
+            isProcessing={isProcessing}
+            hasOutput={hasOutput}
+            saveFeedback={saveFeedback}
+            onSourceClick={handleSourceClick}
+            onOutputClick={handleOutputClick}
+            onSaveImage={handleSaveImage}
+          />
+
+          <InkPaletteTab
+            id={panelSwatchesId}
+            labelledBy={tabSwatchesId}
+            isActive={activeTab === 'swatches'}
+            swatches={swatches}
+            overprintPlan={overprintPlan}
+            currentStep={currentStep}
+            nearDuplicatePairs={nearDuplicatePairs}
+            onMergeSwatches={handleMergeSwatches}
+            onMergeAllNearDuplicates={handleMergeAllNearDuplicates}
+          />
+
+          <CarvingScriptTab
+            id={panelScriptId}
+            labelledBy={tabScriptId}
+            isActive={activeTab === 'script'}
+            swatches={swatches}
+            overprintPlan={overprintPlan}
+          />
+        </div>
+
+        {/* Docked Side Panel (right on desktop, normal flow below sticky canvas on mobile) */}
+        {hasSidePanel && (
+          <>
+            {openPanel === 'image' && (
+              <SidePanel
+                id={panelDomIds.image}
+                title="Image Source"
+                subtitle="Choose a built-in study or upload your own artwork"
+                onClose={() => closePanel(true)}
+              >
+                <div className="space-y-2">
+                  <label
+                    htmlFor={presetSelectId}
+                    className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                  >
+                    Sample Preset
+                  </label>
+                  <select
+                    id={presetSelectId}
+                    value={selectedPreset === 'custom' ? '' : selectedPreset}
+                    onChange={(e) => {
+                      if (e.target.value) handlePresetChange(e.target.value);
+                    }}
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    {selectedPreset === 'custom' && (
+                      <option value="">Custom Uploaded Image</option>
+                    )}
+                    <option value="sunset">Mountain Sunset Preset</option>
+                    <option value="wave">Ocean Wave Preset</option>
+                    <option value="forest">Foggy Pine Forest Preset</option>
+                    {initialImageSrc && <option value="initial">Custom Studio Artwork</option>}
+                  </select>
+                </div>
+
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-2">
+                  <span className="block text-xs font-medium text-paper-text dark:text-carbon-text">
+                    Upload Image
+                  </span>
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    onChange={(e) => {
+                      setSelectedPreset('custom');
+                      handleFileUpload(e);
+                    }}
+                    accept="image/*"
+                    className="hidden"
+                    id={fileInputId}
+                  />
+                  <label
+                    htmlFor={fileInputId}
+                    className="cursor-pointer w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold rounded-lg bg-paper-accent dark:bg-carbon-accent text-white hover:opacity-90 transition-opacity"
+                  >
+                    Choose Local Image File
+                  </label>
+                  <p className="text-[11px] text-paper-muted dark:text-carbon-muted">
+                    Processed locally in your browser (resized to max 800px).
+                  </p>
+                </div>
+              </SidePanel>
+            )}
+
+            {openPanel === 'palette' && (
+              <SidePanel
+                id={panelDomIds.palette}
+                title="Palette & Color Science"
+                subtitle="Clustering count, perceptual space, and mother harmony"
+                onClose={() => closePanel(true)}
+              >
+                <SliderField
+                  label="Total Ink Colors (K-Means)"
+                  value={settings.paletteSize}
+                  min={3}
+                  max={30}
+                  showNumberInput
+                  numberSuffix="Inks"
+                  hint="Up to 30 reduction layers, sorted lightest to darkest by CIELAB L*."
+                  onChange={(val) => {
+                    dispatchSettings({ type: 'SET_PALETTE_SIZE', value: val });
+                    setCurrentStep(val);
+                  }}
+                />
+
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-1.5">
+                  <label
+                    htmlFor={colorSpaceSelectId}
+                    className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                  >
+                    Color Space
+                  </label>
+                  <select
+                    id={colorSpaceSelectId}
+                    value={settings.colorSpace}
+                    onChange={(e) =>
+                      dispatchSettings({
+                        type: 'SET_COLOR_SPACE',
+                        value: e.target.value as ColorSpaceMode,
+                      })
+                    }
+                    className="w-full text-xs px-2.5 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  >
+                    <option value="lab">CIELAB Perceptual (GIMP Plugin Standard)</option>
+                    <option value="false-lab">
+                      Serendipitous False CIELAB (&quot;View From A Distance&quot;)
+                    </option>
+                    <option value="rgb">Standard sRGB</option>
+                  </select>
+                </div>
+
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-3">
+                  <SliderField
+                    label="Mother Color Undertone"
+                    value={settings.motherMix}
+                    min={0}
+                    max={30}
+                    valueDisplay={`${settings.motherMix}%`}
+                    hint="Blends a shared undertone into all unpinned inks for cohesive harmony."
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_MOTHER_MIX', value: val })
+                    }
+                  />
+
+                  <ColorField
+                    label="Mother Color Tint"
+                    value={settings.motherHex}
+                    actionLabel="+ Set Color"
+                    activeLabel="Active"
+                    pickerAriaLabel="Mother Color Undertone Picker"
+                    onCommit={(hex) =>
+                      dispatchSettings({ type: 'SET_MOTHER_HEX', value: hex })
+                    }
+                  />
+                </div>
+              </SidePanel>
+            )}
+
+            {openPanel === 'carving' && (
+              <SidePanel
+                id={panelDomIds.carving}
+                title="Carving Prep"
+                subtitle="Simplify uncarvable islands while keeping crisp edges"
+                onClose={() => closePanel(true)}
+              >
+                <SliderField
+                  label="Speckle Cleanup"
+                  value={settings.speckleCleanup}
+                  min={0}
+                  max={25}
+                  valueDisplay={
+                    settings.speckleCleanup === 0
+                      ? 'Off'
+                      : `${getMinIslandArea(settings.speckleCleanup)}px min`
+                  }
+                  hint="Applies a 3×3 majority filter and merges isolated regions smaller than the minimum carvable area."
+                  onChange={(val) =>
+                    dispatchSettings({ type: 'SET_SPECKLE_CLEANUP', value: val })
+                  }
+                />
+              </SidePanel>
+            )}
+
+            {openPanel === 'inks' && (
+              <SidePanel
+                id={panelDomIds.inks}
+                title="Inks & Overprint"
+                subtitle="Simulate translucent ink layers and pin target colors"
+                onClose={() => closePanel(true)}
+              >
+                {/* Overprint Engine Controls */}
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={overprintModeSelectId}
+                      className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                    >
+                      Overprint Mode
+                    </label>
+                    <select
+                      id={overprintModeSelectId}
+                      value={settings.overprintMode}
+                      onChange={(e) =>
+                        dispatchSettings({
+                          type: 'SET_OVERPRINT_MODE',
+                          value: e.target.value as OverprintMode,
+                        })
+                      }
+                      className="w-full text-xs px-2.5 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="opaque">Opaque (Full Coverage)</option>
+                      <option value="lerp">Linear Blend (Semi-Opaque)</option>
+                      <option value="multiply">Multiply (Transparent Glaze)</option>
+                    </select>
+                  </div>
+
+                  <SliderField
+                    label="Ink Opacity"
+                    value={settings.inkOpacity}
+                    min={0}
+                    max={100}
+                    valueDisplay={`${settings.inkOpacity}%`}
+                    disabled={settings.overprintMode === 'opaque'}
+                    hint={
+                      settings.overprintMode === 'opaque'
+                        ? 'Opaque mode ignores opacity and prints full coverage.'
+                        : 'Global ink opacity in linear light. Updates instantly without re-clustering.'
+                    }
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_INK_OPACITY', value: val })
+                    }
+                  />
+
+                  <ColorField
+                    label="Paper Color"
+                    value={settings.paperHex}
+                    actionLabel="Set Paper"
+                    activeLabel="Active"
+                    pickerAriaLabel="Paper Stock Color Picker"
+                    hint="Base sheet tone used for unprinted highlights and Pass 1 overprint solving."
+                    onCommit={(hex) =>
+                      dispatchSettings({ type: 'SET_PAPER_HEX', value: hex })
+                    }
+                  />
+                </div>
+
+                {/* Pinned Target Colors Section */}
+                <div className="pt-4 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-3">
+                  <div>
+                    <h4 className="text-xs font-semibold text-paper-text dark:text-carbon-text">
+                      Pinned Target Colors
+                    </h4>
+                    <p className="text-[11px] text-paper-muted dark:text-carbon-muted mt-0.5 leading-snug">
+                      Pinned colors lock the <strong>target</strong> final printed appearance you want. In overprint modes, the studio solves the mix ink needed to reach each target.
+                    </p>
+                  </div>
+
+                  <ColorField
+                    value={customTargetSeed}
+                    actionLabel="+ Lock Target"
+                    disableWhenUnchanged={false}
+                    pickerAriaLabel="Custom Target Color Picker"
+                    onCommit={(hex) => addPinnedColor(hex)}
+                  />
+
+                  {pinnedColors.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <span className="block text-[11px] font-semibold text-paper-muted dark:text-carbon-muted">
+                        Locked Targets ({pinnedColors.length})
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {pinnedColors.map((hex) => (
+                          <span
+                            key={hex}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-mono border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-2xs shrink-0"
+                          >
+                            <span
+                              className="w-2.5 h-2.5 rounded-full border border-black/20 inline-block"
+                              style={{ backgroundColor: hex }}
+                            />
+                            <span>{hex.toUpperCase()}</span>
+                            <button
+                              type="button"
+                              onClick={() => removePinnedColor(hex)}
+                              aria-label={`Remove pinned target ${hex.toUpperCase()}`}
+                              className="text-paper-muted hover:text-red-600 font-bold ml-1 transition-colors leading-none cursor-pointer"
+                              title="Remove pinned target color"
+                            >
+                              &times;
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-paper-muted dark:text-carbon-muted italic">
+                      No pinned targets yet. Use the picker above or the toolbar Eyedropper to lock a target color.
+                    </p>
+                  )}
+                </div>
+              </SidePanel>
+            )}
+          </>
         )}
-
       </div>
-
-      {/* Tab Navigation Controls */}
-      <div
-        role="tablist"
-        aria-label="Quantization Studio Views"
-        className="flex border-b border-paper-border dark:border-carbon-border mb-4 text-xs font-semibold overflow-x-auto whitespace-nowrap max-w-full min-w-0"
-      >
-        <button
-          ref={(el) => {
-            tabRefs.current.canvas = el;
-          }}
-          id={tabCanvasId}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'canvas'}
-          aria-controls={panelCanvasId}
-          tabIndex={activeTab === 'canvas' ? 0 : -1}
-          onClick={() => setActiveTab('canvas')}
-          onKeyDown={handleTabKeyDown}
-          className={`px-4 py-2 border-b-2 transition-colors shrink-0 ${
-            activeTab === 'canvas'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
-              : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
-          }`}
-        >
-          Studio Canvas View
-        </button>
-        <button
-          ref={(el) => {
-            tabRefs.current.swatches = el;
-          }}
-          id={tabSwatchesId}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'swatches'}
-          aria-controls={panelSwatchesId}
-          tabIndex={activeTab === 'swatches' ? 0 : -1}
-          onClick={() => setActiveTab('swatches')}
-          onKeyDown={handleTabKeyDown}
-          className={`px-4 py-2 border-b-2 transition-colors shrink-0 inline-flex items-center gap-1.5 ${
-            activeTab === 'swatches'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
-              : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
-          }`}
-        >
-          <span>Ink Palette ({swatches.length})</span>
-          {nearDuplicatePairs.length > 0 && (
-            <span
-              className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40"
-              title={`${nearDuplicatePairs.length} near-duplicate ink pair${nearDuplicatePairs.length === 1 ? '' : 's'} detected (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}
-            >
-              {nearDuplicatePairs.length} similar
-            </span>
-          )}
-        </button>
-        <button
-          ref={(el) => {
-            tabRefs.current.script = el;
-          }}
-          id={tabScriptId}
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'script'}
-          aria-controls={panelScriptId}
-          tabIndex={activeTab === 'script' ? 0 : -1}
-          onClick={() => setActiveTab('script')}
-          onKeyDown={handleTabKeyDown}
-          className={`px-4 py-2 border-b-2 transition-colors shrink-0 ${
-            activeTab === 'script'
-              ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
-              : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
-          }`}
-        >
-          Carving Script Guide
-        </button>
-      </div>
-
-      {/* Tab Content Subcomponents */}
-      <CanvasViewTab
-        id={panelCanvasId}
-        labelledBy={tabCanvasId}
-        isActive={activeTab === 'canvas'}
-        originalCanvasRef={originalCanvasRef}
-        outputCanvasRef={canvasRef}
-        isEyedropperActive={isEyedropperActive}
-        isMirrored={isMirrored}
-        currentStep={currentStep}
-        totalPasses={totalPasses}
-        isProcessing={isProcessing}
-        hasOutput={hasOutput}
-        saveFeedback={saveFeedback}
-        onSourceClick={handleSourceClick}
-        onOutputClick={handleOutputClick}
-        onSaveImage={handleSaveImage}
-      />
-
-      <InkPaletteTab
-        id={panelSwatchesId}
-        labelledBy={tabSwatchesId}
-        isActive={activeTab === 'swatches'}
-        swatches={swatches}
-        currentStep={currentStep}
-        nearDuplicatePairs={nearDuplicatePairs}
-        onMergeSwatches={handleMergeSwatches}
-        onMergeAllNearDuplicates={handleMergeAllNearDuplicates}
-      />
-
-      <CarvingScriptTab
-        id={panelScriptId}
-        labelledBy={tabScriptId}
-        isActive={activeTab === 'script'}
-        swatches={swatches}
-      />
-
     </div>
   );
 };
