@@ -4,6 +4,7 @@ import type { OverprintPlan } from '../../lib/overprint';
 import { PassScrubber } from './PassScrubber';
 
 export type CanvasViewMode = 'source' | 'output' | 'split';
+export type SplitCompareBase = 'source' | 'raw';
 
 export interface CanvasViewTabProps {
   id: string;
@@ -11,6 +12,10 @@ export interface CanvasViewTabProps {
   isActive: boolean;
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   outputCanvasRef: RefObject<HTMLCanvasElement>;
+  rawOutputCanvasRef: RefObject<HTMLCanvasElement>;
+  splitCompareBase: SplitCompareBase;
+  onSplitCompareBaseChange: (base: SplitCompareBase) => void;
+  onViewModeChange?: (mode: CanvasViewMode) => void;
   swatches: ColorSwatch[];
   overprintPlan: OverprintPlan | null;
   isEyedropperActive: boolean;
@@ -33,6 +38,10 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
   isActive,
   originalCanvasRef,
   outputCanvasRef,
+  rawOutputCanvasRef,
+  splitCompareBase,
+  onSplitCompareBaseChange,
+  onViewModeChange,
   swatches,
   overprintPlan,
   isEyedropperActive,
@@ -110,6 +119,11 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
     }
   };
 
+  const handleViewMode = (mode: CanvasViewMode) => {
+    setViewMode(mode);
+    onViewModeChange?.(mode);
+  };
+
   const modes: { id: CanvasViewMode; label: string }[] = [
     { id: 'source', label: 'Source' },
     { id: 'output', label: 'Output' },
@@ -141,7 +155,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
                     key={m.id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setViewMode(m.id)}
+                    onClick={() => handleViewMode(m.id)}
                     className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
                       active
                         ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
@@ -153,6 +167,39 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
                 );
               })}
             </div>
+
+            {viewMode === 'split' && (
+              <div
+                role="group"
+                aria-label="Split Wipe Comparison Source"
+                className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/15 p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  aria-pressed={splitCompareBase === 'source'}
+                  onClick={() => onSplitCompareBaseChange('source')}
+                  className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
+                    splitCompareBase === 'source'
+                      ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                  }`}
+                >
+                  Source
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={splitCompareBase === 'raw'}
+                  onClick={() => onSplitCompareBaseChange('raw')}
+                  className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
+                    splitCompareBase === 'raw'
+                      ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                  }`}
+                >
+                  Raw Labels
+                </button>
+              </div>
+            )}
 
             {isProcessing && (
               <span className="text-xs text-blue-600 dark:text-blue-400 animate-pulse font-medium shrink-0">
@@ -233,12 +280,25 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
 
           {/* Inner aspect-matched wrapper */}
           <div className="relative w-full max-w-full flex items-center justify-center">
-            {/* Source Canvas: visible in 'source' and as base layer in 'split' */}
+            {/* Source Canvas: visible in 'source' and as base layer in 'split' (when comparing Source) */}
             <canvas
               ref={originalCanvasRef}
               className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
                 isMirrored ? '-scale-x-100' : ''
-              } ${viewMode === 'source' || viewMode === 'split' ? 'block' : 'hidden'}`}
+              } ${
+                viewMode === 'source' || (viewMode === 'split' && splitCompareBase === 'source')
+                  ? 'block'
+                  : 'hidden'
+              }`}
+            />
+
+            {/* Raw Unsmoothed Labels Canvas: visible as base layer in 'split' when comparing Raw <-> Smoothed */}
+            <canvas
+              ref={rawOutputCanvasRef}
+              aria-label="Raw unsmoothed quantized labels"
+              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
+                isMirrored ? '-scale-x-100' : ''
+              } ${viewMode === 'split' && splitCompareBase === 'raw' ? 'block' : 'hidden'}`}
             />
 
             {/* Output Canvas: visible in 'output', or clipped overlay in 'split' */}
@@ -246,7 +306,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
               className={
                 viewMode === 'split'
                   ? 'absolute inset-0 w-full h-full pointer-events-none'
-                  : viewMode === 'output'
+                  : viewMode === 'output' && hasOutput
                   ? 'w-full'
                   : 'hidden'
               }
@@ -271,10 +331,10 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
             {viewMode === 'split' && hasOutput && (
               <>
                 <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
-                  Source
+                  {splitCompareBase === 'raw' ? 'Raw Labels' : 'Source'}
                 </span>
                 <span className="absolute bottom-2 right-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
-                  Output
+                  {splitCompareBase === 'raw' ? 'Smoothed' : 'Output'}
                 </span>
                 <div
                   role="slider"
@@ -308,7 +368,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
 
             {/* Loading placeholder when output isn't ready yet in Output mode */}
             {!hasOutput && viewMode === 'output' && (
-              <div className="py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center gap-2">
+              <div className="w-full py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center justify-center text-center gap-2">
                 <span
                   className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-blue-600 dark:border-t-blue-400 animate-spin"
                   aria-hidden="true"
