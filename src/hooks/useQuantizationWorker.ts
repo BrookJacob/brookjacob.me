@@ -13,7 +13,16 @@ import {
   type OverprintMode,
   type OverprintPlan,
 } from '../lib/overprint';
-import { cleanLabelMap, quantizeImage } from '../lib/quantization';
+import {
+  applyLabPreFilter,
+  labBufferToRgba,
+  type PreFilterMode,
+} from '../lib/prefilter';
+import {
+  smoothLabelMap,
+  type SmoothingStats,
+} from '../lib/labelSmoothing';
+import { quantizeImage } from '../lib/quantization';
 import type {
   QuantizeWorkerRequest,
   QuantizeWorkerResponse,
@@ -22,8 +31,13 @@ import type {
 export interface UseQuantizationWorkerParams {
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   outputCanvasRef: RefObject<HTMLCanvasElement>;
+  rawOutputCanvasRef: RefObject<HTMLCanvasElement>;
   paletteSize: number;
-  speckleCleanup: number;
+  preFilterMode: PreFilterMode;
+  preFilterRadius: number;
+  shapeSmoothing: number;
+  minIslandArea: number;
+  protectDarkestInk: boolean;
   motherMix: number;
   motherHex: string;
   pinnedColors: string[];
@@ -35,13 +49,113 @@ export interface UseQuantizationWorkerParams {
   overprintMode: OverprintMode;
   inkOpacity: number;
   paperHex: string;
+  showChangedOverlay: boolean;
+  renderRawComparison: boolean;
 }
+
+interface ClusterCache {
+  rawSwatches: ColorSwatch[];
+  swatches: ColorSwatch[];
+  rawIndices: Uint8Array;
+  indices: Uint8Array;
+  previewIndices: Uint8Array;
+  previewWidth: number;
+  previewHeight: number;
+  changedMask: Uint8Array;
+  width: number;
+  height: number;
+}
+
+const renderLutToCanvas = (
+  canvas: HTMLCanvasElement | null,
+  plan: OverprintPlan,
+  step: number,
+  cumulative: boolean,
+  indices: Uint8Array,
+  width: number,
+  height: number,
+  changedMask?: Uint8Array,
+  baseWidth?: number
+) => {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+
+  const k = plan.stack.length;
+  if (k === 0) return;
+
+  canvas.width = width;
+  canvas.height = height;
+
+  const outputImgData = ctx.createImageData(width, height);
+  const outData = outputImgData.data;
+
+  const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
+  const lutR = new Uint8Array(k);
+  const lutG = new Uint8Array(k);
+  const lutB = new Uint8Array(k);
+
+  for (let j = 0; j < k; j++) {
+    const color = cumulative
+      ? plan.stack[Math.min(j, stepIdx)]
+      : j <= stepIdx
+      ? plan.stack[j]
+      : plan.paper;
+    lutR[j] = color.r;
+    lutG[j] = color.g;
+    lutB[j] = color.b;
+  }
+
+  if (changedMask && baseWidth && baseWidth > 0) {
+    const is2x = width === baseWidth * 2;
+    for (let y = 0; y < height; y++) {
+      const by = is2x ? y >> 1 : y;
+      const baseRow = by * baseWidth;
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        const i = p * 4;
+        const idx = indices[p];
+        const r = lutR[idx];
+        const g = lutG[idx];
+        const b = lutB[idx];
+
+        if (changedMask[baseRow + (is2x ? x >> 1 : x)]) {
+          // Highlight reassigned pixels in magenta tint (55% blend)
+          outData[i] = Math.round(r * 0.45 + 236 * 0.55);
+          outData[i + 1] = Math.round(g * 0.45 + 72 * 0.55);
+          outData[i + 2] = Math.round(b * 0.45 + 153 * 0.55);
+        } else {
+          outData[i] = r;
+          outData[i + 1] = g;
+          outData[i + 2] = b;
+        }
+        outData[i + 3] = 255;
+      }
+    }
+  } else {
+    for (let p = 0, i = 0; p < indices.length; p++, i += 4) {
+      const idx = indices[p];
+      outData[i] = lutR[idx];
+      outData[i + 1] = lutG[idx];
+      outData[i + 2] = lutB[idx];
+      outData[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(outputImgData, 0, 0);
+};
 
 export const useQuantizationWorker = ({
   originalCanvasRef,
   outputCanvasRef,
+  rawOutputCanvasRef,
   paletteSize,
-  speckleCleanup,
+  preFilterMode,
+  preFilterRadius,
+  shapeSmoothing,
+  minIslandArea,
+  protectDarkestInk,
   motherMix,
   motherHex,
   pinnedColors,
@@ -53,60 +167,64 @@ export const useQuantizationWorker = ({
   overprintMode,
   inkOpacity,
   paperHex,
+  showChangedOverlay,
+  renderRawComparison,
 }: UseQuantizationWorkerParams) => {
   const [swatches, setSwatches] = useState<ColorSwatch[]>([]);
   const [overprintPlan, setOverprintPlan] = useState<OverprintPlan | null>(null);
+  const [smoothingStats, setSmoothingStats] = useState<SmoothingStats | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [hasOutput, setHasOutput] = useState<boolean>(false);
 
   const workerRef = useRef<Worker | null>(null);
-  const syncLabCacheRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
+  const syncBaseLabRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
+  const syncFilteredRef = useRef<{
+    key: string;
+    lab: Float32Array;
+    pixels: Uint8ClampedArray;
+  } | null>(null);
   const quantizeRequestIdRef = useRef<number>(0);
-  const cleanupRequestIdRef = useRef<number>(0);
+  const smoothRequestIdRef = useRef<number>(0);
   const overprintPlanRef = useRef<OverprintPlan | null>(null);
 
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
-  const speckleCleanupRef = useRef<number>(speckleCleanup);
+  const shapeSmoothingRef = useRef<number>(shapeSmoothing);
+  const minIslandAreaRef = useRef<number>(minIslandArea);
+  const protectDarkestInkRef = useRef<boolean>(protectDarkestInk);
   const overprintModeRef = useRef<OverprintMode>(overprintMode);
   const inkOpacityRef = useRef<number>(inkOpacity);
   const paperHexRef = useRef<string>(paperHex);
+  const showChangedOverlayRef = useRef<boolean>(showChangedOverlay);
+  const renderRawComparisonRef = useRef<boolean>(renderRawComparison);
+
   currentStepRef.current = currentStep;
   isCumulativeModeRef.current = isCumulativeMode;
-  speckleCleanupRef.current = speckleCleanup;
+  shapeSmoothingRef.current = shapeSmoothing;
+  minIslandAreaRef.current = minIslandArea;
+  protectDarkestInkRef.current = protectDarkestInk;
   overprintModeRef.current = overprintMode;
   inkOpacityRef.current = inkOpacity;
   paperHexRef.current = paperHex;
+  showChangedOverlayRef.current = showChangedOverlay;
+  renderRawComparisonRef.current = renderRawComparison;
 
-  const clusterAssignmentsRef = useRef<{
-    rawIndices: Uint8Array;
-    indices: Uint8Array;
-    swatches: ColorSwatch[];
-    width: number;
-    height: number;
-  } | null>(null);
+  const clusterAssignmentsRef = useRef<ClusterCache | null>(null);
 
-  // Fast Pass Output Renderer: Solves O(K) overprint stack and renders via K-entry LUT in ~1ms
+  // Fast Tier: O(K) overprint plan + K-entry LUT render (1-2ms)
   const renderPassOutput = (
-    step: number,
-    cumulative: boolean,
-    swatchesList: ColorSwatch[],
-    indices: Uint8Array,
-    width: number,
-    height: number,
+    cache: ClusterCache,
+    step: number = currentStepRef.current,
+    cumulative: boolean = isCumulativeModeRef.current,
     mode: OverprintMode = overprintModeRef.current,
     opacity: number = inkOpacityRef.current,
-    paper: string = paperHexRef.current
+    paper: string = paperHexRef.current,
+    showChanged: boolean = showChangedOverlayRef.current,
+    renderRaw: boolean = renderRawComparisonRef.current
   ) => {
-    const procCanvas = outputCanvasRef.current;
-    if (!procCanvas) return;
-    const procCtx = procCanvas.getContext('2d');
-    if (!procCtx) return;
+    if (cache.swatches.length === 0) return;
 
-    const k = swatchesList.length;
-    if (k === 0) return;
-
-    const plan = planStack(swatchesList, {
+    const plan = planStack(cache.swatches, {
       overprintMode: mode,
       inkOpacity: opacity,
       paperHex: paper,
@@ -114,81 +232,104 @@ export const useQuantizationWorker = ({
     overprintPlanRef.current = plan;
     setOverprintPlan(plan);
 
-    procCanvas.width = width;
-    procCanvas.height = height;
+    renderLutToCanvas(
+      outputCanvasRef.current,
+      plan,
+      step,
+      cumulative,
+      cache.previewIndices,
+      cache.previewWidth,
+      cache.previewHeight,
+      showChanged ? cache.changedMask : undefined,
+      cache.width
+    );
 
-    const outputImgData = procCtx.createImageData(width, height);
-    const outData = outputImgData.data;
-
-    const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
-    const lutR = new Uint8Array(k);
-    const lutG = new Uint8Array(k);
-    const lutB = new Uint8Array(k);
-
-    for (let j = 0; j < k; j++) {
-      const color = cumulative
-        ? plan.stack[Math.min(j, stepIdx)]
-        : j <= stepIdx
-        ? plan.stack[j]
-        : plan.paper;
-      lutR[j] = color.r;
-      lutG[j] = color.g;
-      lutB[j] = color.b;
+    if (renderRaw && rawOutputCanvasRef.current && cache.rawSwatches.length > 0) {
+      const rawPlan = planStack(cache.rawSwatches, {
+        overprintMode: mode,
+        inkOpacity: opacity,
+        paperHex: paper,
+      });
+      renderLutToCanvas(
+        rawOutputCanvasRef.current,
+        rawPlan,
+        step,
+        cumulative,
+        cache.rawIndices,
+        cache.width,
+        cache.height
+      );
     }
 
-    for (let p = 0, i = 0; p < indices.length; p++, i += 4) {
-      const idx = indices[p];
-      outData[i] = lutR[idx];
-      outData[i + 1] = lutG[idx];
-      outData[i + 2] = lutB[idx];
-      outData[i + 3] = 255;
-    }
-
-    procCtx.putImageData(outputImgData, 0, 0);
     setHasOutput(true);
     setIsProcessing(false);
   };
 
-  // Apply a completed quantization result (shared by worker responses and sync fallback)
-  const applyQuantizeResult = (
-    swatchesList: ColorSwatch[],
-    rawIndices: Uint8Array,
-    cleanedIndices: Uint8Array,
-    width: number,
-    height: number,
-    resultCleanup: number
-  ) => {
-    const finalIndices =
-      resultCleanup === speckleCleanupRef.current
-        ? cleanedIndices
-        : cleanLabelMap(rawIndices, width, height, swatchesList.length, speckleCleanupRef.current);
+  // Apply completed Heavy-tier quantization result
+  const applyQuantizeResult = (res: {
+    rawSwatches: ColorSwatch[];
+    swatches: ColorSwatch[];
+    rawIndices: Uint8Array;
+    indices: Uint8Array;
+    previewIndices: Uint8Array;
+    previewWidth: number;
+    previewHeight: number;
+    changedMask: Uint8Array;
+    stats: SmoothingStats;
+    width: number;
+    height: number;
+    shapeSmoothing: number;
+    minIslandArea: number;
+    protectDarkestInk: boolean;
+  }) => {
+    const needsResmooth =
+      res.shapeSmoothing !== shapeSmoothingRef.current ||
+      res.minIslandArea !== minIslandAreaRef.current ||
+      res.protectDarkestInk !== protectDarkestInkRef.current;
 
-    clusterAssignmentsRef.current = {
-      rawIndices,
-      indices: finalIndices,
-      swatches: swatchesList,
-      width,
-      height,
+    const finalSmooth = needsResmooth
+      ? smoothLabelMap(res.rawIndices, res.rawSwatches, res.width, res.height, {
+          shapeSmoothing: shapeSmoothingRef.current,
+          minIslandArea: minIslandAreaRef.current,
+          protectDarkestInk: protectDarkestInkRef.current,
+          enablePreview2x: true,
+        })
+      : {
+          activeSwatches: res.swatches,
+          indices: res.indices,
+          previewIndices: res.previewIndices,
+          previewWidth: res.previewWidth,
+          previewHeight: res.previewHeight,
+          changedMask: res.changedMask,
+          stats: res.stats,
+        };
+
+    const cache: ClusterCache = {
+      rawSwatches: res.rawSwatches,
+      swatches: finalSmooth.activeSwatches,
+      rawIndices: res.rawIndices,
+      indices: finalSmooth.indices,
+      previewIndices: finalSmooth.previewIndices,
+      previewWidth: finalSmooth.previewWidth,
+      previewHeight: finalSmooth.previewHeight,
+      changedMask: finalSmooth.changedMask,
+      width: res.width,
+      height: res.height,
     };
+    clusterAssignmentsRef.current = cache;
 
     const clampedStep =
-      swatchesList.length > 0
-        ? Math.max(1, Math.min(currentStepRef.current, swatchesList.length))
+      cache.swatches.length > 0
+        ? Math.max(1, Math.min(currentStepRef.current, cache.swatches.length))
         : currentStepRef.current;
 
-    setSwatches(swatchesList);
+    setSwatches(cache.swatches);
+    setSmoothingStats(finalSmooth.stats);
     setCurrentStep(clampedStep);
-    renderPassOutput(
-      clampedStep,
-      isCumulativeModeRef.current,
-      swatchesList,
-      finalIndices,
-      width,
-      height
-    );
+    renderPassOutput(cache, clampedStep);
   };
 
-  // Initialize quantization Web Worker once on mount and terminate on unmount
+  // Initialize Web Worker once on mount
   useEffect(() => {
     if (typeof Worker === 'undefined') return;
 
@@ -206,31 +347,36 @@ export const useQuantizationWorker = ({
 
       if (msg.type === 'quantized') {
         if (msg.requestId !== quantizeRequestIdRef.current) return;
-        cleanupRequestIdRef.current++;
-        applyQuantizeResult(
-          msg.swatches,
-          msg.rawIndices,
-          msg.indices,
-          msg.width,
-          msg.height,
-          msg.speckleCleanup
-        );
+        smoothRequestIdRef.current++;
+        applyQuantizeResult(msg);
         return;
       }
 
-      if (msg.type === 'cleaned') {
-        if (msg.requestId !== cleanupRequestIdRef.current) return;
+      if (msg.type === 'smoothed') {
+        if (msg.requestId !== smoothRequestIdRef.current) return;
         const cached = clusterAssignmentsRef.current;
         if (!cached) return;
-        cached.indices = msg.indices;
-        renderPassOutput(
-          currentStepRef.current,
-          isCumulativeModeRef.current,
-          cached.swatches,
-          msg.indices,
-          cached.width,
-          cached.height
-        );
+
+        const updated: ClusterCache = {
+          ...cached,
+          swatches: msg.activeSwatches,
+          indices: msg.indices,
+          previewIndices: msg.previewIndices,
+          previewWidth: msg.previewWidth,
+          previewHeight: msg.previewHeight,
+          changedMask: msg.changedMask,
+        };
+        clusterAssignmentsRef.current = updated;
+
+        const clampedStep =
+          updated.swatches.length > 0
+            ? Math.max(1, Math.min(currentStepRef.current, updated.swatches.length))
+            : currentStepRef.current;
+
+        setSwatches(updated.swatches);
+        setSmoothingStats(msg.stats);
+        setCurrentStep(clampedStep);
+        renderPassOutput(updated, clampedStep);
       }
     };
 
@@ -242,18 +388,18 @@ export const useQuantizationWorker = ({
 
     return () => {
       quantizeRequestIdRef.current++;
-      cleanupRequestIdRef.current++;
+      smoothRequestIdRef.current++;
       worker?.terminate();
       workerRef.current = null;
     };
   }, []);
 
-  // Dispatch quantization to Web Worker (with sync fallback)
+  // Heavy Tier dispatch: Stage A pre-filter + K-Means + assignment
   const dispatchQuantize = () => {
     const origCanvas = originalCanvasRef.current;
     if (!origCanvas) return;
 
-    const origCtx = origCanvas.getContext('2d');
+    const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
     if (!origCtx) return;
 
     const width = origCanvas.width;
@@ -274,7 +420,9 @@ export const useQuantizationWorker = ({
       motherHex,
       pinnedColors,
       colorSpace,
-      speckleCleanup,
+      shapeSmoothing: shapeSmoothingRef.current,
+      minIslandArea: minIslandAreaRef.current,
+      protectDarkestInk: protectDarkestInkRef.current,
     };
 
     if (workerRef.current) {
@@ -282,45 +430,67 @@ export const useQuantizationWorker = ({
         type: 'quantize',
         requestId,
         imageVersion,
+        preFilterMode,
+        preFilterRadius,
         ...payload,
       };
       workerRef.current.postMessage(message, [pixels.buffer]);
       return;
     }
 
-    // Synchronous fallback if Web Workers are unavailable (with cached Float32Array Lab buffer)
-    let labBuffer: Float32Array | undefined;
-    if (colorSpace === 'lab') {
-      const numPixels = width * height;
-      const cached = syncLabCacheRef.current;
+    // Synchronous fallback when Web Workers are unavailable
+    const numPixels = width * height;
+    const usePreFilter = preFilterMode !== 'off' && preFilterRadius > 0;
+    const needsBaseLab = colorSpace === 'lab' || usePreFilter;
+    let baseLab: Float32Array | undefined;
+
+    if (needsBaseLab) {
+      const cached = syncBaseLabRef.current;
       if (cached && cached.imageVersion === imageVersion && cached.buffer.length === numPixels * 3) {
-        labBuffer = cached.buffer;
+        baseLab = cached.buffer;
       } else {
-        labBuffer = buildLabBuffer(pixels, numPixels);
-        syncLabCacheRef.current = { imageVersion, buffer: labBuffer };
+        baseLab = buildLabBuffer(pixels, numPixels);
+        syncBaseLabRef.current = { imageVersion, buffer: baseLab };
+        syncFilteredRef.current = null;
       }
     }
 
-    const result = quantizeImage({ ...payload, labBuffer });
+    let sourcePixels: Uint8ClampedArray = pixels;
+    let activeLab = baseLab;
+
+    if (usePreFilter && baseLab) {
+      const key = `${imageVersion}:${preFilterMode}:${preFilterRadius}`;
+      const cachedF = syncFilteredRef.current;
+      if (cachedF && cachedF.key === key) {
+        activeLab = cachedF.lab;
+        sourcePixels = cachedF.pixels;
+      } else {
+        const filteredLab = applyLabPreFilter(baseLab, width, height, preFilterMode, preFilterRadius);
+        const filteredPixels = labBufferToRgba(filteredLab, numPixels);
+        syncFilteredRef.current = { key, lab: filteredLab, pixels: filteredPixels };
+        activeLab = filteredLab;
+        sourcePixels = filteredPixels;
+      }
+    }
+
+    const result = quantizeImage({
+      ...payload,
+      pixels: sourcePixels,
+      labBuffer: colorSpace === 'lab' ? activeLab : undefined,
+    });
     if (requestId !== quantizeRequestIdRef.current) return;
-    applyQuantizeResult(
-      result.swatches,
-      result.rawIndices,
-      result.indices,
-      result.width,
-      result.height,
-      result.speckleCleanup
-    );
+    applyQuantizeResult(result);
   };
 
   const prevImmediateDepsRef = useRef({
     motherHex,
     pinnedColors,
     colorSpace,
+    preFilterMode,
     imageVersion,
   });
 
-  // Re-run heavy K-Means clustering pipeline: immediate for discrete changes, debounced for slider drags
+  // Heavy Tier effect: palette + pre-filter settings only
   useEffect(() => {
     if (imageVersion <= 0) return;
 
@@ -329,9 +499,16 @@ export const useQuantizationWorker = ({
       prev.imageVersion !== imageVersion ||
       prev.colorSpace !== colorSpace ||
       prev.motherHex !== motherHex ||
-      prev.pinnedColors !== pinnedColors;
+      prev.pinnedColors !== pinnedColors ||
+      prev.preFilterMode !== preFilterMode;
 
-    prevImmediateDepsRef.current = { motherHex, pinnedColors, colorSpace, imageVersion };
+    prevImmediateDepsRef.current = {
+      motherHex,
+      pinnedColors,
+      colorSpace,
+      preFilterMode,
+      imageVersion,
+    };
 
     if (isImmediate) {
       dispatchQuantize();
@@ -343,9 +520,18 @@ export const useQuantizationWorker = ({
     }, 150);
 
     return () => window.clearTimeout(timer);
-  }, [paletteSize, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
+  }, [
+    paletteSize,
+    preFilterMode,
+    preFilterRadius,
+    motherMix,
+    motherHex,
+    pinnedColors,
+    colorSpace,
+    imageVersion,
+  ]);
 
-  // Debounced label-map cleanup re-run when speckle cleanup slider changes (no K-Means re-run needed)
+  // Medium Tier effect: Stage B + C label smoothing on cached rawIndices (never redoes K-Means)
   useEffect(() => {
     if (!clusterAssignmentsRef.current) return;
 
@@ -353,67 +539,94 @@ export const useQuantizationWorker = ({
       const cached = clusterAssignmentsRef.current;
       if (!cached) return;
 
-      const requestId = ++cleanupRequestIdRef.current;
+      setIsProcessing(true);
+      const requestId = ++smoothRequestIdRef.current;
+
       if (workerRef.current) {
         const rawCopy = new Uint8Array(cached.rawIndices);
         const message: QuantizeWorkerRequest = {
-          type: 'cleanup',
+          type: 'smooth',
           requestId,
           rawIndices: rawCopy,
+          rawSwatches: cached.rawSwatches,
           width: cached.width,
           height: cached.height,
-          numLabels: cached.swatches.length,
-          speckleCleanup,
+          shapeSmoothing,
+          minIslandArea,
+          protectDarkestInk,
         };
         workerRef.current.postMessage(message, [rawCopy.buffer]);
         return;
       }
 
-      const cleaned = cleanLabelMap(
+      const smoothed = smoothLabelMap(
         cached.rawIndices,
+        cached.rawSwatches,
         cached.width,
         cached.height,
-        cached.swatches.length,
-        speckleCleanup
+        {
+          shapeSmoothing,
+          minIslandArea,
+          protectDarkestInk,
+          enablePreview2x: true,
+        }
       );
-      cached.indices = cleaned;
-      renderPassOutput(
-        currentStepRef.current,
-        isCumulativeModeRef.current,
-        cached.swatches,
-        cleaned,
-        cached.width,
-        cached.height
-      );
-    }, 100);
+
+      const updated: ClusterCache = {
+        ...cached,
+        swatches: smoothed.activeSwatches,
+        indices: smoothed.indices,
+        previewIndices: smoothed.previewIndices,
+        previewWidth: smoothed.previewWidth,
+        previewHeight: smoothed.previewHeight,
+        changedMask: smoothed.changedMask,
+      };
+      clusterAssignmentsRef.current = updated;
+
+      const clampedStep =
+        updated.swatches.length > 0
+          ? Math.max(1, Math.min(currentStepRef.current, updated.swatches.length))
+          : currentStepRef.current;
+
+      setSwatches(updated.swatches);
+      setSmoothingStats(smoothed.stats);
+      setCurrentStep(clampedStep);
+      renderPassOutput(updated, clampedStep);
+    }, 140);
 
     return () => window.clearTimeout(timer);
-  }, [speckleCleanup]);
+  }, [shapeSmoothing, minIslandArea, protectDarkestInk]);
 
-  // Clamp currentStep whenever swatches changes (e.g. after deduplication reduces swatch count)
+  // Clamp currentStep whenever swatches changes (e.g. after empty ink drop or deduplication)
   useEffect(() => {
     if (swatches.length > 0) {
       setCurrentStep((prev) => Math.max(1, Math.min(prev, swatches.length)));
     }
-  }, [swatches]);
+  }, [swatches, setCurrentStep]);
 
-  // Fast re-render when stepping passes, toggling cumulative mode, or adjusting overprint settings
+  // Fast Tier effect: pass stepping, cumulative toggle, overprint settings, and overlays
   useEffect(() => {
     if (clusterAssignmentsRef.current) {
-      const { swatches: sList, indices, width, height } = clusterAssignmentsRef.current;
       renderPassOutput(
+        clusterAssignmentsRef.current,
         currentStep,
         isCumulativeMode,
-        sList,
-        indices,
-        width,
-        height,
         overprintMode,
         inkOpacity,
-        paperHex
+        paperHex,
+        showChangedOverlay,
+        renderRawComparison
       );
     }
-  }, [currentStep, isCumulativeMode, overprintMode, inkOpacity, paperHex]);
+  }, [
+    currentStep,
+    isCumulativeMode,
+    overprintMode,
+    inkOpacity,
+    paperHex,
+    showChangedOverlay,
+    renderRawComparison,
+  ]);
 
   const enrichedSwatches = useMemo<ColorSwatch[]>(() => {
     if (!overprintPlan || overprintPlan.inks.length !== swatches.length) {
@@ -432,11 +645,11 @@ export const useQuantizationWorker = ({
   }, [swatches, overprintPlan]);
 
   const nearDuplicatePairs = useMemo(
-    () => findNearDuplicatePairs(swatches, NEAR_DUPLICATE_DELTA_E),
-    [swatches]
+    () => findNearDuplicatePairs(enrichedSwatches, NEAR_DUPLICATE_DELTA_E),
+    [enrichedSwatches]
   );
 
-  // Merge a single near-duplicate swatch pair and re-render immediately
+  // Merge a single near-duplicate swatch pair and re-smooth immediately
   const handleMergeSwatches = (indexA: number, indexB: number) => {
     const cached = clusterAssignmentsRef.current;
     if (!cached || cached.swatches.length <= 2) return;
@@ -445,34 +658,46 @@ export const useQuantizationWorker = ({
     }
 
     quantizeRequestIdRef.current++;
-    cleanupRequestIdRef.current++;
+    smoothRequestIdRef.current++;
 
     const { nextSwatches, nextRawIndices } = mergeSwatchPair(
       cached.swatches,
-      cached.rawIndices,
+      cached.indices,
       indexA,
       indexB
     );
-    const cleaned = cleanLabelMap(
+    const smoothed = smoothLabelMap(
       nextRawIndices,
+      nextSwatches,
       cached.width,
       cached.height,
-      nextSwatches.length,
-      speckleCleanup
+      {
+        shapeSmoothing,
+        minIslandArea,
+        protectDarkestInk,
+        enablePreview2x: true,
+      }
     );
 
-    clusterAssignmentsRef.current = {
+    const updated: ClusterCache = {
+      rawSwatches: nextSwatches,
+      swatches: smoothed.activeSwatches,
       rawIndices: nextRawIndices,
-      indices: cleaned,
-      swatches: nextSwatches,
+      indices: smoothed.indices,
+      previewIndices: smoothed.previewIndices,
+      previewWidth: smoothed.previewWidth,
+      previewHeight: smoothed.previewHeight,
+      changedMask: smoothed.changedMask,
       width: cached.width,
       height: cached.height,
     };
+    clusterAssignmentsRef.current = updated;
 
-    const clampedStep = Math.max(1, Math.min(currentStep, nextSwatches.length));
-    setSwatches(nextSwatches);
+    const clampedStep = Math.max(1, Math.min(currentStep, updated.swatches.length));
+    setSwatches(updated.swatches);
+    setSmoothingStats(smoothed.stats);
     setCurrentStep(clampedStep);
-    renderPassOutput(clampedStep, isCumulativeMode, nextSwatches, cleaned, cached.width, cached.height);
+    renderPassOutput(updated, clampedStep);
   };
 
   // Iteratively merge all near-duplicate pairs (closest Delta E first)
@@ -481,39 +706,52 @@ export const useQuantizationWorker = ({
     if (!cached || cached.swatches.length <= 2) return;
 
     quantizeRequestIdRef.current++;
-    cleanupRequestIdRef.current++;
+    smoothRequestIdRef.current++;
 
     const { nextSwatches, nextRawIndices } = mergeAllNearDuplicateSwatches(
       cached.swatches,
-      cached.rawIndices,
+      cached.indices,
       NEAR_DUPLICATE_DELTA_E
     );
-    const cleaned = cleanLabelMap(
+    const smoothed = smoothLabelMap(
       nextRawIndices,
+      nextSwatches,
       cached.width,
       cached.height,
-      nextSwatches.length,
-      speckleCleanup
+      {
+        shapeSmoothing,
+        minIslandArea,
+        protectDarkestInk,
+        enablePreview2x: true,
+      }
     );
 
-    clusterAssignmentsRef.current = {
+    const updated: ClusterCache = {
+      rawSwatches: nextSwatches,
+      swatches: smoothed.activeSwatches,
       rawIndices: nextRawIndices,
-      indices: cleaned,
-      swatches: nextSwatches,
+      indices: smoothed.indices,
+      previewIndices: smoothed.previewIndices,
+      previewWidth: smoothed.previewWidth,
+      previewHeight: smoothed.previewHeight,
+      changedMask: smoothed.changedMask,
       width: cached.width,
       height: cached.height,
     };
+    clusterAssignmentsRef.current = updated;
 
-    const clampedStep = Math.max(1, Math.min(currentStep, nextSwatches.length));
-    setSwatches(nextSwatches);
+    const clampedStep = Math.max(1, Math.min(currentStep, updated.swatches.length));
+    setSwatches(updated.swatches);
+    setSmoothingStats(smoothed.stats);
     setCurrentStep(clampedStep);
-    renderPassOutput(clampedStep, isCumulativeMode, nextSwatches, cleaned, cached.width, cached.height);
+    renderPassOutput(updated, clampedStep);
   };
 
   return {
     swatches: enrichedSwatches,
     overprintPlan,
     overprintPlanRef,
+    smoothingStats,
     isProcessing,
     setIsProcessing,
     hasOutput,
