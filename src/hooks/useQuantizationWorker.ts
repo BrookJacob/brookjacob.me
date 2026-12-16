@@ -8,6 +8,11 @@ import {
   type ColorSwatch,
   type ColorSpaceMode,
 } from '../lib/colorMath';
+import {
+  planStack,
+  type OverprintMode,
+  type OverprintPlan,
+} from '../lib/overprint';
 import { cleanLabelMap, quantizeImage } from '../lib/quantization';
 import type {
   QuantizeWorkerRequest,
@@ -27,6 +32,9 @@ export interface UseQuantizationWorkerParams {
   currentStep: number;
   setCurrentStep: React.Dispatch<React.SetStateAction<number>>;
   isCumulativeMode: boolean;
+  overprintMode: OverprintMode;
+  inkOpacity: number;
+  paperHex: string;
 }
 
 export const useQuantizationWorker = ({
@@ -42,8 +50,12 @@ export const useQuantizationWorker = ({
   currentStep,
   setCurrentStep,
   isCumulativeMode,
+  overprintMode,
+  inkOpacity,
+  paperHex,
 }: UseQuantizationWorkerParams) => {
   const [swatches, setSwatches] = useState<ColorSwatch[]>([]);
+  const [overprintPlan, setOverprintPlan] = useState<OverprintPlan | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [hasOutput, setHasOutput] = useState<boolean>(false);
 
@@ -51,13 +63,20 @@ export const useQuantizationWorker = ({
   const syncLabCacheRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
   const quantizeRequestIdRef = useRef<number>(0);
   const cleanupRequestIdRef = useRef<number>(0);
+  const overprintPlanRef = useRef<OverprintPlan | null>(null);
 
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
   const speckleCleanupRef = useRef<number>(speckleCleanup);
+  const overprintModeRef = useRef<OverprintMode>(overprintMode);
+  const inkOpacityRef = useRef<number>(inkOpacity);
+  const paperHexRef = useRef<string>(paperHex);
   currentStepRef.current = currentStep;
   isCumulativeModeRef.current = isCumulativeMode;
   speckleCleanupRef.current = speckleCleanup;
+  overprintModeRef.current = overprintMode;
+  inkOpacityRef.current = inkOpacity;
+  paperHexRef.current = paperHex;
 
   const clusterAssignmentsRef = useRef<{
     rawIndices: Uint8Array;
@@ -67,19 +86,33 @@ export const useQuantizationWorker = ({
     height: number;
   } | null>(null);
 
-  // Fast Pass Output Renderer: Renders cached cluster indices in ~1-2ms without re-running K-Means
+  // Fast Pass Output Renderer: Solves O(K) overprint stack and renders via K-entry LUT in ~1ms
   const renderPassOutput = (
     step: number,
     cumulative: boolean,
     swatchesList: ColorSwatch[],
     indices: Uint8Array,
     width: number,
-    height: number
+    height: number,
+    mode: OverprintMode = overprintModeRef.current,
+    opacity: number = inkOpacityRef.current,
+    paper: string = paperHexRef.current
   ) => {
     const procCanvas = outputCanvasRef.current;
     if (!procCanvas) return;
     const procCtx = procCanvas.getContext('2d');
     if (!procCtx) return;
+
+    const k = swatchesList.length;
+    if (k === 0) return;
+
+    const plan = planStack(swatchesList, {
+      overprintMode: mode,
+      inkOpacity: opacity,
+      paperHex: paper,
+    });
+    overprintPlanRef.current = plan;
+    setOverprintPlan(plan);
 
     procCanvas.width = width;
     procCanvas.height = height;
@@ -87,38 +120,28 @@ export const useQuantizationWorker = ({
     const outputImgData = procCtx.createImageData(width, height);
     const outData = outputImgData.data;
 
-    const targetStep = Math.min(step, swatchesList.length);
-    const stepSwatch = swatchesList.find((s) => s.inkPass === targetStep) || swatchesList[0];
+    const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
+    const lutR = new Uint8Array(k);
+    const lutG = new Uint8Array(k);
+    const lutB = new Uint8Array(k);
+
+    for (let j = 0; j < k; j++) {
+      const color = cumulative
+        ? plan.stack[Math.min(j, stepIdx)]
+        : j <= stepIdx
+        ? plan.stack[j]
+        : plan.paper;
+      lutR[j] = color.r;
+      lutG[j] = color.g;
+      lutB[j] = color.b;
+    }
 
     for (let p = 0, i = 0; p < indices.length; p++, i += 4) {
-      const closestSwatch = swatchesList[indices[p]] || swatchesList[0];
-      const pixelPass = closestSwatch.inkPass;
-
-      if (cumulative) {
-        if (pixelPass >= targetStep) {
-          outData[i] = stepSwatch.r;
-          outData[i + 1] = stepSwatch.g;
-          outData[i + 2] = stepSwatch.b;
-          outData[i + 3] = 255;
-        } else {
-          outData[i] = closestSwatch.r;
-          outData[i + 1] = closestSwatch.g;
-          outData[i + 2] = closestSwatch.b;
-          outData[i + 3] = 255;
-        }
-      } else {
-        if (pixelPass <= targetStep) {
-          outData[i] = closestSwatch.r;
-          outData[i + 1] = closestSwatch.g;
-          outData[i + 2] = closestSwatch.b;
-          outData[i + 3] = 255;
-        } else {
-          outData[i] = 250;
-          outData[i + 1] = 248;
-          outData[i + 2] = 245;
-          outData[i + 3] = 255;
-        }
-      }
+      const idx = indices[p];
+      outData[i] = lutR[idx];
+      outData[i + 1] = lutG[idx];
+      outData[i + 2] = lutB[idx];
+      outData[i + 3] = 255;
     }
 
     procCtx.putImageData(outputImgData, 0, 0);
@@ -374,13 +397,39 @@ export const useQuantizationWorker = ({
     }
   }, [swatches]);
 
-  // Fast re-render when dragging print pass step or toggling cumulative transfer mode
+  // Fast re-render when stepping passes, toggling cumulative mode, or adjusting overprint settings
   useEffect(() => {
     if (clusterAssignmentsRef.current) {
       const { swatches: sList, indices, width, height } = clusterAssignmentsRef.current;
-      renderPassOutput(currentStep, isCumulativeMode, sList, indices, width, height);
+      renderPassOutput(
+        currentStep,
+        isCumulativeMode,
+        sList,
+        indices,
+        width,
+        height,
+        overprintMode,
+        inkOpacity,
+        paperHex
+      );
     }
-  }, [currentStep, isCumulativeMode]);
+  }, [currentStep, isCumulativeMode, overprintMode, inkOpacity, paperHex]);
+
+  const enrichedSwatches = useMemo<ColorSwatch[]>(() => {
+    if (!overprintPlan || overprintPlan.inks.length !== swatches.length) {
+      return swatches;
+    }
+    return swatches.map((s, idx) => {
+      const ink = overprintPlan.inks[idx];
+      return {
+        ...s,
+        inkR: ink.r,
+        inkG: ink.g,
+        inkB: ink.b,
+        inkHex: ink.hex,
+      };
+    });
+  }, [swatches, overprintPlan]);
 
   const nearDuplicatePairs = useMemo(
     () => findNearDuplicatePairs(swatches, NEAR_DUPLICATE_DELTA_E),
@@ -462,7 +511,9 @@ export const useQuantizationWorker = ({
   };
 
   return {
-    swatches,
+    swatches: enrichedSwatches,
+    overprintPlan,
+    overprintPlanRef,
     isProcessing,
     setIsProcessing,
     hasOutput,
