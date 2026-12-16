@@ -1,5 +1,4 @@
 import { useEffect, useRef, type FC, type MutableRefObject } from 'react';
-import { getMinIslandArea } from '../../lib/quantization';
 import type { StudioSettings } from './studioSettings';
 import { ToggleButton } from './ToggleButton';
 
@@ -18,12 +17,18 @@ export interface ToolbarProps {
   onToggleMirror: () => void;
   isEyedropperActive: boolean;
   onToggleEyedropper: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
   hasOutput: boolean;
   isProcessing: boolean;
   saveFeedback: boolean;
   scriptCopyFeedback: boolean;
+  importFeedback: boolean;
   onSaveImage: () => void;
   onExportSettingsJson: () => void;
+  onImportSettingsJson: () => void;
   onCopyCarvingScript: () => void;
   onCloseExportMenu: () => void;
 }
@@ -47,12 +52,18 @@ export const Toolbar: FC<ToolbarProps> = ({
   onToggleMirror,
   isEyedropperActive,
   onToggleEyedropper,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
   hasOutput,
   isProcessing,
   saveFeedback,
   scriptCopyFeedback,
+  importFeedback,
   onSaveImage,
   onExportSettingsJson,
+  onImportSettingsJson,
   onCopyCarvingScript,
   onCloseExportMenu,
 }) => {
@@ -76,7 +87,20 @@ export const Toolbar: FC<ToolbarProps> = ({
     {
       id: 'carving',
       label: 'Carving',
-      badge: settings.speckleCleanup === 0 ? 'Off' : `${getMinIslandArea(settings.speckleCleanup)}px`,
+      badge:
+        settings.preFilterMode === 'off' &&
+        settings.shapeSmoothing === 0 &&
+        settings.minIslandArea === 0
+          ? 'Off'
+          : [
+              settings.preFilterMode !== 'off'
+                ? `${settings.preFilterMode.slice(0, 4)} ${settings.preFilterRadius}`
+                : null,
+              settings.shapeSmoothing > 0 ? `S${settings.shapeSmoothing}` : null,
+              settings.minIslandArea > 0 ? `${settings.minIslandArea}px` : null,
+            ]
+              .filter(Boolean)
+              .join(' · '),
     },
     { id: 'inks', label: 'Inks', badge: formatOverprintBadge(settings) },
   ];
@@ -181,6 +205,19 @@ export const Toolbar: FC<ToolbarProps> = ({
               <button
                 type="button"
                 role="menuitem"
+                onClick={() => {
+                  onImportSettingsJson();
+                  onCloseExportMenu();
+                }}
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span>{importFeedback ? '✓ Settings Imported!' : 'Import Settings (JSON)'}</span>
+                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
                 disabled={!hasOutput}
                 onClick={() => {
                   onCopyCarvingScript();
@@ -196,8 +233,36 @@ export const Toolbar: FC<ToolbarProps> = ({
         </div>
       </div>
 
-      {/* Right: One-Click Toggles & Modal Eyedropper Tool */}
+      {/* Right: Undo/Redo + One-Click Toggles & Modal Eyedropper Tool */}
       <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+        <div
+          role="group"
+          aria-label="History"
+          className="inline-flex items-center rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden shrink-0"
+        >
+          <button
+            type="button"
+            onClick={onUndo}
+            disabled={!canUndo}
+            aria-label="Undo (Ctrl+Z)"
+            title="Undo (Ctrl+Z)"
+            className="px-2 py-1.5 text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            ↶
+          </button>
+          <span className="w-px h-4 bg-paper-border/70 dark:bg-carbon-border/70" aria-hidden="true" />
+          <button
+            type="button"
+            onClick={onRedo}
+            disabled={!canRedo}
+            aria-label="Redo (Ctrl+Y)"
+            title="Redo (Ctrl+Y)"
+            className="px-2 py-1.5 text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            ↷
+          </button>
+        </div>
+
         <ToggleButton
           pressed={isCumulativeMode}
           onClick={onToggleCumulative}

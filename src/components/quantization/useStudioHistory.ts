@@ -1,0 +1,181 @@
+import { useReducer, useCallback, useRef } from 'react';
+import {
+  DEFAULT_STUDIO_SETTINGS,
+  studioSettingsReducer,
+  type StudioSettings,
+  type StudioSettingsAction,
+} from './studioSettings';
+
+export interface StudioSnapshot {
+  settings: StudioSettings;
+  pinnedColors: string[];
+  isCumulativeMode: boolean;
+  isMirrored: boolean;
+}
+
+interface HistoryState {
+  past: StudioSnapshot[];
+  present: StudioSnapshot;
+  future: StudioSnapshot[];
+  lastCoalesceKey: string | null;
+  lastTimestamp: number;
+}
+
+const MAX_HISTORY = 50;
+const COALESCE_WINDOW_MS = 600;
+
+type HistoryAction =
+  | {
+      type: 'APPLY';
+      updater: (prev: StudioSnapshot) => StudioSnapshot;
+      coalesceKey: string | null;
+      timestamp: number;
+    }
+  | { type: 'UNDO' }
+  | { type: 'REDO' };
+
+const snapshotsEqual = (a: StudioSnapshot, b: StudioSnapshot): boolean => {
+  if (a === b) return true;
+  if (a.isCumulativeMode !== b.isCumulativeMode || a.isMirrored !== b.isMirrored) return false;
+  if (a.pinnedColors.length !== b.pinnedColors.length) return false;
+  for (let i = 0; i < a.pinnedColors.length; i++) {
+    if (a.pinnedColors[i] !== b.pinnedColors[i]) return false;
+  }
+  const sa = a.settings;
+  const sb = b.settings;
+  return (
+    sa.paletteSize === sb.paletteSize &&
+    sa.preFilterMode === sb.preFilterMode &&
+    sa.preFilterRadius === sb.preFilterRadius &&
+    sa.shapeSmoothing === sb.shapeSmoothing &&
+    sa.minIslandArea === sb.minIslandArea &&
+    sa.protectDarkestInk === sb.protectDarkestInk &&
+    sa.motherMix === sb.motherMix &&
+    sa.motherHex === sb.motherHex &&
+    sa.colorSpace === sb.colorSpace &&
+    sa.overprintMode === sb.overprintMode &&
+    sa.inkOpacity === sb.inkOpacity &&
+    sa.paperHex === sb.paperHex &&
+    sa.maxDimension === sb.maxDimension
+  );
+};
+
+function historyReducer(state: HistoryState, action: HistoryAction): HistoryState {
+  switch (action.type) {
+    case 'APPLY': {
+      const next = action.updater(state.present);
+      if (snapshotsEqual(state.present, next)) return state;
+
+      const shouldCoalesce =
+        action.coalesceKey !== null &&
+        state.lastCoalesceKey === action.coalesceKey &&
+        action.timestamp - state.lastTimestamp <= COALESCE_WINDOW_MS &&
+        state.past.length > 0;
+
+      const nextPast = shouldCoalesce
+        ? state.past
+        : [...state.past.slice(-(MAX_HISTORY - 1)), state.present];
+
+      return {
+        past: nextPast,
+        present: next,
+        future: [],
+        lastCoalesceKey: action.coalesceKey,
+        lastTimestamp: action.timestamp,
+      };
+    }
+
+    case 'UNDO': {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
+      return {
+        past: state.past.slice(0, -1),
+        present: previous,
+        future: [state.present, ...state.future.slice(0, MAX_HISTORY - 1)],
+        lastCoalesceKey: null,
+        lastTimestamp: 0,
+      };
+    }
+
+    case 'REDO': {
+      if (state.future.length === 0) return state;
+      const next = state.future[0];
+      return {
+        past: [...state.past.slice(-(MAX_HISTORY - 1)), state.present],
+        present: next,
+        future: state.future.slice(1),
+        lastCoalesceKey: null,
+        lastTimestamp: 0,
+      };
+    }
+
+    default:
+      return state;
+  }
+}
+
+const SLIDER_ACTIONS = new Set<StudioSettingsAction['type']>([
+  'SET_PALETTE_SIZE',
+  'SET_PRE_FILTER_RADIUS',
+  'SET_SHAPE_SMOOTHING',
+  'SET_MIN_ISLAND_AREA',
+  'SET_MOTHER_MIX',
+  'SET_INK_OPACITY',
+  'SET_MAX_DIMENSION',
+]);
+
+export const useStudioHistory = () => {
+  const [history, dispatch] = useReducer(historyReducer, {
+    past: [],
+    present: {
+      settings: DEFAULT_STUDIO_SETTINGS,
+      pinnedColors: [],
+      isCumulativeMode: true,
+      isMirrored: false,
+    },
+    future: [],
+    lastCoalesceKey: null,
+    lastTimestamp: 0,
+  });
+
+  const presentRef = useRef(history.present);
+  presentRef.current = history.present;
+
+  const dispatchSettings = useCallback((action: StudioSettingsAction) => {
+    dispatch({
+      type: 'APPLY',
+      updater: (prev) => ({
+        ...prev,
+        settings: studioSettingsReducer(prev.settings, action),
+      }),
+      coalesceKey: SLIDER_ACTIONS.has(action.type) ? action.type : null,
+      timestamp: Date.now(),
+    });
+  }, []);
+
+  const updateSnapshot = useCallback(
+    (updater: (prev: StudioSnapshot) => StudioSnapshot, coalesceKey: string | null = null) => {
+      dispatch({
+        type: 'APPLY',
+        updater,
+        coalesceKey,
+        timestamp: Date.now(),
+      });
+    },
+    []
+  );
+
+  const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
+  const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
+
+  return {
+    state: history.present,
+    presentRef,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
+    dispatchSettings,
+    updateSnapshot,
+    undo,
+    redo,
+  };
+};
