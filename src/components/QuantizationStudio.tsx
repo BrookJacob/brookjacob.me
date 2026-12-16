@@ -1,50 +1,62 @@
 /**
  * QuantizationStudio Component
- * 
+ *
  * Interactive browser studio simulating the reduction linocut workflows
  * developed in the GIMP 3.0 `prep_transfer_cumulative.py` Python plugin.
- * 
+ *
  * Features:
- * - HTML5 Canvas 2D K-Means++ Color Quantization (Supports up to 30 inks)
+ * - Web Worker K-Means++ Color Quantization with 5-bit Weighted Histogram (Up to 30 inks)
  * - Pinned Custom Colors & Semi-Supervised K-Means (Eyedropper canvas picking)
  * - Cumulative Layer Reduction Transfer (Matching GIMP plugin pre-press logic)
  * - Press Mirror View (Horizontal Flip toggle for hand transfer registration)
- * - Label-Map Speckle Cleanup (Mode/Majority Filter + Min-Area Island Removal) & Mother Color Harmony blending
+ * - Label-Map Speckle Cleanup (Mode/Majority Filter + Min-Area Island Removal) & Mother Color Harmony
+ * - Near-Duplicate ΔE Ink Warnings & Swatch Merging
  * - Automated CIELAB Lightness (L*) Linocut Carving Script Generator
- * 
+ *
  * @component
  */
 
-import { useState, useEffect, useRef, useId, useMemo, type FC, type MouseEvent, type ChangeEvent } from 'react';
+import { useState, useEffect, useRef, useId, type FC, type MouseEvent, type ChangeEvent } from 'react';
 import {
   rgbToHex,
-  rgbToLab,
-  labDistSq,
-  getMinIslandArea,
-  cleanLabelMap,
-  buildLabBuffer,
-  quantizeImage,
-  type ColorSwatch,
+  NEAR_DUPLICATE_DELTA_E,
   type ColorSpaceMode,
-} from '../lib/quantization';
-import type {
-  QuantizeWorkerRequest,
-  QuantizeWorkerResponse,
-} from '../workers/quantize.worker';
-
-interface NearDuplicatePair {
-  indexA: number;
-  indexB: number;
-  swatchA: ColorSwatch;
-  swatchB: ColorSwatch;
-  deltaE: number;
-}
-
-const NEAR_DUPLICATE_DELTA_E = 10;
+} from '../lib/colorMath';
+import { getMinIslandArea } from '../lib/quantization';
+import { drawSampleImage, drawWaveImage, drawForestImage } from '../lib/studioPresets';
+import { useQuantizationWorker } from '../hooks/useQuantizationWorker';
+import { CanvasViewTab } from './quantization/CanvasViewTab';
+import { InkPaletteTab } from './quantization/InkPaletteTab';
+import { CarvingScriptTab } from './quantization/CarvingScriptTab';
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
 }
+
+const sampleCanvasColor = (
+  canvas: HTMLCanvasElement | null,
+  clientX: number,
+  clientY: number,
+  isMirrored: boolean
+): string | null => {
+  if (!canvas) return null;
+  const rect = canvas.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return null;
+
+  let x = Math.floor(((clientX - rect.left) / rect.width) * canvas.width);
+  const y = Math.floor(((clientY - rect.top) / rect.height) * canvas.height);
+  if (isMirrored) {
+    x = canvas.width - 1 - x;
+  }
+
+  const clampedX = Math.max(0, Math.min(canvas.width - 1, x));
+  const clampedY = Math.max(0, Math.min(canvas.height - 1, y));
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  const pixel = ctx.getImageData(clampedX, clampedY, 1, 1).data;
+  return rgbToHex(pixel[0], pixel[1], pixel[2]);
+};
 
 export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSrc }) => {
   const [paletteSize, setPaletteSize] = useState<number>(6);
@@ -54,8 +66,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [pendingMotherHex, setPendingMotherHex] = useState<string>('#80828C');
   const [currentStep, setCurrentStep] = useState<number>(6);
   const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches'>('canvas');
-  const [swatches, setSwatches] = useState<ColorSwatch[]>([]);
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [imageVersion, setImageVersion] = useState<number>(0);
   const [selectedPreset, setSelectedPreset] = useState<string>(initialImageSrc ? 'initial' : 'sunset');
 
@@ -65,30 +75,11 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [isCumulativeMode, setIsCumulativeMode] = useState<boolean>(true);
   const [isMirrored, setIsMirrored] = useState<boolean>(false);
   const [colorSpace, setColorSpace] = useState<ColorSpaceMode>('lab');
-  const [hasOutput, setHasOutput] = useState<boolean>(false);
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const workerRef = useRef<Worker | null>(null);
-  const syncLabCacheRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
-  const quantizeRequestIdRef = useRef<number>(0);
-  const cleanupRequestIdRef = useRef<number>(0);
-  const currentStepRef = useRef<number>(currentStep);
-  const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
-  const speckleCleanupRef = useRef<number>(speckleCleanup);
-  currentStepRef.current = currentStep;
-  isCumulativeModeRef.current = isCumulativeMode;
-  speckleCleanupRef.current = speckleCleanup;
-
-  const clusterAssignmentsRef = useRef<{
-    rawIndices: Uint8Array;
-    indices: Uint8Array;
-    swatches: ColorSwatch[];
-    width: number;
-    height: number;
-  } | null>(null);
 
   const kSliderId = useId();
   const cleanupSliderId = useId();
@@ -100,7 +91,30 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const customColorInputId = useId();
   const colorSpaceSelectId = useId();
 
-  // Helper: Load image from URL
+  const {
+    swatches,
+    isProcessing,
+    setIsProcessing,
+    hasOutput,
+    nearDuplicatePairs,
+    handleMergeSwatches,
+    handleMergeAllNearDuplicates,
+  } = useQuantizationWorker({
+    originalCanvasRef,
+    outputCanvasRef: canvasRef,
+    paletteSize,
+    speckleCleanup,
+    motherMix,
+    motherHex,
+    pinnedColors,
+    colorSpace,
+    imageVersion,
+    currentStep,
+    setCurrentStep,
+    isCumulativeMode,
+  });
+
+  // Load image from URL into the source canvas
   const loadImageFromUrl = (url: string) => {
     setIsProcessing(true);
     const img = new Image();
@@ -140,132 +154,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       setImageVersion((v) => v + 1);
     };
     img.src = url;
-  };
-
-  // Draw default procedural test image 1: Mountain Sunset
-  const drawSampleImage = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-    const skyGrad = ctx.createLinearGradient(0, 0, 0, height * 0.6);
-    skyGrad.addColorStop(0, '#1a2a6c');
-    skyGrad.addColorStop(0.5, '#b21f1f');
-    skyGrad.addColorStop(1, '#fdbb2d');
-    ctx.fillStyle = skyGrad;
-    ctx.fillRect(0, 0, width, height * 0.6);
-
-    ctx.fillStyle = '#FFF5C0';
-    ctx.beginPath();
-    ctx.arc(width * 0.5, height * 0.45, width * 0.12, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#4a2545';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.6);
-    ctx.lineTo(width * 0.3, height * 0.35);
-    ctx.lineTo(width * 0.65, height * 0.6);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#1b1b2f';
-    ctx.beginPath();
-    ctx.moveTo(width * 0.25, height * 0.6);
-    ctx.lineTo(width * 0.7, height * 0.28);
-    ctx.lineTo(width, height * 0.6);
-    ctx.closePath();
-    ctx.fill();
-
-    const landGrad = ctx.createLinearGradient(0, height * 0.6, 0, height);
-    landGrad.addColorStop(0, '#0f3443');
-    landGrad.addColorStop(1, '#34e89e');
-    ctx.fillStyle = landGrad;
-    ctx.fillRect(0, height * 0.6, width, height * 0.4);
-  };
-
-  // Draw procedural test image 2: Ocean Wave Contour
-  const drawWaveImage = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-    const sky = ctx.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#f4ecd8');
-    sky.addColorStop(0.5, '#e8d4b8');
-    sky.addColorStop(1, '#c27d38');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.fillStyle = '#b72a2a';
-    ctx.beginPath();
-    ctx.arc(width * 0.75, height * 0.4, width * 0.15, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#2c5d63';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.65);
-    ctx.quadraticCurveTo(width * 0.25, height * 0.45, width * 0.5, height * 0.65);
-    ctx.quadraticCurveTo(width * 0.75, height * 0.85, width, height * 0.6);
-    ctx.lineTo(width, height);
-    ctx.lineTo(0, height);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#1e3843';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.75);
-    ctx.quadraticCurveTo(width * 0.3, height * 0.5, width * 0.6, height * 0.75);
-    ctx.quadraticCurveTo(width * 0.85, height * 0.95, width, height * 0.7);
-    ctx.lineTo(width, height);
-    ctx.lineTo(0, height);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#faf6ed';
-    ctx.beginPath();
-    ctx.arc(width * 0.3, height * 0.52, width * 0.04, 0, Math.PI * 2);
-    ctx.arc(width * 0.35, height * 0.54, width * 0.03, 0, Math.PI * 2);
-    ctx.arc(width * 0.25, height * 0.55, width * 0.035, 0, Math.PI * 2);
-    ctx.fill();
-  };
-
-  // Draw procedural test image 3: Foggy Pine Forest
-  const drawForestImage = (ctx: CanvasRenderingContext2D, width: number, height: number) => {
-    const sky = ctx.createLinearGradient(0, 0, 0, height);
-    sky.addColorStop(0, '#101820');
-    sky.addColorStop(0.6, '#2c3e50');
-    sky.addColorStop(1, '#86a8e7');
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, height);
-
-    ctx.fillStyle = '#fbfbfb';
-    ctx.beginPath();
-    ctx.arc(width * 0.2, height * 0.25, width * 0.07, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = '#4b6584';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.55);
-    ctx.lineTo(width * 0.4, height * 0.38);
-    ctx.lineTo(width * 0.8, height * 0.6);
-    ctx.lineTo(width, height * 0.5);
-    ctx.lineTo(width, height);
-    ctx.lineTo(0, height);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.fillStyle = '#1e272e';
-    for (let x = 0; x < width; x += 40) {
-      const treeH = height * 0.3 + (x % 3) * 30;
-      ctx.beginPath();
-      ctx.moveTo(x - 25, height * 0.8);
-      ctx.lineTo(x, height * 0.8 - treeH);
-      ctx.lineTo(x + 25, height * 0.8);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    ctx.fillStyle = '#0f171e';
-    ctx.beginPath();
-    ctx.moveTo(0, height * 0.75);
-    ctx.lineTo(width * 0.6, height * 0.68);
-    ctx.lineTo(width, height * 0.8);
-    ctx.lineTo(width, height);
-    ctx.lineTo(0, height);
-    ctx.closePath();
-    ctx.fill();
   };
 
   // Initialize sample canvas on mount
@@ -345,86 +233,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setTimeout(() => setSaveFeedback(false), 2200);
   };
 
-  // Helper: Sample pixel color from either canvas with support for mirror transformation
-  const sampleColorAtPoint = (
-    canvas: HTMLCanvasElement | null,
-    displayElement: HTMLElement | null,
-    clientX: number,
-    clientY: number
-  ): string | null => {
-    if (!canvas || !displayElement) return null;
-    const rect = displayElement.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
-
-    let x = Math.floor(((clientX - rect.left) / rect.width) * canvas.width);
-    const y = Math.floor(((clientY - rect.top) / rect.height) * canvas.height);
-    if (isMirrored) {
-      x = canvas.width - 1 - x;
-    }
-
-    const clampedX = Math.max(0, Math.min(canvas.width - 1, x));
-    const clampedY = Math.max(0, Math.min(canvas.height - 1, y));
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    const pixel = ctx.getImageData(clampedX, clampedY, 1, 1).data;
-    return rgbToHex(pixel[0], pixel[1], pixel[2]);
-  };
-
-  // Eyedropper activation: tries native EyeDropper API first, falls back to in-canvas picker
-  const handleToggleEyedropper = async () => {
-    if (isEyedropperActive) {
-      setIsEyedropperActive(false);
-      return;
-    }
-
-    if (typeof window !== 'undefined' && 'EyeDropper' in window) {
-      try {
-        const eyeDropper = new (window as any).EyeDropper();
-        const result = await eyeDropper.open();
-        if (result?.sRGBHex) {
-          addPinnedColor(result.sRGBHex);
-          return;
-        }
-      } catch {
-        // User cancelled native prompt or pressed Esc
-        return;
-      }
-    }
-
-    setIsEyedropperActive(true);
-  };
-
-  // Sample click/tap from Source continuous tone canvas
-  const handleSourceClick = (e: MouseEvent<HTMLElement>) => {
-    if (!isEyedropperActive) return;
-    const hex = sampleColorAtPoint(
-      originalCanvasRef.current,
-      originalCanvasRef.current,
-      e.clientX,
-      e.clientY
-    );
-    if (hex) {
-      addPinnedColor(hex);
-      setIsEyedropperActive(false);
-    }
-  };
-
-  // Sample click/tap from Output quantized canvas
-  const handleOutputClick = (e: MouseEvent<HTMLElement>) => {
-    if (!isEyedropperActive) return;
-    const hex = sampleColorAtPoint(
-      canvasRef.current,
-      canvasRef.current,
-      e.clientX,
-      e.clientY
-    );
-    if (hex) {
-      addPinnedColor(hex);
-      setIsEyedropperActive(false);
-    }
-  };
-
   // Add custom pinned locked color
   const addPinnedColor = (hex: string) => {
     const formatted = hex.toLowerCase();
@@ -443,537 +251,46 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
   };
 
-  // Detect near-duplicate ink pairs (perceptual CIELAB Delta E below threshold)
-  const nearDuplicatePairs = useMemo<NearDuplicatePair[]>(() => {
-    if (swatches.length < 2) return [];
-    const labs = swatches.map((s) => rgbToLab(s.r, s.g, s.b));
-    const pairs: NearDuplicatePair[] = [];
-
-    for (let i = 0; i < swatches.length; i++) {
-      for (let j = i + 1; j < swatches.length; j++) {
-        const deltaE = Math.sqrt(labDistSq(labs[i], labs[j]));
-        if (deltaE < NEAR_DUPLICATE_DELTA_E) {
-          pairs.push({
-            indexA: i,
-            indexB: j,
-            swatchA: swatches[i],
-            swatchB: swatches[j],
-            deltaE,
-          });
-        }
-      }
-    }
-
-    return pairs.sort((a, b) => a.deltaE - b.deltaE);
-  }, [swatches]);
-
-  const nearDuplicateHexSet = useMemo(() => {
-    const set = new Set<string>();
-    for (const pair of nearDuplicatePairs) {
-      set.add(pair.swatchA.hex);
-      set.add(pair.swatchB.hex);
-    }
-    return set;
-  }, [nearDuplicatePairs]);
-
-  // Helper: Merge two swatches in a cached cluster assignment without re-running K-Means
-  const mergePairInAssignment = (
-    sList: ColorSwatch[],
-    rawIndices: Uint8Array,
-    indexA: number,
-    indexB: number
-  ): { nextSwatches: ColorSwatch[]; nextRawIndices: Uint8Array } => {
-    const keepIdx = Math.min(indexA, indexB);
-    const dropIdx = Math.max(indexA, indexB);
-    const swatchA = sList[keepIdx];
-    const swatchB = sList[dropIdx];
-
-    let countA = 0;
-    let countB = 0;
-    for (let p = 0; p < rawIndices.length; p++) {
-      const idx = rawIndices[p];
-      if (idx === keepIdx) countA++;
-      else if (idx === dropIdx) countB++;
-    }
-
-    let r: number;
-    let g: number;
-    let b: number;
-    let isPinned = false;
-
-    if (swatchA.isPinned && !swatchB.isPinned) {
-      ({ r, g, b } = swatchA);
-      isPinned = true;
-    } else if (swatchB.isPinned && !swatchA.isPinned) {
-      ({ r, g, b } = swatchB);
-      isPinned = true;
-    } else {
-      const total = countA + countB;
-      if (total > 0) {
-        r = Math.round((swatchA.r * countA + swatchB.r * countB) / total);
-        g = Math.round((swatchA.g * countA + swatchB.g * countB) / total);
-        b = Math.round((swatchA.b * countA + swatchB.b * countB) / total);
-      } else {
-        r = Math.round((swatchA.r + swatchB.r) / 2);
-        g = Math.round((swatchA.g + swatchB.g) / 2);
-        b = Math.round((swatchA.b + swatchB.b) / 2);
-      }
-      isPinned = Boolean(swatchA.isPinned && swatchB.isPinned);
-    }
-
-    const mergedSwatch: ColorSwatch = {
-      r,
-      g,
-      b,
-      hex: rgbToHex(r, g, b),
-      lightness: rgbToLab(r, g, b)[0],
-      inkPass: 1,
-      isPinned,
-    };
-
-    // Build reduced list tagged with original indices so we can remap pixels after L* lightness sort
-    const tagged: { swatch: ColorSwatch; oldIndices: number[] }[] = [];
-    for (let i = 0; i < sList.length; i++) {
-      if (i === keepIdx) {
-        tagged.push({ swatch: mergedSwatch, oldIndices: [keepIdx, dropIdx] });
-      } else if (i !== dropIdx) {
-        tagged.push({ swatch: { ...sList[i] }, oldIndices: [i] });
-      }
-    }
-
-    tagged.sort((a, b) => b.swatch.lightness - a.swatch.lightness);
-
-    const oldToNew = new Uint8Array(sList.length);
-    const nextSwatches: ColorSwatch[] = tagged.map((entry, newIdx) => {
-      entry.swatch.inkPass = newIdx + 1;
-      for (const oldIdx of entry.oldIndices) {
-        oldToNew[oldIdx] = newIdx;
-      }
-      return entry.swatch;
-    });
-
-    const nextRawIndices = new Uint8Array(rawIndices.length);
-    for (let p = 0; p < rawIndices.length; p++) {
-      nextRawIndices[p] = oldToNew[rawIndices[p]];
-    }
-
-    return { nextSwatches, nextRawIndices };
-  };
-
-  // Merge a single near-duplicate swatch pair and re-render immediately
-  const handleMergeSwatches = (indexA: number, indexB: number) => {
-    const cached = clusterAssignmentsRef.current;
-    if (!cached || cached.swatches.length <= 2) return;
-    if (indexA === indexB || indexA >= cached.swatches.length || indexB >= cached.swatches.length) {
+  // Eyedropper activation: tries native EyeDropper API first, falls back to in-canvas picker
+  const handleToggleEyedropper = async () => {
+    if (isEyedropperActive) {
+      setIsEyedropperActive(false);
       return;
     }
 
-    // Invalidate any in-flight worker quantization/cleanup so stale results cannot overwrite this merge
-    quantizeRequestIdRef.current++;
-    cleanupRequestIdRef.current++;
-
-    const { nextSwatches, nextRawIndices } = mergePairInAssignment(
-      cached.swatches,
-      cached.rawIndices,
-      indexA,
-      indexB
-    );
-    const cleaned = cleanLabelMap(
-      nextRawIndices,
-      cached.width,
-      cached.height,
-      nextSwatches.length,
-      speckleCleanup
-    );
-
-    clusterAssignmentsRef.current = {
-      rawIndices: nextRawIndices,
-      indices: cleaned,
-      swatches: nextSwatches,
-      width: cached.width,
-      height: cached.height,
-    };
-
-    const clampedStep = Math.max(1, Math.min(currentStep, nextSwatches.length));
-    setSwatches(nextSwatches);
-    setCurrentStep(clampedStep);
-    renderPassOutput(clampedStep, isCumulativeMode, nextSwatches, cleaned, cached.width, cached.height);
-  };
-
-  // Iteratively merge all near-duplicate pairs (closest Delta E first)
-  const handleMergeAllNearDuplicates = () => {
-    const cached = clusterAssignmentsRef.current;
-    if (!cached || cached.swatches.length <= 2) return;
-
-    // Invalidate any in-flight worker quantization/cleanup so stale results cannot overwrite this merge
-    quantizeRequestIdRef.current++;
-    cleanupRequestIdRef.current++;
-
-    let currentSwatches = cached.swatches;
-    let currentRawIndices = cached.rawIndices;
-
-    while (currentSwatches.length > 2) {
-      const labs = currentSwatches.map((s) => rgbToLab(s.r, s.g, s.b));
-      let bestI = -1;
-      let bestJ = -1;
-      let bestDeltaE = NEAR_DUPLICATE_DELTA_E;
-
-      for (let i = 0; i < currentSwatches.length; i++) {
-        for (let j = i + 1; j < currentSwatches.length; j++) {
-          const dE = Math.sqrt(labDistSq(labs[i], labs[j]));
-          if (dE < bestDeltaE) {
-            bestDeltaE = dE;
-            bestI = i;
-            bestJ = j;
-          }
+    if (typeof window !== 'undefined' && 'EyeDropper' in window) {
+      try {
+        const eyeDropper = new (window as any).EyeDropper();
+        const result = await eyeDropper.open();
+        if (result?.sRGBHex) {
+          addPinnedColor(result.sRGBHex);
+          return;
         }
-      }
-
-      if (bestI === -1) break;
-
-      const merged = mergePairInAssignment(currentSwatches, currentRawIndices, bestI, bestJ);
-      currentSwatches = merged.nextSwatches;
-      currentRawIndices = merged.nextRawIndices;
-    }
-
-    const cleaned = cleanLabelMap(
-      currentRawIndices,
-      cached.width,
-      cached.height,
-      currentSwatches.length,
-      speckleCleanup
-    );
-
-    clusterAssignmentsRef.current = {
-      rawIndices: currentRawIndices,
-      indices: cleaned,
-      swatches: currentSwatches,
-      width: cached.width,
-      height: cached.height,
-    };
-
-    const clampedStep = Math.max(1, Math.min(currentStep, currentSwatches.length));
-    setSwatches(currentSwatches);
-    setCurrentStep(clampedStep);
-    renderPassOutput(clampedStep, isCumulativeMode, currentSwatches, cleaned, cached.width, cached.height);
-  };
-
-  // Apply a completed quantization result (shared by worker responses and sync fallback)
-  const applyQuantizeResult = (
-    swatchesList: ColorSwatch[],
-    rawIndices: Uint8Array,
-    cleanedIndices: Uint8Array,
-    width: number,
-    height: number,
-    resultCleanup: number
-  ) => {
-    const finalIndices =
-      resultCleanup === speckleCleanupRef.current
-        ? cleanedIndices
-        : cleanLabelMap(rawIndices, width, height, swatchesList.length, speckleCleanupRef.current);
-
-    clusterAssignmentsRef.current = {
-      rawIndices,
-      indices: finalIndices,
-      swatches: swatchesList,
-      width,
-      height,
-    };
-
-    const clampedStep =
-      swatchesList.length > 0
-        ? Math.max(1, Math.min(currentStepRef.current, swatchesList.length))
-        : currentStepRef.current;
-
-    setSwatches(swatchesList);
-    setCurrentStep(clampedStep);
-    renderPassOutput(
-      clampedStep,
-      isCumulativeModeRef.current,
-      swatchesList,
-      finalIndices,
-      width,
-      height
-    );
-  };
-
-  // Initialize quantization Web Worker once on mount and terminate on unmount
-  useEffect(() => {
-    if (typeof Worker === 'undefined') return;
-
-    let worker: Worker | null = null;
-    try {
-      worker = new Worker(new URL('../workers/quantize.worker.ts', import.meta.url), {
-        type: 'module',
-      });
-    } catch {
-      return;
-    }
-
-    worker.onmessage = (event: MessageEvent<QuantizeWorkerResponse>) => {
-      const msg = event.data;
-
-      if (msg.type === 'quantized') {
-        // Drop stale quantization results from superseded requests
-        if (msg.requestId !== quantizeRequestIdRef.current) return;
-        cleanupRequestIdRef.current++;
-        applyQuantizeResult(
-          msg.swatches,
-          msg.rawIndices,
-          msg.indices,
-          msg.width,
-          msg.height,
-          msg.speckleCleanup
-        );
+      } catch {
         return;
       }
-
-      if (msg.type === 'cleaned') {
-        // Drop stale cleanup results from superseded requests
-        if (msg.requestId !== cleanupRequestIdRef.current) return;
-        const cached = clusterAssignmentsRef.current;
-        if (!cached) return;
-        cached.indices = msg.indices;
-        renderPassOutput(
-          currentStepRef.current,
-          isCumulativeModeRef.current,
-          cached.swatches,
-          msg.indices,
-          cached.width,
-          cached.height
-        );
-      }
-    };
-
-    worker.onerror = () => {
-      setIsProcessing(false);
-    };
-
-    workerRef.current = worker;
-
-    return () => {
-      quantizeRequestIdRef.current++;
-      cleanupRequestIdRef.current++;
-      worker?.terminate();
-      workerRef.current = null;
-    };
-  }, []);
-
-  // Process Quantization & Rendering Pipeline (offloaded to Web Worker with request IDs)
-  const processImage = () => {
-    const origCanvas = originalCanvasRef.current;
-    if (!origCanvas) return;
-
-    const origCtx = origCanvas.getContext('2d');
-    if (!origCtx) return;
-
-    const width = origCanvas.width;
-    const height = origCanvas.height;
-    if (width <= 0 || height <= 0) return;
-
-    setIsProcessing(true);
-    const requestId = ++quantizeRequestIdRef.current;
-    const imgData = origCtx.getImageData(0, 0, width, height);
-    const pixels = new Uint8ClampedArray(imgData.data);
-
-    const payload = {
-      pixels,
-      width,
-      height,
-      paletteSize,
-      motherMix,
-      motherHex,
-      pinnedColors,
-      colorSpace,
-      speckleCleanup,
-    };
-
-    if (workerRef.current) {
-      const message: QuantizeWorkerRequest = {
-        type: 'quantize',
-        requestId,
-        imageVersion,
-        ...payload,
-      };
-      workerRef.current.postMessage(message, [pixels.buffer]);
-      return;
     }
 
-    // Synchronous fallback if Web Workers are unavailable (with cached Float32Array Lab buffer)
-    let labBuffer: Float32Array | undefined;
-    if (colorSpace === 'lab') {
-      const numPixels = width * height;
-      const cached = syncLabCacheRef.current;
-      if (cached && cached.imageVersion === imageVersion && cached.buffer.length === numPixels * 3) {
-        labBuffer = cached.buffer;
-      } else {
-        labBuffer = buildLabBuffer(pixels, numPixels);
-        syncLabCacheRef.current = { imageVersion, buffer: labBuffer };
-      }
-    }
-
-    const result = quantizeImage({ ...payload, labBuffer });
-    if (requestId !== quantizeRequestIdRef.current) return;
-    applyQuantizeResult(
-      result.swatches,
-      result.rawIndices,
-      result.indices,
-      result.width,
-      result.height,
-      result.speckleCleanup
-    );
+    setIsEyedropperActive(true);
   };
 
-  // Fast Pass Output Renderer: Renders cached cluster indices in ~1-2ms without re-running K-Means
-  const renderPassOutput = (
-    step: number,
-    cumulative: boolean,
-    swatchesList: ColorSwatch[],
-    indices: Uint8Array,
-    width: number,
-    height: number
-  ) => {
-    const procCanvas = canvasRef.current;
-    if (!procCanvas) return;
-    const procCtx = procCanvas.getContext('2d');
-    if (!procCtx) return;
-
-    procCanvas.width = width;
-    procCanvas.height = height;
-
-    const outputImgData = procCtx.createImageData(width, height);
-    const outData = outputImgData.data;
-
-    const targetStep = Math.min(step, swatchesList.length);
-    const stepSwatch = swatchesList.find((s) => s.inkPass === targetStep) || swatchesList[0];
-
-    for (let p = 0, i = 0; p < indices.length; p++, i += 4) {
-      const closestSwatch = swatchesList[indices[p]] || swatchesList[0];
-      const pixelPass = closestSwatch.inkPass;
-
-      if (cumulative) {
-        if (pixelPass >= targetStep) {
-          outData[i] = stepSwatch.r;
-          outData[i + 1] = stepSwatch.g;
-          outData[i + 2] = stepSwatch.b;
-          outData[i + 3] = 255;
-        } else {
-          outData[i] = closestSwatch.r;
-          outData[i + 1] = closestSwatch.g;
-          outData[i + 2] = closestSwatch.b;
-          outData[i + 3] = 255;
-        }
-      } else {
-        if (pixelPass <= targetStep) {
-          outData[i] = closestSwatch.r;
-          outData[i + 1] = closestSwatch.g;
-          outData[i + 2] = closestSwatch.b;
-          outData[i + 3] = 255;
-        } else {
-          outData[i] = 250;
-          outData[i + 1] = 248;
-          outData[i + 2] = 245;
-          outData[i + 3] = 255;
-        }
-      }
+  const handleSourceClick = (e: MouseEvent<HTMLElement>) => {
+    if (!isEyedropperActive) return;
+    const hex = sampleCanvasColor(originalCanvasRef.current, e.clientX, e.clientY, isMirrored);
+    if (hex) {
+      addPinnedColor(hex);
+      setIsEyedropperActive(false);
     }
-
-    procCtx.putImageData(outputImgData, 0, 0);
-    setHasOutput(true);
-    setIsProcessing(false);
   };
 
-  const prevImmediateDepsRef = useRef({
-    motherHex,
-    pinnedColors,
-    colorSpace,
-    imageVersion,
-  });
-
-  // Re-run heavy K-Means clustering pipeline: immediate for discrete changes, debounced for slider drags
-  useEffect(() => {
-    if (imageVersion <= 0) return;
-
-    const prev = prevImmediateDepsRef.current;
-    const isImmediate =
-      prev.imageVersion !== imageVersion ||
-      prev.colorSpace !== colorSpace ||
-      prev.motherHex !== motherHex ||
-      prev.pinnedColors !== pinnedColors;
-
-    prevImmediateDepsRef.current = { motherHex, pinnedColors, colorSpace, imageVersion };
-
-    if (isImmediate) {
-      processImage();
-      return;
+  const handleOutputClick = (e: MouseEvent<HTMLElement>) => {
+    if (!isEyedropperActive) return;
+    const hex = sampleCanvasColor(canvasRef.current, e.clientX, e.clientY, isMirrored);
+    if (hex) {
+      addPinnedColor(hex);
+      setIsEyedropperActive(false);
     }
-
-    const timer = window.setTimeout(() => {
-      processImage();
-    }, 150);
-
-    return () => window.clearTimeout(timer);
-  }, [paletteSize, motherMix, motherHex, pinnedColors, colorSpace, imageVersion]);
-
-  // Debounced label-map cleanup re-run when speckle cleanup slider changes (no K-Means re-run needed)
-  useEffect(() => {
-    if (!clusterAssignmentsRef.current) return;
-
-    const timer = window.setTimeout(() => {
-      const cached = clusterAssignmentsRef.current;
-      if (!cached) return;
-
-      const requestId = ++cleanupRequestIdRef.current;
-      if (workerRef.current) {
-        const rawCopy = new Uint8Array(cached.rawIndices);
-        const message: QuantizeWorkerRequest = {
-          type: 'cleanup',
-          requestId,
-          rawIndices: rawCopy,
-          width: cached.width,
-          height: cached.height,
-          numLabels: cached.swatches.length,
-          speckleCleanup,
-        };
-        workerRef.current.postMessage(message, [rawCopy.buffer]);
-        return;
-      }
-
-      const cleaned = cleanLabelMap(
-        cached.rawIndices,
-        cached.width,
-        cached.height,
-        cached.swatches.length,
-        speckleCleanup
-      );
-      cached.indices = cleaned;
-      renderPassOutput(
-        currentStepRef.current,
-        isCumulativeModeRef.current,
-        cached.swatches,
-        cleaned,
-        cached.width,
-        cached.height
-      );
-    }, 100);
-
-    return () => window.clearTimeout(timer);
-  }, [speckleCleanup]);
-
-  // Clamp currentStep whenever swatches changes (e.g. after deduplication reduces swatch count)
-  useEffect(() => {
-    if (swatches.length > 0) {
-      setCurrentStep((prev) => Math.max(1, Math.min(prev, swatches.length)));
-    }
-  }, [swatches]);
-
-  // Fast re-render when dragging print pass step or toggling cumulative transfer mode
-  useEffect(() => {
-    if (clusterAssignmentsRef.current) {
-      const { swatches: sList, indices, width, height } = clusterAssignmentsRef.current;
-      renderPassOutput(currentStep, isCumulativeMode, sList, indices, width, height);
-    }
-  }, [currentStep, isCumulativeMode]);
+  };
 
   // Handle custom image upload
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
@@ -1012,9 +329,11 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     reader.readAsDataURL(file);
   };
 
+  const totalPasses = swatches.length || paletteSize;
+
   return (
     <div className="w-full max-w-full overflow-hidden bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl shadow-md p-3 sm:p-6 my-8 font-sans min-w-0">
-      
+
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between border-b border-paper-border dark:border-carbon-border pb-4 mb-6 gap-3 min-w-0">
         <div>
@@ -1086,7 +405,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
       {/* Control Sliders Grid (Extended up to 30 Inks) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4 bg-paper-border/20 dark:bg-carbon-border/20 p-4 rounded-lg text-xs min-w-0">
-        
+
         {/* Palette Size Slider & Number Text Box (3 to 30 Inks) */}
         <div className="min-w-0 flex flex-col justify-between">
           <div>
@@ -1222,14 +541,14 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             <div className="flex justify-between items-center font-medium mb-1">
               <label htmlFor={stepSliderId}>Print Pass Stepper:</label>
               <span className="font-mono font-bold text-green-600 dark:text-green-400">
-                Pass {currentStep} of {swatches.length || paletteSize}
+                Pass {currentStep} of {totalPasses}
               </span>
             </div>
             <input
               id={stepSliderId}
               type="range"
               min="1"
-              max={swatches.length || paletteSize}
+              max={totalPasses}
               value={currentStep}
               onChange={(e) => setCurrentStep(parseInt(e.target.value))}
               className="w-full accent-green-600 min-w-0 cursor-pointer"
@@ -1242,12 +561,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
       </div>
 
-      {/* Settings & Inks Controls Toolbar (Spaced into distinct rows to prevent overlap) */}
+      {/* Settings & Inks Controls Toolbar */}
       <div className="bg-paper-border/15 dark:bg-carbon-border/15 border border-paper-border/30 dark:border-carbon-border/30 rounded-xl p-4 mb-6 space-y-4 text-xs min-w-0">
-        
+
         {/* Row 1: Engine Color Science & Press Transfer Settings */}
         <div className="flex flex-wrap items-center justify-between gap-4 pb-3 border-b border-paper-border/20 dark:border-carbon-border/20 min-w-0">
-          
+
           {/* Color Space Selector */}
           <div className="flex items-center gap-2 min-w-0 flex-wrap sm:flex-nowrap">
             <label htmlFor={colorSpaceSelectId} className="font-semibold text-paper-muted dark:text-carbon-muted shrink-0">
@@ -1257,7 +576,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               id={colorSpaceSelectId}
               aria-label="Color Space"
               value={colorSpace}
-              onChange={(e) => setColorSpace(e.target.value as 'lab' | 'false-lab' | 'rgb')}
+              onChange={(e) => setColorSpace(e.target.value as ColorSpaceMode)}
               className="text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium max-w-full sm:max-w-xs truncate min-w-0 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="lab">CIELAB Perceptual (GIMP Plugin Standard)</option>
@@ -1377,7 +696,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
       </div>
 
-      {/* Tab Navigation Controls (Scrollable on small screens without expanding page) */}
+      {/* Tab Navigation Controls */}
       <div className="flex border-b border-paper-border dark:border-carbon-border mb-4 text-xs font-semibold overflow-x-auto whitespace-nowrap max-w-full min-w-0">
         <button
           onClick={() => setActiveTab('canvas')}
@@ -1419,232 +738,36 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         </button>
       </div>
 
-      {/* Tab Content: Canvas View (Kept mounted to preserve canvas pixel buffer) */}
-      <div className={activeTab === 'canvas' ? 'grid grid-cols-1 md:grid-cols-2 gap-6 items-start min-w-0' : 'hidden'}>
-        {/* Source Image Canvas */}
-        <div className="flex flex-col items-center min-w-0 w-full">
-          <div className="flex items-center justify-between w-full min-h-[38px] mb-2">
-            <span className="text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
-              Continuous Tone Input
-            </span>
-            {isEyedropperActive ? (
-              <span className="text-xs text-red-500 font-semibold animate-pulse">
-                Click image to sample
-              </span>
-            ) : (
-              <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                Original Input
-              </span>
-            )}
-          </div>
-          <div
-            onClick={handleSourceClick}
-            className={`w-full max-w-full overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 flex items-center justify-center p-2 min-w-0 transition-all ${
-              isEyedropperActive ? 'cursor-crosshair ring-2 ring-red-500 shadow-md' : ''
-            }`}
-          >
-            <canvas
-              ref={originalCanvasRef}
-              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 block ${
-                isMirrored ? '-scale-x-100' : ''
-              }`}
-            />
-          </div>
-        </div>
+      {/* Tab Content Subcomponents */}
+      <CanvasViewTab
+        isActive={activeTab === 'canvas'}
+        originalCanvasRef={originalCanvasRef}
+        outputCanvasRef={canvasRef}
+        isEyedropperActive={isEyedropperActive}
+        isMirrored={isMirrored}
+        currentStep={currentStep}
+        totalPasses={totalPasses}
+        isProcessing={isProcessing}
+        hasOutput={hasOutput}
+        saveFeedback={saveFeedback}
+        onSourceClick={handleSourceClick}
+        onOutputClick={handleOutputClick}
+        onSaveImage={handleSaveImage}
+      />
 
-        {/* Quantized & Cumulative Reduction Output Canvas */}
-        <div className="flex flex-col items-center min-w-0 w-full">
-          <div className="flex items-center justify-between w-full min-h-[38px] mb-2 flex-wrap gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <span className="text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted truncate">
-                Reduction Layer Output (Pass 1–{currentStep})
-              </span>
-              {isProcessing && (
-                <span className="text-xs text-blue-500 animate-pulse font-medium shrink-0">Calculating...</span>
-              )}
-            </div>
+      <InkPaletteTab
+        isActive={activeTab === 'swatches'}
+        swatches={swatches}
+        currentStep={currentStep}
+        nearDuplicatePairs={nearDuplicatePairs}
+        onMergeSwatches={handleMergeSwatches}
+        onMergeAllNearDuplicates={handleMergeAllNearDuplicates}
+      />
 
-            {/* The Singular Save Image Button */}
-            <button
-              type="button"
-              onClick={handleSaveImage}
-              disabled={!hasOutput || isProcessing}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg shadow-sm transition-all bg-blue-600 hover:bg-blue-700 active:scale-95 text-white disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-              title="Save quantized reduction image to your device"
-            >
-              {saveFeedback ? (
-                <>
-                  <span className="font-bold">✓</span>
-                  <span>Saved!</span>
-                </>
-              ) : (
-                <span>Save Image</span>
-              )}
-            </button>
-          </div>
-
-          <div
-            onClick={handleOutputClick}
-            className={`w-full max-w-full overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 flex flex-col items-center justify-center p-2 min-w-0 relative group transition-all ${
-              isEyedropperActive ? 'cursor-crosshair ring-2 ring-red-500 shadow-md' : ''
-            }`}
-          >
-            {/* Rendered directly on canvas for instant scrubbing & CSS mirroring; PNG Blob encoded only on Save */}
-            <canvas
-              ref={canvasRef}
-              aria-label={`Quantized Reduction Layer Output - Pass ${currentStep} of ${swatches.length || paletteSize}${
-                isMirrored ? ' (Mirrored for Block Transfer)' : ''
-              }`}
-              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
-                isMirrored ? '-scale-x-100' : ''
-              } ${hasOutput ? 'block' : 'hidden'}`}
-            />
-
-            {!hasOutput && (
-              <div className="py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center gap-2">
-                <span className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-blue-600 dark:border-t-blue-400 animate-spin" aria-hidden="true" />
-                <span>Rendering preview...</span>
-              </div>
-            )}
-          </div>
-
-          {/* Clean helper caption without duplicate buttons */}
-          <div className="w-full mt-2 text-xs">
-            <p className="text-[11px] text-paper-muted dark:text-carbon-muted text-center sm:text-left">
-              Right-click on desktop to copy/save, or click Save Image to export PNG.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* Tab Content: Ink Swatches Grid */}
-      <div className={activeTab === 'swatches' ? 'space-y-4 min-w-0' : 'hidden'}>
-        {nearDuplicatePairs.length > 0 && (
-          <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-semibold text-amber-900 dark:text-amber-200">
-                Near-Duplicate Inks Detected ({nearDuplicatePairs.length} pair{nearDuplicatePairs.length === 1 ? '' : 's'} with ΔE &lt; {NEAR_DUPLICATE_DELTA_E})
-              </div>
-              {nearDuplicatePairs.length > 1 && swatches.length > 2 && (
-                <button
-                  type="button"
-                  onClick={handleMergeAllNearDuplicates}
-                  className="px-2.5 py-1 rounded text-[11px] font-semibold bg-amber-600 hover:bg-amber-700 text-white transition-colors cursor-pointer shrink-0"
-                >
-                  Merge All Similar
-                </button>
-              )}
-            </div>
-            <p className="text-[11px] text-amber-900/80 dark:text-amber-200/80">
-              Separating nearly identical inks wastes a reduction carve. Merge a pair to combine their regions into one pass:
-            </p>
-            <div className="flex flex-col gap-1.5">
-              {nearDuplicatePairs.map((pair) => (
-                <div
-                  key={`${pair.swatchA.hex}-${pair.swatchB.hex}`}
-                  className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-amber-500/30 bg-paper-bg/80 dark:bg-carbon-bg/80"
-                >
-                  <div className="flex items-center gap-2 flex-wrap font-mono text-[11px]">
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-3.5 h-3.5 rounded border border-black/20 inline-block shrink-0"
-                        style={{ backgroundColor: pair.swatchA.hex }}
-                      />
-                      <span>Pass {pair.swatchA.inkPass} ({pair.swatchA.hex.toUpperCase()})</span>
-                    </span>
-                    <span className="text-paper-muted dark:text-carbon-muted">+</span>
-                    <span className="inline-flex items-center gap-1">
-                      <span
-                        className="w-3.5 h-3.5 rounded border border-black/20 inline-block shrink-0"
-                        style={{ backgroundColor: pair.swatchB.hex }}
-                      />
-                      <span>Pass {pair.swatchB.inkPass} ({pair.swatchB.hex.toUpperCase()})</span>
-                    </span>
-                    <span className="text-[10px] font-sans font-semibold text-amber-800 dark:text-amber-300 px-1.5 py-0.5 rounded bg-amber-500/15">
-                      ΔE {pair.deltaE.toFixed(1)}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => handleMergeSwatches(pair.indexA, pair.indexB)}
-                    disabled={swatches.length <= 2}
-                    className="px-2.5 py-1 rounded text-[11px] font-semibold border border-amber-600/50 text-amber-900 dark:text-amber-200 hover:bg-amber-500/20 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
-                  >
-                    Merge
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 min-w-0">
-          {swatches.map((swatch) => {
-            const isNearDup = nearDuplicateHexSet.has(swatch.hex);
-            return (
-              <div
-                key={swatch.hex}
-                className={`p-3 rounded-lg border text-xs flex flex-col items-center transition-all min-w-0 ${
-                  swatch.inkPass <= currentStep
-                    ? isNearDup
-                      ? 'border-amber-500/70 bg-amber-500/5'
-                      : 'border-paper-text/40 dark:border-carbon-text/40 bg-paper-border/10 dark:bg-carbon-border/10'
-                    : 'opacity-40 border-dashed border-gray-400'
-                }`}
-              >
-                <div
-                  className="w-full h-12 rounded border shadow-inner mb-2 relative flex items-center justify-center gap-1"
-                  style={{ backgroundColor: swatch.hex }}
-                >
-                  {swatch.isPinned && (
-                    <span className="text-[10px] font-mono uppercase tracking-wider bg-black/60 text-white rounded px-1.5 py-0.5" title="User Pinned Locked Ink">
-                      Pinned
-                    </span>
-                  )}
-                  {isNearDup && (
-                    <span className="text-[10px] font-mono uppercase tracking-wider bg-amber-600/90 text-white rounded px-1.5 py-0.5" title={`Close to another ink (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}>
-                      Similar
-                    </span>
-                  )}
-                </div>
-                <span className="font-mono font-bold uppercase flex items-center gap-1">
-                  {swatch.hex}
-                </span>
-                <span className="text-[10px] text-paper-muted dark:text-carbon-muted">
-                  Pass {swatch.inkPass} • L*: {Math.round(swatch.lightness)}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* Tab Content: Generated Carving Script */}
-      <div className={activeTab === 'script' ? 'bg-paper-bg dark:bg-carbon-bg p-4 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-mono leading-relaxed space-y-3 min-w-0 overflow-x-auto' : 'hidden'}>
-        <div className="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wider">
-          --- AUTOMATED REDUCTION CARVING INSTRUCTIONS ---
-        </div>
-        <div>Organized by CIELAB Lightness L* (Lightest to Darkest).</div>
-        
-        <div className="p-2 bg-yellow-500/10 border border-yellow-500/30 rounded text-yellow-800 dark:text-yellow-200">
-          <strong>Step 0 (Initial Highlight Carve):</strong><br />
-          Carve away all paper-white highlight areas on the un-inked linoleum block before printing Pass 1.
-        </div>
-
-        {swatches.map((swatch, idx) => (
-          <div key={swatch.hex} className="p-2 border border-paper-border dark:border-carbon-border rounded flex items-center justify-between min-w-0 gap-2">
-            <div className="min-w-0">
-              <strong>Step {idx + 1}: Print Ink Pass {swatch.inkPass} ({swatch.hex}){swatch.isPinned ? ' [Pinned Ink]' : ''}</strong>
-              <div className="text-[11px] text-paper-muted dark:text-carbon-muted font-sans mt-0.5">
-                {idx < swatches.length - 1
-                  ? `After printing, carve away all regions that should remain ${swatch.hex} on paper.`
-                  : 'Final pass completed! Lock in final dark outlines and detail cuts.'}
-              </div>
-            </div>
-            <div className="w-6 h-6 rounded border shrink-0" style={{ backgroundColor: swatch.hex }} />
-          </div>
-        ))}
-      </div>
+      <CarvingScriptTab
+        isActive={activeTab === 'script'}
+        swatches={swatches}
+      />
 
     </div>
   );

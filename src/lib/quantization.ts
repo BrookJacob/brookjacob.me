@@ -1,14 +1,16 @@
-export type ColorSpaceMode = 'lab' | 'false-lab' | 'rgb';
+import {
+  hexToRgb,
+  rgbToHex,
+  rgbToLab,
+  labDistSq,
+  rgbToFalseLab,
+  labToRgb,
+  buildLabBuffer,
+  type ColorSpaceMode,
+  type ColorSwatch,
+} from './colorMath';
 
-export interface ColorSwatch {
-  r: number;
-  g: number;
-  b: number;
-  hex: string;
-  lightness: number;
-  inkPass: number;
-  isPinned?: boolean;
-}
+export { buildLabBuffer, type ColorSpaceMode, type ColorSwatch };
 
 export interface QuantizeRequestPayload {
   pixels: Uint8ClampedArray;
@@ -31,104 +33,6 @@ export interface QuantizeResultPayload {
   height: number;
   speckleCleanup: number;
 }
-
-// Convert hex string to RGB
-export const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
-  const cleaned = hex.replace('#', '');
-  const num = parseInt(cleaned, 16);
-  return {
-    r: (num >> 16) & 255,
-    g: (num >> 8) & 255,
-    b: num & 255,
-  };
-};
-
-// Convert RGB to hex string
-export const rgbToHex = (r: number, g: number, b: number): string => {
-  return '#' + [r, g, b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
-};
-
-// Convert sRGB to CIELAB (L*a*b*) matching main.py (cv2.COLOR_RGB2Lab)
-export const rgbToLab = (r: number, g: number, b: number): [number, number, number] => {
-  let sr = r / 255;
-  let sg = g / 255;
-  let sb = b / 255;
-
-  sr = sr > 0.04045 ? Math.pow((sr + 0.055) / 1.055, 2.4) : sr / 12.92;
-  sg = sg > 0.04045 ? Math.pow((sg + 0.055) / 1.055, 2.4) : sg / 12.92;
-  sb = sb > 0.04045 ? Math.pow((sb + 0.055) / 1.055, 2.4) : sb / 12.92;
-
-  const x = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
-  const y = (sr * 0.2126729 + sg * 0.7151522 + sb * 0.0721750) / 1.00000;
-  const z = (sr * 0.0193339 + sg * 0.1191920 + sb * 0.9503041) / 1.08883;
-
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const fx = f(x);
-  const fy = f(y);
-  const fz = f(z);
-
-  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-};
-
-// Squared Euclidean distance in 3D color space (Delta E^2 in CIELAB)
-export const labDistSq = (c1: [number, number, number], c2: [number, number, number]): number => {
-  const dL = c1[0] - c2[0];
-  const da = c1[1] - c2[1];
-  const db = c1[2] - c2[2];
-  return dL * dL + da * da + db * db;
-};
-
-// False CIELAB conversion - falsely interprets sRGB [R, G, B] bytes directly as [L*, a*, b*]
-// This happy accident produced the iconic palette in the physical print "View From A Distance"!
-export const rgbToFalseLab = (r: number, g: number, b: number): [number, number, number] => {
-  const L = (r / 255) * 100;
-  const a = g - 128;
-  const bVal = b - 128;
-  return [L, a, bVal];
-};
-
-// Convert CIELAB [L*, a*, b*] back to sRGB [R, G, B]
-export const labToRgb = (L: number, a: number, b: number): [number, number, number] => {
-  const fy = (L + 16) / 116;
-  const fx = a / 500 + fy;
-  const fz = fy - b / 200;
-
-  const fInv = (t: number) => {
-    const t3 = t * t * t;
-    return t3 > 0.008856 ? t3 : (t - 16 / 116) / 7.787;
-  };
-
-  const x = fInv(fx) * 0.95047;
-  const y = fInv(fy) * 1.00000;
-  const z = fInv(fz) * 1.08883;
-
-  const rLinear = x * 3.2406 + y * -1.5372 + z * -0.4986;
-  const gLinear = x * -0.9689 + y * 1.8758 + z * 0.0415;
-  const bLinear = x * 0.0557 + y * -0.2040 + z * 1.0570;
-
-  const gamma = (v: number) => {
-    if (v <= 0) return 0;
-    return v > 0.0031308 ? 1.055 * Math.pow(v, 1 / 2.4) - 0.055 : 12.92 * v;
-  };
-
-  return [
-    Math.min(255, Math.max(0, Math.round(gamma(rLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(gamma(gLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(gamma(bLinear) * 255))),
-  ];
-};
-
-// Precompute a packed Float32Array [L*, a*, b*, ...] buffer for an entire RGBA pixel buffer
-export const buildLabBuffer = (pixels: Uint8ClampedArray, numPixels: number): Float32Array => {
-  const labBuffer = new Float32Array(numPixels * 3);
-  for (let p = 0, i = 0, j = 0; p < numPixels; p++, i += 4, j += 3) {
-    const [L, a, b] = rgbToLab(pixels[i], pixels[i + 1], pixels[i + 2]);
-    labBuffer[j] = L;
-    labBuffer[j + 1] = a;
-    labBuffer[j + 2] = b;
-  }
-  return labBuffer;
-};
 
 // Map speckle cleanup level (0..25) to minimum carvable island area in pixels
 export const getMinIslandArea = (level: number): number => {
