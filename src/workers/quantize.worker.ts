@@ -1,25 +1,38 @@
 import {
   quantizeImage,
-  cleanLabelMap,
   buildLabBuffer,
   type QuantizeRequestPayload,
   type QuantizeResultPayload,
+  type ColorSwatch,
 } from '../lib/quantization';
+import {
+  applyLabPreFilter,
+  labBufferToRgba,
+  type PreFilterMode,
+} from '../lib/prefilter';
+import {
+  smoothLabelMap,
+  type SmoothLabelMapResult,
+} from '../lib/labelSmoothing';
 
 export type QuantizeWorkerRequest =
   | ({
       type: 'quantize';
       requestId: number;
       imageVersion: number;
+      preFilterMode: PreFilterMode;
+      preFilterRadius: number;
     } & Omit<QuantizeRequestPayload, 'labBuffer'>)
   | {
-      type: 'cleanup';
+      type: 'smooth';
       requestId: number;
       rawIndices: Uint8Array;
+      rawSwatches: ColorSwatch[];
       width: number;
       height: number;
-      numLabels: number;
-      speckleCleanup: number;
+      shapeSmoothing: number;
+      minIslandArea: number;
+      protectDarkestInk: boolean;
     };
 
 export type QuantizeWorkerResponse =
@@ -27,52 +40,97 @@ export type QuantizeWorkerResponse =
       type: 'quantized';
       requestId: number;
     } & QuantizeResultPayload)
-  | {
-      type: 'cleaned';
+  | ({
+      type: 'smoothed';
       requestId: number;
-      indices: Uint8Array;
-    };
+    } & SmoothLabelMapResult);
 
 const workerScope = self as unknown as {
   onmessage: ((event: MessageEvent<QuantizeWorkerRequest>) => void) | null;
   postMessage: (message: QuantizeWorkerResponse, transfer?: Transferable[]) => void;
 };
 
-// Cached per-image CIELAB Float32Array buffer (invalidated only when source imageVersion changes)
-let cachedImageVersion = -1;
-let cachedLabBuffer: Float32Array | null = null;
+// Stage A caches: base raw Lab buffer per imageVersion + filtered Lab/RGBA per (imageVersion, mode, radius)
+let cachedBaseImageVersion = -1;
+let cachedBaseLab: Float32Array | null = null;
+
+let cachedFilterKey = '';
+let cachedFilteredLab: Float32Array | null = null;
+let cachedFilteredPixels: Uint8ClampedArray | null = null;
+
+const collectUniqueTransfers = (arrays: Uint8Array[]): Transferable[] => {
+  const seen = new Set<ArrayBufferLike>();
+  const out: Transferable[] = [];
+  for (const arr of arrays) {
+    if (!seen.has(arr.buffer)) {
+      seen.add(arr.buffer);
+      out.push(arr.buffer);
+    }
+  }
+  return out;
+};
 
 workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
   const msg = event.data;
 
   if (msg.type === 'quantize') {
     const numPixels = msg.width * msg.height;
-    let labBuffer: Float32Array | undefined;
+    const usePreFilter = msg.preFilterMode !== 'off' && msg.preFilterRadius > 0;
+    const needsBaseLab = msg.colorSpace === 'lab' || usePreFilter;
 
-    if (msg.colorSpace === 'lab') {
+    if (needsBaseLab) {
       if (
-        cachedImageVersion !== msg.imageVersion ||
-        !cachedLabBuffer ||
-        cachedLabBuffer.length !== numPixels * 3
+        cachedBaseImageVersion !== msg.imageVersion ||
+        !cachedBaseLab ||
+        cachedBaseLab.length !== numPixels * 3
       ) {
-        cachedLabBuffer = buildLabBuffer(msg.pixels, numPixels);
-        cachedImageVersion = msg.imageVersion;
+        cachedBaseLab = buildLabBuffer(msg.pixels, numPixels);
+        cachedBaseImageVersion = msg.imageVersion;
+        cachedFilterKey = '';
+        cachedFilteredLab = null;
+        cachedFilteredPixels = null;
       }
-      labBuffer = cachedLabBuffer;
-    } else if (cachedImageVersion !== msg.imageVersion) {
-      // Release stale Lab buffer when source image changes
-      cachedLabBuffer = null;
-      cachedImageVersion = -1;
+    } else if (cachedBaseImageVersion !== msg.imageVersion) {
+      cachedBaseLab = null;
+      cachedBaseImageVersion = -1;
+      cachedFilterKey = '';
+      cachedFilteredLab = null;
+      cachedFilteredPixels = null;
+    }
+
+    let activeLab: Float32Array | undefined = cachedBaseLab ?? undefined;
+    let sourcePixels: Uint8ClampedArray = msg.pixels;
+
+    if (usePreFilter && cachedBaseLab) {
+      const key = `${msg.imageVersion}:${msg.preFilterMode}:${msg.preFilterRadius}`;
+      if (cachedFilterKey !== key || !cachedFilteredLab || !cachedFilteredPixels) {
+        cachedFilteredLab = applyLabPreFilter(
+          cachedBaseLab,
+          msg.width,
+          msg.height,
+          msg.preFilterMode,
+          msg.preFilterRadius
+        );
+        cachedFilteredPixels = labBufferToRgba(cachedFilteredLab, numPixels);
+        cachedFilterKey = key;
+      }
+      activeLab = cachedFilteredLab;
+      sourcePixels = cachedFilteredPixels;
     }
 
     const result = quantizeImage({
       ...msg,
-      labBuffer,
+      pixels: sourcePixels,
+      labBuffer: msg.colorSpace === 'lab' ? activeLab : undefined,
     });
-    const transfer: Transferable[] = [result.rawIndices.buffer];
-    if (result.indices.buffer !== result.rawIndices.buffer) {
-      transfer.push(result.indices.buffer);
-    }
+
+    const transfer = collectUniqueTransfers([
+      result.rawIndices,
+      result.indices,
+      result.previewIndices,
+      result.changedMask,
+    ]);
+
     workerScope.postMessage(
       {
         type: 'quantized',
@@ -84,22 +142,43 @@ workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
     return;
   }
 
-  if (msg.type === 'cleanup') {
-    const cleaned = cleanLabelMap(
+  if (msg.type === 'smooth') {
+    const smoothed = smoothLabelMap(
       msg.rawIndices,
+      msg.rawSwatches,
       msg.width,
       msg.height,
-      msg.numLabels,
-      msg.speckleCleanup
+      {
+        shapeSmoothing: msg.shapeSmoothing,
+        minIslandArea: msg.minIslandArea,
+        protectDarkestInk: msg.protectDarkestInk,
+        enablePreview2x: true,
+      }
     );
-    const indices = cleaned === msg.rawIndices ? new Uint8Array(msg.rawIndices) : cleaned;
+
+    // Ensure transferred arrays are distinct from rawIndices if no-op returned rawIndices directly
+    const indices =
+      smoothed.indices === msg.rawIndices ? new Uint8Array(smoothed.indices) : smoothed.indices;
+    const previewIndices =
+      smoothed.previewIndices === msg.rawIndices
+        ? indices
+        : smoothed.previewIndices;
+
+    const transfer = collectUniqueTransfers([
+      indices,
+      previewIndices,
+      smoothed.changedMask,
+    ]);
+
     workerScope.postMessage(
       {
-        type: 'cleaned',
+        type: 'smoothed',
         requestId: msg.requestId,
+        ...smoothed,
         indices,
+        previewIndices,
       },
-      [indices.buffer]
+      transfer
     );
   }
 };

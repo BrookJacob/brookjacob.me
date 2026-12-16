@@ -57,7 +57,7 @@ const MOCK_PROJECTS: Project[] = [
   {
     id: 'proj-4',
     slug: 'image-quantization',
-    title: 'Image Quantization & Multi-Block Linocut Tooling Engine',
+    title: 'Image Quantization & Reduction Linocut Tooling Engine',
     description: 'Interactive React & TypeScript web studio alongside a custom Python GIMP 3.0 plugin for translating continuous tone artwork into physical reduction linocut ink passes, mother-color palettes, and carving guides.',
     longDescription: 'A computational printmaking suite featuring an interactive browser studio built in TypeScript and React, alongside a custom Python GIMP 3.0 plugin for studio pre-press preparation. Translates continuous-tone imagery into discrete K-Means ink swatches, applies edge-preserving box blurs for carving gougeability, blends mother-color undertones for ink harmony, and generates automated reduction carving instructions.',
     techStack: ['TypeScript', 'React', 'HTML5 Canvas', 'Python (GIMP 3.0 Plugin)'],

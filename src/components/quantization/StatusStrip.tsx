@@ -1,5 +1,4 @@
 import type { FC } from 'react';
-import { getMinIslandArea } from '../../lib/quantization';
 import type { StudioSettings } from './studioSettings';
 import type { PanelId } from './Toolbar';
 
@@ -71,19 +70,40 @@ export const StatusStrip: FC<StatusStripProps> = ({
         <span>{colorSpaceLabel(settings.colorSpace)}</span>
       </button>
 
+      {settings.preFilterMode !== 'off' && (
+        <button
+          type="button"
+          onClick={() => onOpenPanel('carving')}
+          className={chipClass}
+          title="Open Pre-filter settings in Carving panel"
+        >
+          <span className="capitalize">
+            {settings.preFilterMode} {settings.preFilterRadius}px
+          </span>
+        </button>
+      )}
+
       <button
         type="button"
         onClick={() => onOpenPanel('carving')}
         className={chipClass}
-        title="Open Carving settings"
+        title="Open Shape Smoothing & Speckle settings in Carving panel"
       >
         <span>
-          Cleanup{' '}
-          {settings.speckleCleanup === 0
-            ? 'Off'
-            : `${getMinIslandArea(settings.speckleCleanup)}px`}
+          Smooth {settings.shapeSmoothing === 0 ? 'Off' : `${settings.shapeSmoothing}px`}
         </span>
       </button>
+
+      {settings.minIslandArea > 0 && (
+        <button
+          type="button"
+          onClick={() => onOpenPanel('carving')}
+          className={chipClass}
+          title="Open Smallest Speck setting in Carving panel"
+        >
+          <span>Speck {settings.minIslandArea}px</span>
+        </button>
+      )}
 
       <button
         type="button"
