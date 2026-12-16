@@ -1,9 +1,14 @@
 import type { ColorSpaceMode } from '../../lib/colorMath';
 import { DEFAULT_PAPER_HEX, type OverprintMode } from '../../lib/overprint';
+import type { PreFilterMode } from '../../lib/prefilter';
 
 export interface StudioSettings {
   paletteSize: number;
-  speckleCleanup: number;
+  preFilterMode: PreFilterMode;
+  preFilterRadius: number;
+  shapeSmoothing: number;
+  minIslandArea: number;
+  protectDarkestInk: boolean;
   motherMix: number;
   motherHex: string;
   colorSpace: ColorSpaceMode;
@@ -15,7 +20,11 @@ export interface StudioSettings {
 
 export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   paletteSize: 6,
-  speckleCleanup: 0,
+  preFilterMode: 'off',
+  preFilterRadius: 2,
+  shapeSmoothing: 0,
+  minIslandArea: 0,
+  protectDarkestInk: false,
   motherMix: 0,
   motherHex: '#80828C',
   colorSpace: 'lab',
@@ -27,7 +36,11 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
 
 export type StudioSettingsAction =
   | { type: 'SET_PALETTE_SIZE'; value: number }
-  | { type: 'SET_SPECKLE_CLEANUP'; value: number }
+  | { type: 'SET_PRE_FILTER_MODE'; value: PreFilterMode }
+  | { type: 'SET_PRE_FILTER_RADIUS'; value: number }
+  | { type: 'SET_SHAPE_SMOOTHING'; value: number }
+  | { type: 'SET_MIN_ISLAND_AREA'; value: number }
+  | { type: 'SET_PROTECT_DARKEST_INK'; value: boolean }
   | { type: 'SET_MOTHER_MIX'; value: number }
   | { type: 'SET_MOTHER_HEX'; value: string }
   | { type: 'SET_COLOR_SPACE'; value: ColorSpaceMode }
@@ -43,6 +56,9 @@ const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(mi
 const isValidHex = (v: unknown): v is string =>
   typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
 
+const isPreFilterMode = (v: unknown): v is PreFilterMode =>
+  v === 'off' || v === 'gaussian' || v === 'median' || v === 'kuwahara';
+
 export function studioSettingsReducer(
   state: StudioSettings,
   action: StudioSettingsAction
@@ -50,8 +66,16 @@ export function studioSettingsReducer(
   switch (action.type) {
     case 'SET_PALETTE_SIZE':
       return { ...state, paletteSize: clamp(Math.round(action.value), 3, 30) };
-    case 'SET_SPECKLE_CLEANUP':
-      return { ...state, speckleCleanup: clamp(Math.round(action.value), 0, 25) };
+    case 'SET_PRE_FILTER_MODE':
+      return { ...state, preFilterMode: action.value };
+    case 'SET_PRE_FILTER_RADIUS':
+      return { ...state, preFilterRadius: clamp(Math.round(action.value), 1, 60) };
+    case 'SET_SHAPE_SMOOTHING':
+      return { ...state, shapeSmoothing: clamp(Math.round(action.value), 0, 32) };
+    case 'SET_MIN_ISLAND_AREA':
+      return { ...state, minIslandArea: clamp(Math.round(action.value), 0, 5000) };
+    case 'SET_PROTECT_DARKEST_INK':
+      return { ...state, protectDarkestInk: action.value };
     case 'SET_MOTHER_MIX':
       return { ...state, motherMix: clamp(Math.round(action.value), 0, 30) };
     case 'SET_MOTHER_HEX':
@@ -73,10 +97,23 @@ export function studioSettingsReducer(
           typeof s.paletteSize === 'number' && !Number.isNaN(s.paletteSize)
             ? clamp(Math.round(s.paletteSize), 3, 30)
             : state.paletteSize,
-        speckleCleanup:
-          typeof s.speckleCleanup === 'number' && !Number.isNaN(s.speckleCleanup)
-            ? clamp(Math.round(s.speckleCleanup), 0, 25)
-            : state.speckleCleanup,
+        preFilterMode: isPreFilterMode(s.preFilterMode) ? s.preFilterMode : state.preFilterMode,
+        preFilterRadius:
+          typeof s.preFilterRadius === 'number' && !Number.isNaN(s.preFilterRadius)
+            ? clamp(Math.round(s.preFilterRadius), 1, 60)
+            : state.preFilterRadius,
+        shapeSmoothing:
+          typeof s.shapeSmoothing === 'number' && !Number.isNaN(s.shapeSmoothing)
+            ? clamp(Math.round(s.shapeSmoothing), 0, 32)
+            : state.shapeSmoothing,
+        minIslandArea:
+          typeof s.minIslandArea === 'number' && !Number.isNaN(s.minIslandArea)
+            ? clamp(Math.round(s.minIslandArea), 0, 5000)
+            : state.minIslandArea,
+        protectDarkestInk:
+          typeof s.protectDarkestInk === 'boolean'
+            ? s.protectDarkestInk
+            : state.protectDarkestInk,
         motherMix:
           typeof s.motherMix === 'number' && !Number.isNaN(s.motherMix)
             ? clamp(Math.round(s.motherMix), 0, 30)

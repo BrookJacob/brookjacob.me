@@ -19,7 +19,6 @@
 
 import {
   useState,
-  useReducer,
   useEffect,
   useRef,
   useId,
@@ -34,20 +33,26 @@ import {
   NEAR_DUPLICATE_DELTA_E,
   type ColorSpaceMode,
 } from '../lib/colorMath';
-import { getMinIslandArea } from '../lib/quantization';
 import type { OverprintMode } from '../lib/overprint';
+import type { PreFilterMode } from '../lib/prefilter';
 import { drawSampleImage, drawWaveImage, drawForestImage } from '../lib/studioPresets';
 import { useQuantizationWorker } from '../hooks/useQuantizationWorker';
 import {
   DEFAULT_STUDIO_SETTINGS,
   studioSettingsReducer,
+  type StudioSettings,
 } from './quantization/studioSettings';
+import { useStudioHistory } from './quantization/useStudioHistory';
 import { Toolbar, type PanelId } from './quantization/Toolbar';
 import { StatusStrip } from './quantization/StatusStrip';
 import { SidePanel } from './quantization/SidePanel';
 import { SliderField } from './quantization/SliderField';
 import { ColorField } from './quantization/ColorField';
-import { CanvasViewTab } from './quantization/CanvasViewTab';
+import {
+  CanvasViewTab,
+  type CanvasViewMode,
+  type SplitCompareBase,
+} from './quantization/CanvasViewTab';
 import { InkPaletteTab } from './quantization/InkPaletteTab';
 import { CarvingScriptTab } from './quantization/CarvingScriptTab';
 
@@ -74,7 +79,7 @@ const sampleCanvasColor = (
   const clampedX = Math.max(0, Math.min(canvas.width - 1, x));
   const clampedY = Math.max(0, Math.min(canvas.height - 1, y));
 
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   const pixel = ctx.getImageData(clampedX, clampedY, 1, 1).data;
   return rgbToHex(pixel[0], pixel[1], pixel[2]);
@@ -89,10 +94,17 @@ const PRESET_LABELS: Record<string, string> = {
 };
 
 export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSrc }) => {
-  const [settings, dispatchSettings] = useReducer(
-    studioSettingsReducer,
-    DEFAULT_STUDIO_SETTINGS
-  );
+  const {
+    state: historyState,
+    canUndo,
+    canRedo,
+    dispatchSettings,
+    updateSnapshot,
+    undo,
+    redo,
+  } = useStudioHistory();
+
+  const { settings, pinnedColors, isCumulativeMode, isMirrored } = historyState;
 
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
   const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches'>('canvas');
@@ -100,21 +112,25 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [imageVersion, setImageVersion] = useState<number>(0);
   const [selectedPreset, setSelectedPreset] = useState<string>(initialImageSrc ? 'initial' : 'sunset');
 
-  const [pinnedColors, setPinnedColors] = useState<string[]>([]);
   const [customTargetSeed, setCustomTargetSeed] = useState<string>('#3b82f6');
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
-  const [isCumulativeMode, setIsCumulativeMode] = useState<boolean>(true);
-  const [isMirrored, setIsMirrored] = useState<boolean>(false);
+  const [showChangedOverlay, setShowChangedOverlay] = useState<boolean>(false);
+  const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('output');
+  const [splitCompareBase, setSplitCompareBase] = useState<SplitCompareBase>('source');
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
   const [scriptCopyFeedback, setScriptCopyFeedback] = useState<boolean>(false);
+  const [importFeedback, setImportFeedback] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
+  const rawOutputCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const settingsImportInputRef = useRef<HTMLInputElement>(null);
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
   const maxDimensionRef = useRef<number>(settings.maxDimension);
   maxDimensionRef.current = settings.maxDimension;
+  const prevPaletteSizeRef = useRef<number>(settings.paletteSize);
   const toolbarButtonRefs = useRef<Record<PanelId, HTMLButtonElement | null>>({
     image: null,
     palette: null,
@@ -131,6 +147,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const fileInputId = useId();
   const presetSelectId = useId();
   const colorSpaceSelectId = useId();
+  const preFilterModeSelectId = useId();
   const overprintModeSelectId = useId();
   const panelImageId = useId();
   const panelPaletteId = useId();
@@ -155,6 +172,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const {
     swatches,
     overprintPlan,
+    smoothingStats,
     isProcessing,
     setIsProcessing,
     hasOutput,
@@ -164,8 +182,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   } = useQuantizationWorker({
     originalCanvasRef,
     outputCanvasRef: canvasRef,
+    rawOutputCanvasRef,
     paletteSize: settings.paletteSize,
-    speckleCleanup: settings.speckleCleanup,
+    preFilterMode: settings.preFilterMode,
+    preFilterRadius: settings.preFilterRadius,
+    shapeSmoothing: settings.shapeSmoothing,
+    minIslandArea: settings.minIslandArea,
+    protectDarkestInk: settings.protectDarkestInk,
     motherMix: settings.motherMix,
     motherHex: settings.motherHex,
     pinnedColors,
@@ -177,6 +200,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     overprintMode: settings.overprintMode,
     inkOpacity: settings.inkOpacity,
     paperHex: settings.paperHex,
+    showChangedOverlay,
+    renderRawComparison: canvasViewMode === 'split' && splitCompareBase === 'raw',
   });
 
   const closePanel = useCallback((returnFocus: boolean) => {
@@ -208,7 +233,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     (img: HTMLImageElement, maxDim: number, skipIfSameSize = false) => {
       const origCanvas = originalCanvasRef.current;
       if (!origCanvas) return;
-      const ctx = origCanvas.getContext('2d');
+      const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
 
       let w = img.width;
@@ -253,7 +278,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         setIsProcessing(false);
         return;
       }
-      const ctx = origCanvas.getContext('2d');
+      const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
         setIsProcessing(false);
         return;
@@ -273,7 +298,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     } else {
       const origCanvas = originalCanvasRef.current;
       if (!origCanvas) return;
-      const ctx = origCanvas.getContext('2d');
+      const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
 
       origCanvas.width = 600;
@@ -282,6 +307,14 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       setImageVersion((v) => v + 1);
     }
   }, [initialImageSrc]);
+
+  // Sync visible pass count whenever paletteSize changes (including Undo/Redo)
+  useEffect(() => {
+    if (prevPaletteSizeRef.current !== settings.paletteSize) {
+      prevPaletteSizeRef.current = settings.paletteSize;
+      setCurrentStep(settings.paletteSize);
+    }
+  }, [settings.paletteSize]);
 
   // Re-draw loaded image when maxDimension setting changes (debounced for slider drags)
   useEffect(() => {
@@ -295,19 +328,42 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     return () => window.clearTimeout(timer);
   }, [settings.maxDimension, drawLoadedImageToCanvas]);
 
-  // Esc order: cancel eyedropper first, then close open panel (returning focus)
+  // Keyboard shortcuts: Esc (eyedropper -> panel) and Undo/Redo (Ctrl/Cmd+Z, Ctrl+Y / Cmd+Shift+Z)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (isEyedropperActive) {
-        setIsEyedropperActive(false);
-      } else if (openPanel !== null) {
-        closePanel(true);
+      if (e.key === 'Escape') {
+        if (isEyedropperActive) {
+          setIsEyedropperActive(false);
+        } else if (openPanel !== null) {
+          closePanel(true);
+        }
+        return;
+      }
+
+      if (e.ctrlKey || e.metaKey) {
+        const target = e.target as HTMLElement | null;
+        const isTextInput =
+          target &&
+          (target.tagName === 'TEXTAREA' ||
+            (target.tagName === 'INPUT' &&
+              ['text', 'number', 'search', 'url', 'email'].includes(
+                (target as HTMLInputElement).type
+              )));
+        if (isTextInput) return;
+
+        const key = e.key.toLowerCase();
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          undo();
+        } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          redo();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEyedropperActive, openPanel, closePanel]);
+  }, [isEyedropperActive, openPanel, closePanel, undo, redo]);
 
   // Handle Save Image download process: encode PNG Blob on demand (baking in mirror flip if active)
   const handleSaveImage = async () => {
@@ -377,6 +433,65 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
   };
 
+  // Import studio settings from an exported JSON file (single atomic undoable snapshot)
+  const handleImportSettingsFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setLoadError(null);
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setLoadError('Could not read the selected settings file.');
+    };
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(String(event.target?.result ?? ''));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('Invalid root object');
+        }
+
+        const rawSettings: Partial<StudioSettings> =
+          parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+            ? parsed.settings
+            : parsed;
+
+        const validPinned: string[] | null = Array.isArray(parsed.pinnedColors)
+          ? Array.from(
+              new Set<string>(
+                parsed.pinnedColors
+                  .filter(
+                    (c: unknown): c is string =>
+                      typeof c === 'string' && /^#[0-9a-fA-F]{6}$/.test(c)
+                  )
+                  .map((c: string) => c.toLowerCase())
+              )
+            )
+          : null;
+
+        updateSnapshot((prev) => ({
+          settings: studioSettingsReducer(prev.settings, {
+            type: 'LOAD_SETTINGS',
+            settings: rawSettings,
+          }),
+          pinnedColors: validPinned ?? prev.pinnedColors,
+          isCumulativeMode:
+            typeof parsed.isCumulativeMode === 'boolean'
+              ? parsed.isCumulativeMode
+              : prev.isCumulativeMode,
+          isMirrored:
+            typeof parsed.isMirrored === 'boolean' ? parsed.isMirrored : prev.isMirrored,
+        }));
+
+        setImportFeedback(true);
+        setTimeout(() => setImportFeedback(false), 2200);
+      } catch {
+        setLoadError('Could not import settings: please select a valid studio JSON file.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
   // Copy plain-text carving script (using inkHex) to clipboard
   const handleCopyCarvingScript = async () => {
     if (swatches.length === 0) return;
@@ -409,19 +524,35 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const addPinnedColor = (hex: string) => {
     const formatted = hex.toLowerCase();
     setCustomTargetSeed(formatted);
-    if (!pinnedColors.includes(formatted)) {
-      const updated = [...pinnedColors, formatted];
-      setPinnedColors(updated);
-      if (settings.paletteSize < updated.length) {
-        dispatchSettings({ type: 'SET_PALETTE_SIZE', value: updated.length });
-        setCurrentStep(updated.length);
+    let nextPaletteSize: number | null = null;
+    updateSnapshot((prev) => {
+      if (prev.pinnedColors.includes(formatted)) return prev;
+      const updated = [...prev.pinnedColors, formatted];
+      const nextSettings =
+        prev.settings.paletteSize < updated.length
+          ? { ...prev.settings, paletteSize: updated.length }
+          : prev.settings;
+      if (nextSettings.paletteSize !== prev.settings.paletteSize) {
+        nextPaletteSize = nextSettings.paletteSize;
       }
+      return {
+        ...prev,
+        pinnedColors: updated,
+        settings: nextSettings,
+      };
+    });
+    if (nextPaletteSize !== null) {
+      setCurrentStep(nextPaletteSize);
     }
   };
 
   // Remove pinned target color
   const removePinnedColor = (hex: string) => {
-    setPinnedColors(pinnedColors.filter((c) => c.toLowerCase() !== hex.toLowerCase()));
+    const target = hex.toLowerCase();
+    updateSnapshot((prev) => ({
+      ...prev,
+      pinnedColors: prev.pinnedColors.filter((c) => c.toLowerCase() !== target),
+    }));
   };
 
   // Eyedropper activation: tries native EyeDropper API first, falls back to in-canvas picker
@@ -498,7 +629,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setLoadError(null);
     const origCanvas = originalCanvasRef.current;
     if (!origCanvas) return;
-    const ctx = origCanvas.getContext('2d');
+    const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return;
 
     origCanvas.width = 600;
@@ -564,19 +695,44 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         settings={settings}
         selectedPresetLabel={selectedPresetLabel}
         isCumulativeMode={isCumulativeMode}
-        onToggleCumulative={() => setIsCumulativeMode((v) => !v)}
+        onToggleCumulative={() =>
+          updateSnapshot((prev) => ({
+            ...prev,
+            isCumulativeMode: !prev.isCumulativeMode,
+          }))
+        }
         isMirrored={isMirrored}
-        onToggleMirror={() => setIsMirrored((v) => !v)}
+        onToggleMirror={() =>
+          updateSnapshot((prev) => ({
+            ...prev,
+            isMirrored: !prev.isMirrored,
+          }))
+        }
         isEyedropperActive={isEyedropperActive}
         onToggleEyedropper={handleToggleEyedropper}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={undo}
+        onRedo={redo}
         hasOutput={hasOutput}
         isProcessing={isProcessing}
         saveFeedback={saveFeedback}
         scriptCopyFeedback={scriptCopyFeedback}
+        importFeedback={importFeedback}
         onSaveImage={handleSaveImage}
         onExportSettingsJson={handleExportSettingsJson}
+        onImportSettingsJson={() => settingsImportInputRef.current?.click()}
         onCopyCarvingScript={handleCopyCarvingScript}
         onCloseExportMenu={() => closePanel(false)}
+      />
+
+      <input
+        ref={settingsImportInputRef}
+        type="file"
+        accept="application/json,.json"
+        onChange={handleImportSettingsFile}
+        aria-label="Import studio settings JSON file"
+        className="hidden"
       />
 
       {/* 3. Status Strip */}
@@ -586,8 +742,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         isMirrored={isMirrored}
         isCumulativeMode={isCumulativeMode}
         onOpenPanel={(panel) => setOpenPanel(panel)}
-        onToggleMirror={() => setIsMirrored((v) => !v)}
-        onToggleCumulative={() => setIsCumulativeMode((v) => !v)}
+        onToggleMirror={() =>
+          updateSnapshot((prev) => ({ ...prev, isMirrored: !prev.isMirrored }))
+        }
+        onToggleCumulative={() =>
+          updateSnapshot((prev) => ({
+            ...prev,
+            isCumulativeMode: !prev.isCumulativeMode,
+          }))
+        }
       />
 
       {/* Visible Image Load Error Banner */}
@@ -695,6 +858,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             isActive={activeTab === 'canvas'}
             originalCanvasRef={originalCanvasRef}
             outputCanvasRef={canvasRef}
+            rawOutputCanvasRef={rawOutputCanvasRef}
+            splitCompareBase={splitCompareBase}
+            onSplitCompareBaseChange={setSplitCompareBase}
+            onViewModeChange={setCanvasViewMode}
             swatches={swatches}
             overprintPlan={overprintPlan}
             isEyedropperActive={isEyedropperActive}
@@ -717,6 +884,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             isActive={activeTab === 'swatches'}
             swatches={swatches}
             overprintPlan={overprintPlan}
+            coverage={smoothingStats?.coverage}
             currentStep={currentStep}
             nearDuplicatePairs={nearDuplicatePairs}
             onMergeSwatches={handleMergeSwatches}
@@ -888,24 +1056,149 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               <SidePanel
                 id={panelDomIds.carving}
                 title="Carving Prep"
-                subtitle="Simplify uncarvable islands while keeping crisp edges"
+                subtitle="Lab pre-filtering, crisp label smoothing, and speck removal"
                 onClose={() => closePanel(true)}
               >
-                <SliderField
-                  label="Speckle Cleanup"
-                  value={settings.speckleCleanup}
-                  min={0}
-                  max={25}
-                  valueDisplay={
-                    settings.speckleCleanup === 0
-                      ? 'Off'
-                      : `${getMinIslandArea(settings.speckleCleanup)}px min`
-                  }
-                  hint="Applies a 3×3 majority filter and merges isolated regions smaller than the minimum carvable area."
-                  onChange={(val) =>
-                    dispatchSettings({ type: 'SET_SPECKLE_CLEANUP', value: val })
-                  }
-                />
+                {/* Stage A: Pre-filter */}
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor={preFilterModeSelectId}
+                      className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                    >
+                      Pre-filter (CIELAB)
+                    </label>
+                    <select
+                      id={preFilterModeSelectId}
+                      value={settings.preFilterMode}
+                      onChange={(e) =>
+                        dispatchSettings({
+                          type: 'SET_PRE_FILTER_MODE',
+                          value: e.target.value as PreFilterMode,
+                        })
+                      }
+                      className="w-full text-xs px-2.5 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text cursor-pointer font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    >
+                      <option value="off">Off (Raw Image)</option>
+                      <option value="gaussian">Gaussian (Separable)</option>
+                      <option value="median">Median (Edge-Preserving)</option>
+                      <option value="kuwahara">Kuwahara (Painterly Flat Regions)</option>
+                    </select>
+                  </div>
+
+                  <SliderField
+                    label="Pre-blur"
+                    value={settings.preFilterRadius}
+                    min={1}
+                    max={60}
+                    showNumberInput
+                    numberSuffix="px"
+                    disabled={settings.preFilterMode === 'off'}
+                    hint={
+                      settings.preFilterMode === 'off'
+                        ? 'Select a pre-filter mode above to adjust radius.'
+                        : 'Runs on the cached CIELAB buffer before palette sampling and assignment.'
+                    }
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_PRE_FILTER_RADIUS', value: val })
+                    }
+                  />
+                </div>
+
+                {/* Stage B & C: Label-map Smoothing */}
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-4">
+                  <SliderField
+                    label="Shape Smoothing"
+                    value={settings.shapeSmoothing}
+                    min={0}
+                    max={32}
+                    showNumberInput
+                    numberSuffix="px"
+                    hint="Gaussian-weighted majority vote on labels (surface tension: rounds sharp tips, keeps crisp boundaries with 2× edge preview)."
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_SHAPE_SMOOTHING', value: val })
+                    }
+                  />
+
+                  <SliderField
+                    label="Smallest Speck"
+                    value={settings.minIslandArea}
+                    min={0}
+                    max={5000}
+                    showNumberInput
+                    numberSuffix="px"
+                    hint="Minimum 4-connected region area. Smaller islands merge into the neighbor sharing the longest border."
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_MIN_ISLAND_AREA', value: val })
+                    }
+                  />
+
+                  <label className="flex items-start gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={settings.protectDarkestInk}
+                      onChange={(e) =>
+                        dispatchSettings({
+                          type: 'SET_PROTECT_DARKEST_INK',
+                          value: e.target.checked,
+                        })
+                      }
+                      className="mt-0.5 w-4 h-4 accent-blue-600 rounded cursor-pointer shrink-0"
+                    />
+                    <span className="text-xs text-paper-text dark:text-carbon-text leading-snug">
+                      <span className="font-medium block">Protect darkest ink</span>
+                      <span className="text-[11px] text-paper-muted dark:text-carbon-muted">
+                        Prevents thin key-line detail in the darkest pass from being smoothed away.
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {/* Planning Aids */}
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-2.5">
+                  <span className="block text-xs font-semibold text-paper-text dark:text-carbon-text">
+                    Planning Aids
+                  </span>
+
+                  <label className="flex items-center gap-2 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={showChangedOverlay}
+                      onChange={(e) => setShowChangedOverlay(e.target.checked)}
+                      className="w-4 h-4 accent-pink-600 rounded cursor-pointer shrink-0"
+                    />
+                    <span className="text-xs text-paper-text dark:text-carbon-text">
+                      Show what changed (magenta highlight)
+                    </span>
+                  </label>
+
+                  {smoothingStats && (
+                    <div className="p-2.5 rounded-lg bg-paper-border/20 dark:bg-carbon-border/20 border border-paper-border/40 dark:border-carbon-border/40 text-[11px] text-paper-text dark:text-carbon-text leading-snug">
+                      {smoothingStats.changedPixels > 0 || smoothingStats.specksRemoved > 0 ? (
+                        <>
+                          <strong>{smoothingStats.specksRemoved}</strong>{' '}
+                          {smoothingStats.specksRemoved === 1 ? 'speck' : 'specks'} removed,{' '}
+                          <strong>{smoothingStats.reassignedPercent.toFixed(1)}%</strong> of area
+                          reassigned.
+                          {smoothingStats.droppedInks > 0 && (
+                            <span className="block mt-0.5 text-paper-muted dark:text-carbon-muted">
+                              {smoothingStats.droppedInks} empty{' '}
+                              {smoothingStats.droppedInks === 1 ? 'ink' : 'inks'} dropped.
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span className="text-paper-muted dark:text-carbon-muted">
+                          0 specks removed, 0.0% of area reassigned.
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-paper-muted dark:text-carbon-muted">
+                    Tip: Switch Canvas to <strong>Split → Raw Labels</strong> for a before/after wipe.
+                  </p>
+                </div>
               </SidePanel>
             )}
 
