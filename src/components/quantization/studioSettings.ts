@@ -10,17 +10,19 @@ export interface StudioSettings {
   overprintMode: OverprintMode;
   inkOpacity: number;
   paperHex: string;
+  maxDimension: number;
 }
 
 export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   paletteSize: 6,
   speckleCleanup: 0,
-  motherMix: 10,
+  motherMix: 0,
   motherHex: '#80828C',
   colorSpace: 'lab',
   overprintMode: 'opaque',
   inkOpacity: 100,
   paperHex: DEFAULT_PAPER_HEX,
+  maxDimension: 800,
 };
 
 export type StudioSettingsAction =
@@ -32,6 +34,7 @@ export type StudioSettingsAction =
   | { type: 'SET_OVERPRINT_MODE'; value: OverprintMode }
   | { type: 'SET_INK_OPACITY'; value: number }
   | { type: 'SET_PAPER_HEX'; value: string }
+  | { type: 'SET_MAX_DIMENSION'; value: number }
   | { type: 'LOAD_SETTINGS'; settings: Partial<StudioSettings> }
   | { type: 'RESET_SETTINGS' };
 
@@ -61,6 +64,8 @@ export function studioSettingsReducer(
       return { ...state, inkOpacity: clamp(Math.round(action.value), 0, 100) };
     case 'SET_PAPER_HEX':
       return isValidHex(action.value) ? { ...state, paperHex: action.value } : state;
+    case 'SET_MAX_DIMENSION':
+      return { ...state, maxDimension: clamp(Math.round(action.value), 200, 4068) };
     case 'LOAD_SETTINGS': {
       const s = action.settings;
       return {
@@ -92,6 +97,10 @@ export function studioSettingsReducer(
             ? clamp(Math.round(s.inkOpacity), 0, 100)
             : state.inkOpacity,
         paperHex: isValidHex(s.paperHex) ? s.paperHex : state.paperHex,
+        maxDimension:
+          typeof s.maxDimension === 'number' && !Number.isNaN(s.maxDimension)
+            ? clamp(Math.round(s.maxDimension), 200, 4068)
+            : state.maxDimension,
       };
     }
     case 'RESET_SETTINGS':
