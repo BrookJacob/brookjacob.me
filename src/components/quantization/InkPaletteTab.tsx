@@ -15,6 +15,7 @@ export interface InkPaletteTabProps {
   isActive: boolean;
   swatches: ColorSwatch[];
   overprintPlan: OverprintPlan | null;
+  coverage?: number[];
   currentStep: number;
   nearDuplicatePairs: NearDuplicatePair[];
   onMergeSwatches: (indexA: number, indexB: number) => void;
@@ -27,6 +28,7 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
   isActive,
   swatches,
   overprintPlan,
+  coverage,
   currentStep,
   nearDuplicatePairs,
   onMergeSwatches,
@@ -133,6 +135,9 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
                   Pass {swatch.inkPass}{' '}
                   <span className="font-normal text-[10px] text-paper-muted dark:text-carbon-muted">
                     • L* {Math.round(swatch.lightness)}
+                    {coverage && coverage[idx] !== undefined
+                      ? ` • ${coverage[idx].toFixed(1)}%`
+                      : ''}
                   </span>
                 </span>
 

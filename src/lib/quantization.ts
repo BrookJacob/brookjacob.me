@@ -9,6 +9,10 @@ import {
   type ColorSpaceMode,
   type ColorSwatch,
 } from './colorMath';
+import {
+  smoothLabelMap,
+  type SmoothingStats,
+} from './labelSmoothing';
 
 export { buildLabBuffer, type ColorSpaceMode, type ColorSwatch };
 
@@ -21,212 +25,31 @@ export interface QuantizeRequestPayload {
   motherHex: string;
   pinnedColors: string[];
   colorSpace: ColorSpaceMode;
-  speckleCleanup: number;
+  shapeSmoothing: number;
+  minIslandArea: number;
+  protectDarkestInk: boolean;
   labBuffer?: Float32Array;
 }
 
 export interface QuantizeResultPayload {
+  rawSwatches: ColorSwatch[];
   swatches: ColorSwatch[];
   rawIndices: Uint8Array;
   indices: Uint8Array;
+  previewIndices: Uint8Array;
+  previewWidth: number;
+  previewHeight: number;
+  changedMask: Uint8Array;
+  stats: SmoothingStats;
   width: number;
   height: number;
-  speckleCleanup: number;
+  shapeSmoothing: number;
+  minIslandArea: number;
+  protectDarkestInk: boolean;
 }
 
-// Map speckle cleanup level (0..25) to minimum carvable island area in pixels
-export const getMinIslandArea = (level: number): number => {
-  if (level <= 0) return 0;
-  return Math.max(4, level * level * 2);
-};
-
-// Smooth quantized label map with a 3x3 mode/majority filter + min-area island removal
-// Keeps crisp edges while eliminating uncarvable speckles and tiny isolated islands
-export const cleanLabelMap = (
-  rawIndices: Uint8Array,
-  width: number,
-  height: number,
-  numLabels: number,
-  strength: number
-): Uint8Array => {
-  const numPixels = width * height;
-  if (strength <= 0 || numLabels <= 1 || numPixels === 0) {
-    return rawIndices;
-  }
-
-  // Pass 1: Iterative 3x3 Mode / Majority Filter (ties preserve center pixel for crisp edges)
-  const modePasses = strength >= 16 ? 3 : strength >= 8 ? 2 : 1;
-  const bufA = new Uint8Array(numPixels);
-  const bufB = modePasses > 1 ? new Uint8Array(numPixels) : null;
-  const counts = new Int32Array(numLabels);
-
-  let src: Uint8Array = rawIndices;
-  let dst: Uint8Array = bufA;
-
-  for (let pass = 0; pass < modePasses; pass++) {
-    for (let y = 0; y < height; y++) {
-      const yUp = y > 0 ? y - 1 : 0;
-      const yDown = y < height - 1 ? y + 1 : height - 1;
-      const row = y * width;
-      const rowUp = yUp * width;
-      const rowDown = yDown * width;
-
-      for (let x = 0; x < width; x++) {
-        const idx = row + x;
-        const center = src[idx];
-
-        // Fast path for flat interior regions
-        if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
-          if (
-            src[idx - 1] === center &&
-            src[idx + 1] === center &&
-            src[idx - width] === center &&
-            src[idx + width] === center
-          ) {
-            dst[idx] = center;
-            continue;
-          }
-        }
-
-        counts.fill(0);
-        const xLeft = x > 0 ? x - 1 : 0;
-        const xRight = x < width - 1 ? x + 1 : width - 1;
-
-        counts[src[rowUp + xLeft]]++;
-        counts[src[rowUp + x]]++;
-        counts[src[rowUp + xRight]]++;
-        counts[src[row + xLeft]]++;
-        counts[center]++;
-        counts[src[row + xRight]]++;
-        counts[src[rowDown + xLeft]]++;
-        counts[src[rowDown + x]]++;
-        counts[src[rowDown + xRight]]++;
-
-        let bestLabel = center;
-        let bestCount = counts[center];
-        for (let l = 0; l < numLabels; l++) {
-          if (counts[l] > bestCount) {
-            bestCount = counts[l];
-            bestLabel = l;
-          }
-        }
-        dst[idx] = bestLabel;
-      }
-    }
-
-    if (pass + 1 < modePasses && bufB) {
-      src = dst;
-      dst = dst === bufA ? bufB : bufA;
-    }
-  }
-
-  const labels = dst;
-
-  // Pass 2: Connected-Component Island Removal (merge islands smaller than minArea into dominant neighbor)
-  const minArea = getMinIslandArea(strength);
-  const visited = new Uint8Array(numPixels);
-  const queue = new Int32Array(numPixels);
-  const borderCounts = new Int32Array(numLabels);
-
-  for (let islandPass = 0; islandPass < 2; islandPass++) {
-    visited.fill(0);
-    let mergedAny = false;
-
-    for (let p = 0; p < numPixels; p++) {
-      if (visited[p]) continue;
-
-      const label = labels[p];
-      visited[p] = 1;
-      queue[0] = p;
-      let head = 0;
-      let tail = 1;
-
-      while (head < tail) {
-        const curr = queue[head++];
-        const y = Math.floor(curr / width);
-        const x = curr - y * width;
-
-        if (x > 0) {
-          const n = curr - 1;
-          if (!visited[n] && labels[n] === label) {
-            visited[n] = 1;
-            queue[tail++] = n;
-          }
-        }
-        if (x < width - 1) {
-          const n = curr + 1;
-          if (!visited[n] && labels[n] === label) {
-            visited[n] = 1;
-            queue[tail++] = n;
-          }
-        }
-        if (y > 0) {
-          const n = curr - width;
-          if (!visited[n] && labels[n] === label) {
-            visited[n] = 1;
-            queue[tail++] = n;
-          }
-        }
-        if (y < height - 1) {
-          const n = curr + width;
-          if (!visited[n] && labels[n] === label) {
-            visited[n] = 1;
-            queue[tail++] = n;
-          }
-        }
-      }
-
-      if (tail < minArea) {
-        borderCounts.fill(0);
-        for (let i = 0; i < tail; i++) {
-          const curr = queue[i];
-          const y = Math.floor(curr / width);
-          const x = curr - y * width;
-
-          if (x > 0) {
-            const nl = labels[curr - 1];
-            if (nl !== label) borderCounts[nl]++;
-          }
-          if (x < width - 1) {
-            const nl = labels[curr + 1];
-            if (nl !== label) borderCounts[nl]++;
-          }
-          if (y > 0) {
-            const nl = labels[curr - width];
-            if (nl !== label) borderCounts[nl]++;
-          }
-          if (y < height - 1) {
-            const nl = labels[curr + width];
-            if (nl !== label) borderCounts[nl]++;
-          }
-        }
-
-        let replacement = -1;
-        let maxBorder = 0;
-        for (let l = 0; l < numLabels; l++) {
-          if (borderCounts[l] > maxBorder) {
-            maxBorder = borderCounts[l];
-            replacement = l;
-          }
-        }
-
-        if (replacement !== -1) {
-          for (let i = 0; i < tail; i++) {
-            labels[queue[i]] = replacement;
-          }
-          mergedAny = true;
-        }
-      }
-    }
-
-    if (!mergedAny) break;
-  }
-
-  return labels;
-};
-
 // Full quantization pipeline: 5-bit weighted histogram -> seeded K-Means++ -> weighted K-Means
-// -> mother color harmony -> CIELAB L* sort -> pixel assignment -> label-map speckle cleanup
+// -> mother color harmony -> CIELAB L* sort -> pixel assignment -> Stage B/C label smoothing
 export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayload => {
   const {
     pixels: sourceData,
@@ -237,7 +60,9 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     motherHex,
     pinnedColors,
     colorSpace,
-    speckleCleanup,
+    shapeSmoothing,
+    minIslandArea,
+    protectDarkestInk,
   } = req;
 
   const toClusterSpace = (r: number, g: number, b: number): [number, number, number] => {
@@ -459,7 +284,7 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
   // Deduplicate Swatches & Sort by CIELAB Lightness L* (Lightest to Darkest)
   const pinnedSet = new Set(pinnedColors.map((h) => h.toLowerCase()));
 
-  const rawSwatches = harmonizedCentroids.map(([r, g, b]) => {
+  const rawSwatchesUnsorted = harmonizedCentroids.map(([r, g, b]) => {
     const lightness = rgbToLab(r, g, b)[0];
     const hex = rgbToHex(r, g, b);
     return {
@@ -474,27 +299,27 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
   });
 
   const uniqueSwatchesMap = new Map<string, ColorSwatch>();
-  for (const s of rawSwatches) {
+  for (const s of rawSwatchesUnsorted) {
     if (!uniqueSwatchesMap.has(s.hex)) {
       uniqueSwatchesMap.set(s.hex, s);
     }
   }
 
-  const swatchesList: ColorSwatch[] = Array.from(uniqueSwatchesMap.values()).sort(
+  const rawSwatches: ColorSwatch[] = Array.from(uniqueSwatchesMap.values()).sort(
     (a, b) => b.lightness - a.lightness
   );
 
-  swatchesList.forEach((s, idx) => {
+  rawSwatches.forEach((s, idx) => {
     s.inkPass = idx + 1;
   });
 
   // Pre-calculate LAB coordinates for each swatch based on active colorSpace mode
-  const swatchLabs = swatchesList.map((s) => ({
+  const swatchLabs = rawSwatches.map((s) => ({
     swatch: s,
     lab: colorSpace === 'false-lab' ? rgbToFalseLab(s.r, s.g, s.b) : rgbToLab(s.r, s.g, s.b),
   }));
 
-  // Assign each pixel to closest swatch index
+  // Assign each pixel to closest swatch index (using target colors only)
   const numPixels = width * height;
   const rawIndices = new Uint8Array(numPixels);
 
@@ -553,8 +378,8 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
 
       let minDist = Infinity;
       let bestIdx = 0;
-      for (let sIdx = 0; sIdx < swatchesList.length; sIdx++) {
-        const swatch = swatchesList[sIdx];
+      for (let sIdx = 0; sIdx < rawSwatches.length; sIdx++) {
+        const swatch = rawSwatches[sIdx];
         const dr = r - swatch.r;
         const dg = g - swatch.g;
         const db = b - swatch.b;
@@ -568,14 +393,28 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     }
   }
 
-  const cleanedIndices = cleanLabelMap(rawIndices, width, height, swatchesList.length, speckleCleanup);
+  // Stage B + C: Soft majority vote, idempotent island removal, drop empty inks, 2x edge preview
+  const smoothed = smoothLabelMap(rawIndices, rawSwatches, width, height, {
+    shapeSmoothing,
+    minIslandArea,
+    protectDarkestInk,
+    enablePreview2x: true,
+  });
 
   return {
-    swatches: swatchesList,
+    rawSwatches,
+    swatches: smoothed.activeSwatches,
     rawIndices,
-    indices: cleanedIndices,
+    indices: smoothed.indices,
+    previewIndices: smoothed.previewIndices,
+    previewWidth: smoothed.previewWidth,
+    previewHeight: smoothed.previewHeight,
+    changedMask: smoothed.changedMask,
+    stats: smoothed.stats,
     width,
     height,
-    speckleCleanup,
+    shapeSmoothing,
+    minIslandArea,
+    protectDarkestInk,
   };
 };
