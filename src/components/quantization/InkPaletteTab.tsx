@@ -4,12 +4,17 @@ import {
   type ColorSwatch,
   type NearDuplicatePair,
 } from '../../lib/colorMath';
+import {
+  REACH_ERROR_WARNING_DELTA_E,
+  type OverprintPlan,
+} from '../../lib/overprint';
 
 export interface InkPaletteTabProps {
   id: string;
   labelledBy: string;
   isActive: boolean;
   swatches: ColorSwatch[];
+  overprintPlan: OverprintPlan | null;
   currentStep: number;
   nearDuplicatePairs: NearDuplicatePair[];
   onMergeSwatches: (indexA: number, indexB: number) => void;
@@ -21,6 +26,7 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
   labelledBy,
   isActive,
   swatches,
+  overprintPlan,
   currentStep,
   nearDuplicatePairs,
   onMergeSwatches,
@@ -102,41 +108,106 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-6 gap-3 min-w-0">
-        {swatches.map((swatch) => {
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
+        {swatches.map((swatch, idx) => {
           const isNearDup = nearDuplicateHexSet.has(swatch.hex);
+          const inkHex = overprintPlan?.inks[idx]?.hex ?? swatch.inkHex ?? swatch.hex;
+          const simHex = overprintPlan?.stack[idx]?.hex ?? swatch.hex;
+          const reachErr = overprintPlan?.reachError[idx] ?? 0;
+          const isUnreachable = reachErr >= REACH_ERROR_WARNING_DELTA_E;
+
           return (
             <div
-              key={swatch.hex}
-              className={`p-3 rounded-lg border text-xs flex flex-col items-center transition-all min-w-0 ${
+              key={`${swatch.inkPass}-${swatch.hex}`}
+              className={`p-3 rounded-xl border text-xs flex flex-col gap-2.5 transition-all min-w-0 ${
                 swatch.inkPass <= currentStep
-                  ? isNearDup
+                  ? isNearDup || isUnreachable
                     ? 'border-amber-500/70 bg-amber-500/5'
-                    : 'border-paper-text/40 dark:border-carbon-text/40 bg-paper-border/10 dark:bg-carbon-border/10'
-                  : 'opacity-40 border-dashed border-gray-400'
+                    : 'border-paper-text/30 dark:border-carbon-text/30 bg-paper-border/10 dark:bg-carbon-border/10'
+                  : 'opacity-45 border-dashed border-gray-400'
               }`}
             >
-              <div
-                className="w-full h-12 rounded border shadow-inner mb-2 relative flex items-center justify-center gap-1"
-                style={{ backgroundColor: swatch.hex }}
-              >
-                {swatch.isPinned && (
-                  <span className="text-[10px] font-mono uppercase tracking-wider bg-black/60 text-white rounded px-1.5 py-0.5" title="User Pinned Locked Ink">
-                    Pinned
+              {/* Card Header: Pass #, Lightness, Badges */}
+              <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                <span className="font-mono font-bold text-paper-text dark:text-carbon-text">
+                  Pass {swatch.inkPass}{' '}
+                  <span className="font-normal text-[10px] text-paper-muted dark:text-carbon-muted">
+                    • L* {Math.round(swatch.lightness)}
                   </span>
-                )}
-                {isNearDup && (
-                  <span className="text-[10px] font-mono uppercase tracking-wider bg-amber-600/90 text-white rounded px-1.5 py-0.5" title={`Close to another ink (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}>
-                    Similar
-                  </span>
-                )}
+                </span>
+
+                <div className="flex items-center gap-1 flex-wrap">
+                  {swatch.isPinned && (
+                    <span
+                      className="text-[10px] font-mono uppercase tracking-wider bg-black/75 text-white rounded px-1.5 py-0.5"
+                      title="User-pinned target color"
+                    >
+                      Pinned
+                    </span>
+                  )}
+                  {isNearDup && (
+                    <span
+                      className="text-[10px] font-mono uppercase tracking-wider bg-amber-600/90 text-white rounded px-1.5 py-0.5"
+                      title={`Close to another ink (ΔE < ${NEAR_DUPLICATE_DELTA_E})`}
+                    >
+                      Similar
+                    </span>
+                  )}
+                  {isUnreachable && (
+                    <span
+                      className="text-[10px] font-mono font-semibold bg-red-600/90 text-white rounded px-1.5 py-0.5"
+                      title={`Target color cannot be fully reached over the previous pass at this opacity/mode (ΔE ${reachErr.toFixed(1)} error)`}
+                    >
+                      ΔE {reachErr.toFixed(1)}
+                    </span>
+                  )}
+                </div>
               </div>
-              <span className="font-mono font-bold uppercase flex items-center gap-1">
-                {swatch.hex}
-              </span>
-              <span className="text-[10px] text-paper-muted dark:text-carbon-muted">
-                Pass {swatch.inkPass} • L*: {Math.round(swatch.lightness)}
-              </span>
+
+              {/* Three Chips: Target / Ink / Simulated */}
+              <div className="grid grid-cols-3 gap-1.5 min-w-0">
+                <div className="flex flex-col items-center gap-1 min-w-0">
+                  <div
+                    className="w-full h-9 rounded-md border border-black/15 shadow-inner"
+                    style={{ backgroundColor: swatch.hex }}
+                    title={`Target appearance: ${swatch.hex.toUpperCase()}`}
+                  />
+                  <span className="text-[9px] uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold">
+                    Target
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold uppercase text-paper-text dark:text-carbon-text truncate max-w-full">
+                    {swatch.hex}
+                  </span>
+                </div>
+
+                <div className="flex flex-col items-center gap-1 min-w-0">
+                  <div
+                    className="w-full h-9 rounded-md border border-black/15 shadow-inner"
+                    style={{ backgroundColor: inkHex }}
+                    title={`Ink to mix and print: ${inkHex.toUpperCase()}`}
+                  />
+                  <span className="text-[9px] uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold">
+                    Ink
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold uppercase text-paper-text dark:text-carbon-text truncate max-w-full">
+                    {inkHex}
+                  </span>
+                </div>
+
+                <div className="flex flex-col items-center gap-1 min-w-0">
+                  <div
+                    className="w-full h-9 rounded-md border border-black/15 shadow-inner"
+                    style={{ backgroundColor: simHex }}
+                    title={`Simulated overprint result: ${simHex.toUpperCase()}`}
+                  />
+                  <span className="text-[9px] uppercase tracking-wider text-paper-muted dark:text-carbon-muted font-semibold">
+                    Simulated
+                  </span>
+                  <span className="font-mono text-[10px] font-semibold uppercase text-paper-text dark:text-carbon-text truncate max-w-full">
+                    {simHex}
+                  </span>
+                </div>
+              </div>
             </div>
           );
         })}

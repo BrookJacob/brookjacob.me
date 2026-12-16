@@ -8,6 +8,10 @@ export interface ColorSwatch {
   lightness: number;
   inkPass: number;
   isPinned?: boolean;
+  inkR?: number;
+  inkG?: number;
+  inkB?: number;
+  inkHex?: string;
 }
 
 export interface NearDuplicatePair {
@@ -19,6 +23,19 @@ export interface NearDuplicatePair {
 }
 
 export const NEAR_DUPLICATE_DELTA_E = 10;
+
+// Convert normalized sRGB channel (0..1) to linear light (0..1)
+export const srgbToLinear = (c: number): number => {
+  const clamped = c <= 0 ? 0 : c >= 1 ? 1 : c;
+  return clamped > 0.04045 ? Math.pow((clamped + 0.055) / 1.055, 2.4) : clamped / 12.92;
+};
+
+// Convert linear light channel (0..1) to normalized sRGB (0..1)
+export const linearToSrgb = (v: number): number => {
+  if (v <= 0) return 0;
+  if (v >= 1) return 1;
+  return v > 0.0031308 ? 1.055 * Math.pow(v, 1 / 2.4) - 0.055 : 12.92 * v;
+};
 
 // Convert hex string to RGB
 export const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
@@ -38,13 +55,9 @@ export const rgbToHex = (r: number, g: number, b: number): string => {
 
 // Convert sRGB to CIELAB (L*a*b*) matching main.py (cv2.COLOR_RGB2Lab)
 export const rgbToLab = (r: number, g: number, b: number): [number, number, number] => {
-  let sr = r / 255;
-  let sg = g / 255;
-  let sb = b / 255;
-
-  sr = sr > 0.04045 ? Math.pow((sr + 0.055) / 1.055, 2.4) : sr / 12.92;
-  sg = sg > 0.04045 ? Math.pow((sg + 0.055) / 1.055, 2.4) : sg / 12.92;
-  sb = sb > 0.04045 ? Math.pow((sb + 0.055) / 1.055, 2.4) : sb / 12.92;
+  const sr = srgbToLinear(r / 255);
+  const sg = srgbToLinear(g / 255);
+  const sb = srgbToLinear(b / 255);
 
   const x = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
   const y = (sr * 0.2126729 + sg * 0.7151522 + sb * 0.0721750) / 1.00000;
@@ -94,15 +107,10 @@ export const labToRgb = (L: number, a: number, b: number): [number, number, numb
   const gLinear = x * -0.9689 + y * 1.8758 + z * 0.0415;
   const bLinear = x * 0.0557 + y * -0.2040 + z * 1.0570;
 
-  const gamma = (v: number) => {
-    if (v <= 0) return 0;
-    return v > 0.0031308 ? 1.055 * Math.pow(v, 1 / 2.4) - 0.055 : 12.92 * v;
-  };
-
   return [
-    Math.min(255, Math.max(0, Math.round(gamma(rLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(gamma(gLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(gamma(bLinear) * 255))),
+    Math.min(255, Math.max(0, Math.round(linearToSrgb(rLinear) * 255))),
+    Math.min(255, Math.max(0, Math.round(linearToSrgb(gLinear) * 255))),
+    Math.min(255, Math.max(0, Math.round(linearToSrgb(bLinear) * 255))),
   ];
 };
 
