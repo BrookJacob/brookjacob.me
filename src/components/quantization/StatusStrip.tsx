@@ -43,6 +43,15 @@ export const StatusStrip: FC<StatusStripProps> = ({
     >
       <button
         type="button"
+        onClick={() => onOpenPanel('image')}
+        className={chipClass}
+        title="Open Image & Resolution settings"
+      >
+        <span className="font-mono">{settings.maxDimension}px</span>
+      </button>
+
+      <button
+        type="button"
         onClick={() => onOpenPanel('palette')}
         className={chipClass}
         title="Open Palette settings"
@@ -88,7 +97,7 @@ export const StatusStrip: FC<StatusStripProps> = ({
             style={{ backgroundColor: settings.motherHex }}
           />
         )}
-        <span>Mother {settings.motherMix}%</span>
+        <span>Mother {settings.motherMix === 0 ? 'Off' : `${settings.motherMix}%`}</span>
       </button>
 
       <button

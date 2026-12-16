@@ -112,6 +112,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const loadedImageRef = useRef<HTMLImageElement | null>(null);
+  const maxDimensionRef = useRef<number>(settings.maxDimension);
+  maxDimensionRef.current = settings.maxDimension;
   const toolbarButtonRefs = useRef<Record<PanelId, HTMLButtonElement | null>>({
     image: null,
     palette: null,
@@ -200,19 +203,14 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     []
   );
 
-  // Load image from URL into the source canvas
-  const loadImageFromUrl = (url: string) => {
-    setLoadError(null);
-    setIsProcessing(true);
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => {
+  // Draw a loaded HTMLImageElement onto the source canvas constrained to maxDim
+  const drawLoadedImageToCanvas = useCallback(
+    (img: HTMLImageElement, maxDim: number, skipIfSameSize = false) => {
       const origCanvas = originalCanvasRef.current;
       if (!origCanvas) return;
       const ctx = origCanvas.getContext('2d');
       if (!ctx) return;
 
-      const maxDim = 800;
       let w = img.width;
       let h = img.height;
       if (w > maxDim || h > maxDim) {
@@ -225,12 +223,30 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         }
       }
 
+      if (skipIfSameSize && origCanvas.width === w && origCanvas.height === h) {
+        return;
+      }
+
       origCanvas.width = w;
       origCanvas.height = h;
       ctx.drawImage(img, 0, 0, w, h);
       setImageVersion((v) => v + 1);
+    },
+    []
+  );
+
+  // Load image from URL into the source canvas
+  const loadImageFromUrl = (url: string) => {
+    setLoadError(null);
+    setIsProcessing(true);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      loadedImageRef.current = img;
+      drawLoadedImageToCanvas(img, maxDimensionRef.current);
     };
     img.onerror = () => {
+      loadedImageRef.current = null;
       setLoadError('Could not load the requested image. Showing the default Mountain Sunset sample instead.');
       const origCanvas = originalCanvasRef.current;
       if (!origCanvas) {
@@ -266,6 +282,18 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       setImageVersion((v) => v + 1);
     }
   }, [initialImageSrc]);
+
+  // Re-draw loaded image when maxDimension setting changes (debounced for slider drags)
+  useEffect(() => {
+    const img = loadedImageRef.current;
+    if (!img) return;
+
+    const timer = window.setTimeout(() => {
+      drawLoadedImageToCanvas(img, settings.maxDimension, true);
+    }, 200);
+
+    return () => window.clearTimeout(timer);
+  }, [settings.maxDimension, drawLoadedImageToCanvas]);
 
   // Esc order: cancel eyedropper first, then close open panel (returning focus)
   useEffect(() => {
@@ -456,28 +484,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         setIsProcessing(false);
       };
       img.onload = () => {
-        const origCanvas = originalCanvasRef.current;
-        if (!origCanvas) return;
-        const ctx = origCanvas.getContext('2d');
-        if (!ctx) return;
-
-        const maxDim = 800;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.round((h * maxDim) / w);
-            w = maxDim;
-          } else {
-            w = Math.round((w * maxDim) / h);
-            h = maxDim;
-          }
-        }
-
-        origCanvas.width = w;
-        origCanvas.height = h;
-        ctx.drawImage(img, 0, 0, w, h);
-        setImageVersion((v) => v + 1);
+        loadedImageRef.current = img;
+        drawLoadedImageToCanvas(img, maxDimensionRef.current);
       };
       img.src = event.target?.result as string;
     };
@@ -496,12 +504,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     origCanvas.width = 600;
     origCanvas.height = 400;
     if (val === 'sunset') {
+      loadedImageRef.current = null;
       drawSampleImage(ctx, 600, 400);
       setImageVersion((v) => v + 1);
     } else if (val === 'wave') {
+      loadedImageRef.current = null;
       drawWaveImage(ctx, 600, 400);
       setImageVersion((v) => v + 1);
     } else if (val === 'forest') {
+      loadedImageRef.current = null;
       drawForestImage(ctx, 600, 400);
       setImageVersion((v) => v + 1);
     } else if (val === 'initial' && initialImageSrc) {
@@ -778,8 +789,23 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                     Choose Local Image File
                   </label>
                   <p className="text-[11px] text-paper-muted dark:text-carbon-muted">
-                    Processed locally in your browser (resized to max 800px).
+                    Processed locally in your browser.
                   </p>
+                </div>
+
+                <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50">
+                  <SliderField
+                    label="Max Working Size"
+                    value={settings.maxDimension}
+                    min={200}
+                    max={4068}
+                    showNumberInput
+                    numberSuffix="px"
+                    hint="Longest edge for uploaded/loaded images (default 800px, max 4068px). Higher sizes preserve fine detail and export resolution, but take longer to cluster."
+                    onChange={(val) =>
+                      dispatchSettings({ type: 'SET_MAX_DIMENSION', value: val })
+                    }
+                  />
                 </div>
               </SidePanel>
             )}
@@ -837,7 +863,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                     value={settings.motherMix}
                     min={0}
                     max={30}
-                    valueDisplay={`${settings.motherMix}%`}
+                    valueDisplay={settings.motherMix === 0 ? 'Off' : `${settings.motherMix}%`}
                     hint="Blends a shared undertone into all unpinned inks for cohesive harmony."
                     onChange={(val) =>
                       dispatchSettings({ type: 'SET_MOTHER_MIX', value: val })

@@ -58,7 +58,7 @@ export const SliderField: FC<SliderFieldProps> = ({
                 }
               }}
               aria-label={label}
-              className="w-12 px-1 py-0.5 text-xs text-center font-mono font-bold rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-blue-600 dark:text-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+              className={`${max >= 1000 ? 'w-16' : 'w-12'} px-1 py-0.5 text-xs text-center font-mono font-bold rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-blue-600 dark:text-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-500`}
             />
             {numberSuffix && (
               <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
