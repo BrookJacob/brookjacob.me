@@ -1,6 +1,8 @@
 import type { FC, MouseEvent, RefObject } from 'react';
 
 export interface CanvasViewTabProps {
+  id: string;
+  labelledBy: string;
   isActive: boolean;
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   outputCanvasRef: RefObject<HTMLCanvasElement>;
@@ -17,6 +19,8 @@ export interface CanvasViewTabProps {
 }
 
 export const CanvasViewTab: FC<CanvasViewTabProps> = ({
+  id,
+  labelledBy,
   isActive,
   originalCanvasRef,
   outputCanvasRef,
@@ -32,7 +36,13 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
   onSaveImage,
 }) => {
   return (
-    <div className={isActive ? 'grid grid-cols-1 md:grid-cols-2 gap-6 items-start min-w-0' : 'hidden'}>
+    <div
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      hidden={!isActive}
+      className={isActive ? 'grid grid-cols-1 md:grid-cols-2 gap-6 items-start min-w-0' : 'hidden'}
+    >
       {/* Source Image Canvas */}
       <div className="flex flex-col items-center min-w-0 w-full">
         <div className="flex items-center justify-between w-full min-h-[38px] mb-2">

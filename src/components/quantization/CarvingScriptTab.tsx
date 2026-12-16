@@ -2,13 +2,21 @@ import type { FC } from 'react';
 import type { ColorSwatch } from '../../lib/colorMath';
 
 export interface CarvingScriptTabProps {
+  id: string;
+  labelledBy: string;
   isActive: boolean;
   swatches: ColorSwatch[];
 }
 
-export const CarvingScriptTab: FC<CarvingScriptTabProps> = ({ isActive, swatches }) => {
+export const CarvingScriptTab: FC<CarvingScriptTabProps> = ({ id, labelledBy, isActive, swatches }) => {
   return (
-    <div className={isActive ? 'bg-paper-bg dark:bg-carbon-bg p-4 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-mono leading-relaxed space-y-3 min-w-0 overflow-x-auto' : 'hidden'}>
+    <div
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      hidden={!isActive}
+      className={isActive ? 'bg-paper-bg dark:bg-carbon-bg p-4 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-mono leading-relaxed space-y-3 min-w-0 overflow-x-auto' : 'hidden'}
+    >
       <div className="text-blue-600 dark:text-blue-400 font-bold uppercase tracking-wider">
         --- AUTOMATED REDUCTION CARVING INSTRUCTIONS ---
       </div>

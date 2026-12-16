@@ -16,7 +16,7 @@
  * @component
  */
 
-import { useState, useEffect, useRef, useId, type FC, type MouseEvent, type ChangeEvent } from 'react';
+import { useState, useEffect, useRef, useId, type FC, type MouseEvent, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import {
   rgbToHex,
   NEAR_DUPLICATE_DELTA_E,
@@ -76,10 +76,16 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [isMirrored, setIsMirrored] = useState<boolean>(false);
   const [colorSpace, setColorSpace] = useState<ColorSpaceMode>('lab');
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const tabRefs = useRef<Record<'canvas' | 'swatches' | 'script', HTMLButtonElement | null>>({
+    canvas: null,
+    swatches: null,
+    script: null,
+  });
 
   const kSliderId = useId();
   const cleanupSliderId = useId();
@@ -90,6 +96,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const presetSelectId = useId();
   const customColorInputId = useId();
   const colorSpaceSelectId = useId();
+  const tabCanvasId = useId();
+  const panelCanvasId = useId();
+  const tabSwatchesId = useId();
+  const panelSwatchesId = useId();
+  const tabScriptId = useId();
+  const panelScriptId = useId();
 
   const {
     swatches,
@@ -116,6 +128,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
   // Load image from URL into the source canvas
   const loadImageFromUrl = (url: string) => {
+    setLoadError(null);
     setIsProcessing(true);
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -144,10 +157,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       setImageVersion((v) => v + 1);
     };
     img.onerror = () => {
+      setLoadError('Could not load the requested image. Showing the default Mountain Sunset sample instead.');
       const origCanvas = originalCanvasRef.current;
-      if (!origCanvas) return;
+      if (!origCanvas) {
+        setIsProcessing(false);
+        return;
+      }
       const ctx = origCanvas.getContext('2d');
-      if (!ctx) return;
+      if (!ctx) {
+        setIsProcessing(false);
+        return;
+      }
       origCanvas.width = 600;
       origCanvas.height = 400;
       drawSampleImage(ctx, 600, 400);
@@ -297,9 +317,18 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     const file = e.target.files?.[0];
     if (!file) return;
 
+    setLoadError(null);
     const reader = new FileReader();
+    reader.onerror = () => {
+      setLoadError('Could not read the selected file. Please try a different image.');
+      setIsProcessing(false);
+    };
     reader.onload = (event) => {
       const img = new Image();
+      img.onerror = () => {
+        setLoadError('Could not decode the selected image. Please try a PNG, JPEG, or WebP file.');
+        setIsProcessing(false);
+      };
       img.onload = () => {
         const origCanvas = originalCanvasRef.current;
         if (!origCanvas) return;
@@ -329,6 +358,25 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     reader.readAsDataURL(file);
   };
 
+  // Keyboard navigation for ARIA tablist (ArrowLeft, ArrowRight, Home, End)
+  const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const order: ('canvas' | 'swatches' | 'script')[] = ['canvas', 'swatches', 'script'];
+    const currentIdx = order.indexOf(activeTab);
+    let nextIdx = -1;
+
+    if (e.key === 'ArrowRight') nextIdx = (currentIdx + 1) % order.length;
+    else if (e.key === 'ArrowLeft') nextIdx = (currentIdx - 1 + order.length) % order.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = order.length - 1;
+
+    if (nextIdx !== -1) {
+      e.preventDefault();
+      const nextTab = order[nextIdx];
+      setActiveTab(nextTab);
+      tabRefs.current[nextTab]?.focus();
+    }
+  };
+
   const totalPasses = swatches.length || paletteSize;
 
   return (
@@ -354,6 +402,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             onChange={(e) => {
               const val = e.target.value;
               setSelectedPreset(val);
+              setLoadError(null);
               const origCanvas = originalCanvasRef.current;
               if (origCanvas) {
                 const ctx = origCanvas.getContext('2d');
@@ -402,6 +451,24 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           </label>
         </div>
       </div>
+
+      {/* Visible Image Load Error Banner */}
+      {loadError && (
+        <div
+          role="alert"
+          className="mb-4 p-3 rounded-lg border border-red-500/40 bg-red-500/10 text-red-800 dark:text-red-200 text-xs flex items-center justify-between gap-3"
+        >
+          <span>{loadError}</span>
+          <button
+            type="button"
+            onClick={() => setLoadError(null)}
+            aria-label="Dismiss image load error"
+            className="px-2 py-0.5 rounded border border-red-500/40 hover:bg-red-500/20 text-[11px] font-semibold shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {/* Control Sliders Grid (Extended up to 30 Inks) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 mb-4 bg-paper-border/20 dark:bg-carbon-border/20 p-4 rounded-lg text-xs min-w-0">
@@ -697,9 +764,23 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       </div>
 
       {/* Tab Navigation Controls */}
-      <div className="flex border-b border-paper-border dark:border-carbon-border mb-4 text-xs font-semibold overflow-x-auto whitespace-nowrap max-w-full min-w-0">
+      <div
+        role="tablist"
+        aria-label="Quantization Studio Views"
+        className="flex border-b border-paper-border dark:border-carbon-border mb-4 text-xs font-semibold overflow-x-auto whitespace-nowrap max-w-full min-w-0"
+      >
         <button
+          ref={(el) => {
+            tabRefs.current.canvas = el;
+          }}
+          id={tabCanvasId}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'canvas'}
+          aria-controls={panelCanvasId}
+          tabIndex={activeTab === 'canvas' ? 0 : -1}
           onClick={() => setActiveTab('canvas')}
+          onKeyDown={handleTabKeyDown}
           className={`px-4 py-2 border-b-2 transition-colors shrink-0 ${
             activeTab === 'canvas'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
@@ -709,7 +790,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           Studio Canvas View
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current.swatches = el;
+          }}
+          id={tabSwatchesId}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'swatches'}
+          aria-controls={panelSwatchesId}
+          tabIndex={activeTab === 'swatches' ? 0 : -1}
           onClick={() => setActiveTab('swatches')}
+          onKeyDown={handleTabKeyDown}
           className={`px-4 py-2 border-b-2 transition-colors shrink-0 inline-flex items-center gap-1.5 ${
             activeTab === 'swatches'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
@@ -727,7 +818,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           )}
         </button>
         <button
+          ref={(el) => {
+            tabRefs.current.script = el;
+          }}
+          id={tabScriptId}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'script'}
+          aria-controls={panelScriptId}
+          tabIndex={activeTab === 'script' ? 0 : -1}
           onClick={() => setActiveTab('script')}
+          onKeyDown={handleTabKeyDown}
           className={`px-4 py-2 border-b-2 transition-colors shrink-0 ${
             activeTab === 'script'
               ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
@@ -740,6 +841,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
       {/* Tab Content Subcomponents */}
       <CanvasViewTab
+        id={panelCanvasId}
+        labelledBy={tabCanvasId}
         isActive={activeTab === 'canvas'}
         originalCanvasRef={originalCanvasRef}
         outputCanvasRef={canvasRef}
@@ -756,6 +859,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       />
 
       <InkPaletteTab
+        id={panelSwatchesId}
+        labelledBy={tabSwatchesId}
         isActive={activeTab === 'swatches'}
         swatches={swatches}
         currentStep={currentStep}
@@ -765,6 +870,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       />
 
       <CarvingScriptTab
+        id={panelScriptId}
+        labelledBy={tabScriptId}
         isActive={activeTab === 'script'}
         swatches={swatches}
       />
