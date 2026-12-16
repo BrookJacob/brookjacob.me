@@ -6,6 +6,8 @@ import {
 } from '../../lib/colorMath';
 
 export interface InkPaletteTabProps {
+  id: string;
+  labelledBy: string;
   isActive: boolean;
   swatches: ColorSwatch[];
   currentStep: number;
@@ -15,6 +17,8 @@ export interface InkPaletteTabProps {
 }
 
 export const InkPaletteTab: FC<InkPaletteTabProps> = ({
+  id,
+  labelledBy,
   isActive,
   swatches,
   currentStep,
@@ -32,7 +36,13 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
   }, [nearDuplicatePairs]);
 
   return (
-    <div className={isActive ? 'space-y-4 min-w-0' : 'hidden'}>
+    <div
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      hidden={!isActive}
+      className={isActive ? 'space-y-4 min-w-0' : 'hidden'}
+    >
       {nearDuplicatePairs.length > 0 && (
         <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-xs space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
