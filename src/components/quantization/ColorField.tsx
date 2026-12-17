@@ -1,7 +1,8 @@
-import { useId, useState, useEffect, type FC } from 'react';
+import { useId, useState, useEffect, type FC, type ReactNode } from 'react';
 
 export interface ColorFieldProps {
   label?: string;
+  helpSlot?: ReactNode;
   hint?: string;
   value: string;
   onCommit: (hex: string) => void;
@@ -13,6 +14,7 @@ export interface ColorFieldProps {
 
 export const ColorField: FC<ColorFieldProps> = ({
   label,
+  helpSlot,
   hint,
   value,
   onCommit,
@@ -40,12 +42,15 @@ export const ColorField: FC<ColorFieldProps> = ({
   return (
     <div className="min-w-0 flex flex-col gap-1.5">
       {label && (
-        <label
-          htmlFor={inputId}
-          className="text-xs font-medium text-paper-text dark:text-carbon-text"
-        >
-          {label}
-        </label>
+        <span className="inline-flex items-center gap-1">
+          <label
+            htmlFor={inputId}
+            className="text-xs font-medium text-paper-text dark:text-carbon-text"
+          >
+            {label}
+          </label>
+          {helpSlot}
+        </span>
       )}
 
       <div className="flex items-center justify-between gap-2">

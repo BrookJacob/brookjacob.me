@@ -1,6 +1,7 @@
-import { useEffect, useRef, type FC, type MutableRefObject } from 'react';
+import { useEffect, useRef, type FC, type MutableRefObject, type ReactNode } from 'react';
 import type { StudioSettings } from './studioSettings';
 import { ToggleButton } from './ToggleButton';
+import { HelpTip } from './HelpTip';
 
 export type PanelId = 'image' | 'palette' | 'carving' | 'inks' | 'export';
 
@@ -31,6 +32,7 @@ export interface ToolbarProps {
   onImportSettingsJson: () => void;
   onCopyCarvingScript: () => void;
   onCloseExportMenu: () => void;
+  recipeSlot?: ReactNode;
 }
 
 const formatOverprintBadge = (settings: StudioSettings): string => {
@@ -66,6 +68,7 @@ export const Toolbar: FC<ToolbarProps> = ({
   onImportSettingsJson,
   onCopyCarvingScript,
   onCloseExportMenu,
+  recipeSlot,
 }) => {
   const exportContainerRef = useRef<HTMLDivElement>(null);
 
@@ -146,6 +149,7 @@ export const Toolbar: FC<ToolbarProps> = ({
         })}
 
         {/* Export Action Menu */}
+        {recipeSlot}
         <div ref={exportContainerRef} className="relative shrink-0">
           <button
             ref={(el) => {
@@ -263,21 +267,27 @@ export const Toolbar: FC<ToolbarProps> = ({
           </button>
         </div>
 
-        <ToggleButton
-          pressed={isCumulativeMode}
-          onClick={onToggleCumulative}
-          title="Toggle Cumulative Reduction Transfer Mode"
-        >
-          <span>Cumulative</span>
-        </ToggleButton>
+        <span className="inline-flex items-center gap-1">
+          <ToggleButton
+            pressed={isCumulativeMode}
+            onClick={onToggleCumulative}
+            title="Toggle Cumulative Reduction Transfer Mode"
+          >
+            <span>Cumulative</span>
+          </ToggleButton>
+          <HelpTip topic="cumulativeMode" />
+        </span>
 
-        <ToggleButton
-          pressed={isMirrored}
-          onClick={onToggleMirror}
-          title="Flip canvas horizontally for linoleum block transfer"
-        >
-          <span>Mirror</span>
-        </ToggleButton>
+        <span className="inline-flex items-center gap-1">
+          <ToggleButton
+            pressed={isMirrored}
+            onClick={onToggleMirror}
+            title="Flip canvas horizontally for linoleum block transfer"
+          >
+            <span>Mirror</span>
+          </ToggleButton>
+          <HelpTip topic="mirrorMode" />
+        </span>
 
         <ToggleButton
           pressed={isEyedropperActive}

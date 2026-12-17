@@ -1,7 +1,8 @@
-import { useId, type FC } from 'react';
+import { useId, type FC, type ReactNode } from 'react';
 
 export interface SliderFieldProps {
   label: string;
+  helpSlot?: ReactNode;
   value: number;
   min: number;
   max: number;
@@ -17,6 +18,7 @@ export interface SliderFieldProps {
 
 export const SliderField: FC<SliderFieldProps> = ({
   label,
+  helpSlot,
   value,
   min,
   max,
@@ -34,13 +36,16 @@ export const SliderField: FC<SliderFieldProps> = ({
   return (
     <div className={`min-w-0 flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
       <div className="flex justify-between items-center font-medium gap-2 text-xs">
-        <label
-          htmlFor={sliderId}
-          className="text-paper-text dark:text-carbon-text truncate"
-          title={label}
-        >
-          {label}
-        </label>
+        <span className="inline-flex items-center gap-1 min-w-0">
+          <label
+            htmlFor={sliderId}
+            className="text-paper-text dark:text-carbon-text truncate"
+            title={label}
+          >
+            {label}
+          </label>
+          {helpSlot}
+        </span>
 
         {showNumberInput ? (
           <div className="flex items-center gap-1 shrink-0">
