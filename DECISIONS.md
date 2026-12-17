@@ -28,6 +28,6 @@
 - **Standalone Review Tab**: `ContrastPanel` is placed alongside `InsightsPanel` inside a dedicated **Review** tab so either panel can be relocated later without coupling.
 
 ## Phase 4: Teaching Layer
-- **Zero-Dependency Accessible `HelpTip`**: Implemented as a keyboard-focusable `?` toggletip button linked with `aria-describedby` and `aria-expanded`, tap-friendly on touch, dismissible with `Esc` or outside click, and `prefers-reduced-motion` aware.
+- **Radix Primitive `HelpTip`**: Built on the already-installed `@radix-ui/react-hover-card` (`HoverCard.Root`, `HoverCard.Trigger`, `HoverCard.Portal`, `HoverCard.Content`, `HoverCard.Arrow`) with zero new runtime dependencies. Portaling to `document.body` at `z-[100]` with Floating UI collision padding ensures tooltips always appear on the top layer above sticky canvases, side panels, and `overflow-clip` containers. Supports hover, keyboard focus, click/tap toggle, `Esc` dismiss, `aria-describedby`, `aria-expanded`, and `prefers-reduced-motion`.
 - **Minimum Palette Size = 2**: Lowered `paletteSize` minimum from `3` to `2` in `studioSettings.ts` and the palette slider so the **Two-ink and paper (K=2)** starting recipe works natively.
 - **Deterministic Insights**: `computeInsights()` in `src/lib/insights.ts` is pure and deterministic, surfacing isolated specks (<25px) with a live magenta speck overlay, unused/low-coverage inks (<1%), darkest-pass carving implications, mother-color behavior, weak boundaries, and a "Last change" pixel-movement note.
