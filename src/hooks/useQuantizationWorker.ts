@@ -1,13 +1,29 @@
-import { useEffect, useRef, useState, useMemo, type RefObject } from 'react';
+import { useEffect, useRef, useState, useMemo, useCallback, type RefObject } from 'react';
 import {
   buildLabBuffer,
   findNearDuplicatePairs,
   mergeSwatchPair,
   mergeAllNearDuplicateSwatches,
   NEAR_DUPLICATE_DELTA_E,
+  rgbToLab,
   type ColorSwatch,
   type ColorSpaceMode,
 } from '../lib/colorMath';
+import {
+  DEFAULT_GLOBAL_ADJUSTMENTS,
+  hexToRgbColor,
+  inksToDisplaySwatches,
+  remapByNearestColor,
+  swatchesToInks,
+  type GlobalColorAdjustments,
+  type Ink,
+} from '../lib/color';
+import {
+  composeFinalLabels,
+  computeInkCoverage,
+  remapEditLayer,
+  type DirtyRect,
+} from '../lib/labels';
 import {
   planStack,
   type OverprintMode,
@@ -50,13 +66,17 @@ export interface UseQuantizationWorkerParams {
   inkOpacity: number;
   paperHex: string;
   showChangedOverlay: boolean;
+  showEditedOverlay?: boolean;
+  globalAdjustments?: GlobalColorAdjustments;
   renderRawComparison: boolean;
+  onRemapNotice?: (message: string) => void;
 }
 
-interface ClusterCache {
+export interface ClusterCache {
   rawSwatches: ColorSwatch[];
   swatches: ColorSwatch[];
   rawIndices: Uint8Array;
+  /** Base labels after smoothing (before manual editLayer) */
   indices: Uint8Array;
   previewIndices: Uint8Array;
   previewWidth: number;
@@ -66,30 +86,18 @@ interface ClusterCache {
   height: number;
 }
 
-const renderLutToCanvas = (
-  canvas: HTMLCanvasElement | null,
+export interface RenderCounters {
+  heavy: number;
+  medium: number;
+  fast: number;
+}
+
+const buildPassLuts = (
   plan: OverprintPlan,
   step: number,
-  cumulative: boolean,
-  indices: Uint8Array,
-  width: number,
-  height: number,
-  changedMask?: Uint8Array,
-  baseWidth?: number
-) => {
-  if (!canvas) return;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return;
-
+  cumulative: boolean
+): { lutR: Uint8Array; lutG: Uint8Array; lutB: Uint8Array } => {
   const k = plan.stack.length;
-  if (k === 0) return;
-
-  canvas.width = width;
-  canvas.height = height;
-
-  const outputImgData = ctx.createImageData(width, height);
-  const outData = outputImgData.data;
-
   const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
   const lutR = new Uint8Array(k);
   const lutG = new Uint8Array(k);
@@ -106,30 +114,73 @@ const renderLutToCanvas = (
     lutB[j] = color.b;
   }
 
-  if (changedMask && baseWidth && baseWidth > 0) {
-    const is2x = width === baseWidth * 2;
+  return { lutR, lutG, lutB };
+};
+
+export const renderLutToCanvas = (
+  canvas: HTMLCanvasElement | null,
+  plan: OverprintPlan,
+  step: number,
+  cumulative: boolean,
+  indices: Uint8Array,
+  width: number,
+  height: number,
+  changedMask?: Uint8Array,
+  baseWidth?: number,
+  editLayer?: Uint8Array | null,
+  showEditedOverlay?: boolean
+) => {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+
+  const k = plan.stack.length;
+  if (k === 0) return;
+
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+
+  const outputImgData = ctx.createImageData(width, height);
+  const outData = outputImgData.data;
+
+  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative);
+  const hasEdits = Boolean(editLayer && baseWidth && baseWidth > 0);
+  const hasChanged = Boolean(changedMask && baseWidth && baseWidth > 0);
+
+  if (hasChanged || hasEdits) {
+    const bw = baseWidth!;
+    const is2x = width === bw * 2;
     for (let y = 0; y < height; y++) {
       const by = is2x ? y >> 1 : y;
-      const baseRow = by * baseWidth;
+      const baseRow = by * bw;
       const row = y * width;
       for (let x = 0; x < width; x++) {
         const p = row + x;
         const i = p * 4;
-        const idx = indices[p];
-        const r = lutR[idx];
-        const g = lutG[idx];
-        const b = lutB[idx];
+        const baseP = baseRow + (is2x ? x >> 1 : x);
+        const editVal = hasEdits ? editLayer![baseP] : 0;
+        const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[p];
+        let r = lutR[idx];
+        let g = lutG[idx];
+        let b = lutB[idx];
 
-        if (changedMask[baseRow + (is2x ? x >> 1 : x)]) {
+        if (hasChanged && changedMask![baseP]) {
           // Highlight reassigned pixels in magenta tint (55% blend)
-          outData[i] = Math.round(r * 0.45 + 236 * 0.55);
-          outData[i + 1] = Math.round(g * 0.45 + 72 * 0.55);
-          outData[i + 2] = Math.round(b * 0.45 + 153 * 0.55);
-        } else {
-          outData[i] = r;
-          outData[i + 1] = g;
-          outData[i + 2] = b;
+          r = Math.round(r * 0.45 + 236 * 0.55);
+          g = Math.round(g * 0.45 + 72 * 0.55);
+          b = Math.round(b * 0.45 + 153 * 0.55);
         }
+
+        if (showEditedOverlay && editVal > 0) {
+          // Cyan tint highlight for manually painted pixels
+          r = Math.round(r * 0.5 + 14 * 0.5);
+          g = Math.round(g * 0.5 + 165 * 0.5);
+          b = Math.round(b * 0.5 + 233 * 0.5);
+        }
+
+        outData[i] = r;
+        outData[i + 1] = g;
+        outData[i + 2] = b;
         outData[i + 3] = 255;
       }
     }
@@ -144,6 +195,84 @@ const renderLutToCanvas = (
   }
 
   ctx.putImageData(outputImgData, 0, 0);
+};
+
+/**
+ * Fast dirty-rectangle repaint during interactive brush strokes.
+ * `rect` is in base (1x) image pixel coordinates.
+ */
+export const renderDirtyRectToCanvas = (
+  canvas: HTMLCanvasElement | null,
+  plan: OverprintPlan,
+  step: number,
+  cumulative: boolean,
+  indices: Uint8Array,
+  width: number,
+  height: number,
+  baseWidth: number,
+  baseHeight: number,
+  rect: DirtyRect,
+  editLayer: Uint8Array | null,
+  changedMask?: Uint8Array,
+  showEditedOverlay?: boolean
+) => {
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return;
+
+  const k = plan.stack.length;
+  if (k === 0) return;
+
+  const is2x = width === baseWidth * 2 && height === baseHeight * 2;
+  const scale = is2x ? 2 : 1;
+
+  const x0 = Math.max(0, Math.min(width - 1, rect.x * scale));
+  const y0 = Math.max(0, Math.min(height - 1, rect.y * scale));
+  const x1 = Math.max(x0 + 1, Math.min(width, (rect.x + rect.width) * scale));
+  const y1 = Math.max(y0 + 1, Math.min(height, (rect.y + rect.height) * scale));
+  const rw = x1 - x0;
+  const rh = y1 - y0;
+  if (rw <= 0 || rh <= 0) return;
+
+  const imgData = ctx.createImageData(rw, rh);
+  const outData = imgData.data;
+  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative);
+
+  for (let dy = 0; dy < rh; dy++) {
+    const y = y0 + dy;
+    const by = is2x ? y >> 1 : y;
+    const baseRow = by * baseWidth;
+    const srcRow = y * width;
+    const dstRow = dy * rw;
+    for (let dx = 0; dx < rw; dx++) {
+      const x = x0 + dx;
+      const baseP = baseRow + (is2x ? x >> 1 : x);
+      const editVal = editLayer ? editLayer[baseP] : 0;
+      const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[srcRow + x];
+      let r = lutR[idx];
+      let g = lutG[idx];
+      let b = lutB[idx];
+
+      if (changedMask && changedMask[baseP]) {
+        r = Math.round(r * 0.45 + 236 * 0.55);
+        g = Math.round(g * 0.45 + 72 * 0.55);
+        b = Math.round(b * 0.45 + 153 * 0.55);
+      }
+      if (showEditedOverlay && editVal > 0) {
+        r = Math.round(r * 0.5 + 14 * 0.5);
+        g = Math.round(g * 0.5 + 165 * 0.5);
+        b = Math.round(b * 0.5 + 233 * 0.5);
+      }
+
+      const i = (dstRow + dx) * 4;
+      outData[i] = r;
+      outData[i + 1] = g;
+      outData[i + 2] = b;
+      outData[i + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imgData, x0, y0);
 };
 
 export const useQuantizationWorker = ({
@@ -168,13 +297,21 @@ export const useQuantizationWorker = ({
   inkOpacity,
   paperHex,
   showChangedOverlay,
+  showEditedOverlay = false,
+  globalAdjustments = DEFAULT_GLOBAL_ADJUSTMENTS,
   renderRawComparison,
+  onRemapNotice,
 }: UseQuantizationWorkerParams) => {
-  const [swatches, setSwatches] = useState<ColorSwatch[]>([]);
+  const [inks, setInks] = useState<Ink[]>([]);
   const [overprintPlan, setOverprintPlan] = useState<OverprintPlan | null>(null);
   const [smoothingStats, setSmoothingStats] = useState<SmoothingStats | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [hasOutput, setHasOutput] = useState<boolean>(false);
+  const [revision, setRevision] = useState<number>(0);
+  const [imageSize, setImageSize] = useState<{ width: number; height: number }>({
+    width: 600,
+    height: 400,
+  });
 
   const workerRef = useRef<Worker | null>(null);
   const syncBaseLabRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
@@ -186,6 +323,14 @@ export const useQuantizationWorker = ({
   const quantizeRequestIdRef = useRef<number>(0);
   const smoothRequestIdRef = useRef<number>(0);
   const overprintPlanRef = useRef<OverprintPlan | null>(null);
+  const renderCountersRef = useRef<RenderCounters>({ heavy: 0, medium: 0, fast: 0 });
+
+  const inksRef = useRef<Ink[]>(inks);
+  inksRef.current = inks;
+
+  const editLayerRef = useRef<Uint8Array | null>(null);
+  const globalAdjustmentsRef = useRef<GlobalColorAdjustments>(globalAdjustments);
+  globalAdjustmentsRef.current = globalAdjustments;
 
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
@@ -196,7 +341,9 @@ export const useQuantizationWorker = ({
   const inkOpacityRef = useRef<number>(inkOpacity);
   const paperHexRef = useRef<string>(paperHex);
   const showChangedOverlayRef = useRef<boolean>(showChangedOverlay);
+  const showEditedOverlayRef = useRef<boolean>(showEditedOverlay);
   const renderRawComparisonRef = useRef<boolean>(renderRawComparison);
+  const onRemapNoticeRef = useRef(onRemapNotice);
 
   currentStepRef.current = currentStep;
   isCumulativeModeRef.current = isCumulativeMode;
@@ -207,127 +354,275 @@ export const useQuantizationWorker = ({
   inkOpacityRef.current = inkOpacity;
   paperHexRef.current = paperHex;
   showChangedOverlayRef.current = showChangedOverlay;
+  showEditedOverlayRef.current = showEditedOverlay;
   renderRawComparisonRef.current = renderRawComparison;
+  onRemapNoticeRef.current = onRemapNotice;
 
   const clusterAssignmentsRef = useRef<ClusterCache | null>(null);
 
   // Fast Tier: O(K) overprint plan + K-entry LUT render (1-2ms)
-  const renderPassOutput = (
-    cache: ClusterCache,
-    step: number = currentStepRef.current,
-    cumulative: boolean = isCumulativeModeRef.current,
-    mode: OverprintMode = overprintModeRef.current,
-    opacity: number = inkOpacityRef.current,
-    paper: string = paperHexRef.current,
-    showChanged: boolean = showChangedOverlayRef.current,
-    renderRaw: boolean = renderRawComparisonRef.current
-  ) => {
-    if (cache.swatches.length === 0) return;
+  const renderPassOutput = useCallback(
+    (
+      cache: ClusterCache,
+      activeInks: Ink[] = inksRef.current,
+      step: number = currentStepRef.current,
+      cumulative: boolean = isCumulativeModeRef.current,
+      mode: OverprintMode = overprintModeRef.current,
+      opacity: number = inkOpacityRef.current,
+      paper: string = paperHexRef.current,
+      showChanged: boolean = showChangedOverlayRef.current,
+      renderRaw: boolean = renderRawComparisonRef.current,
+      adj: GlobalColorAdjustments = globalAdjustmentsRef.current,
+      showEdited: boolean = showEditedOverlayRef.current
+    ) => {
+      const displaySwatches =
+        activeInks.length > 0 ? inksToDisplaySwatches(activeInks, adj) : cache.swatches;
+      if (displaySwatches.length === 0) return;
 
-    const plan = planStack(cache.swatches, {
-      overprintMode: mode,
-      inkOpacity: opacity,
-      paperHex: paper,
-    });
-    overprintPlanRef.current = plan;
-    setOverprintPlan(plan);
+      renderCountersRef.current.fast++;
 
-    renderLutToCanvas(
-      outputCanvasRef.current,
-      plan,
-      step,
-      cumulative,
-      cache.previewIndices,
-      cache.previewWidth,
-      cache.previewHeight,
-      showChanged ? cache.changedMask : undefined,
-      cache.width
-    );
-
-    if (renderRaw && rawOutputCanvasRef.current && cache.rawSwatches.length > 0) {
-      const rawPlan = planStack(cache.rawSwatches, {
+      const plan = planStack(displaySwatches, {
         overprintMode: mode,
         inkOpacity: opacity,
         paperHex: paper,
       });
+      overprintPlanRef.current = plan;
+      setOverprintPlan(plan);
+
       renderLutToCanvas(
-        rawOutputCanvasRef.current,
-        rawPlan,
+        outputCanvasRef.current,
+        plan,
         step,
         cumulative,
-        cache.rawIndices,
+        cache.previewIndices,
+        cache.previewWidth,
+        cache.previewHeight,
+        showChanged ? cache.changedMask : undefined,
         cache.width,
-        cache.height
+        editLayerRef.current,
+        showEdited
       );
-    }
 
-    setHasOutput(true);
-    setIsProcessing(false);
-  };
+      if (renderRaw && rawOutputCanvasRef.current && cache.rawSwatches.length > 0) {
+        const rawPlan = planStack(cache.rawSwatches, {
+          overprintMode: mode,
+          inkOpacity: opacity,
+          paperHex: paper,
+        });
+        renderLutToCanvas(
+          rawOutputCanvasRef.current,
+          rawPlan,
+          step,
+          cumulative,
+          cache.rawIndices,
+          cache.width,
+          cache.height
+        );
+      }
+
+      setHasOutput(true);
+      setIsProcessing(false);
+    },
+    [outputCanvasRef, rawOutputCanvasRef]
+  );
+
+  // Fast dirty-rect repaint during active brush stroke
+  const repaintDirtyRect = useCallback(
+    (rect: DirtyRect) => {
+      const cache = clusterAssignmentsRef.current;
+      const plan = overprintPlanRef.current;
+      if (!cache || !plan) return;
+
+      renderCountersRef.current.fast++;
+      renderDirtyRectToCanvas(
+        outputCanvasRef.current,
+        plan,
+        currentStepRef.current,
+        isCumulativeModeRef.current,
+        cache.previewIndices,
+        cache.previewWidth,
+        cache.previewHeight,
+        cache.width,
+        cache.height,
+        rect,
+        editLayerRef.current,
+        showChangedOverlayRef.current ? cache.changedMask : undefined,
+        showEditedOverlayRef.current
+      );
+    },
+    [outputCanvasRef]
+  );
+
+  // Recompute coverage stats from final labels (base + edits) and bump revision
+  const commitEditStats = useCallback(() => {
+    const cache = clusterAssignmentsRef.current;
+    const activeInks = inksRef.current;
+    if (!cache || activeInks.length === 0) return;
+
+    const finalLabels = composeFinalLabels(cache.indices, editLayerRef.current, activeInks.length);
+    const { coverage } = computeInkCoverage(finalLabels, activeInks.length);
+
+    setSmoothingStats((prev) =>
+      prev
+        ? { ...prev, coverage }
+        : {
+            specksRemoved: 0,
+            changedPixels: 0,
+            totalPixels: finalLabels.length,
+            reassignedPercent: 0,
+            droppedInks: 0,
+            coverage,
+          }
+    );
+    setRevision((r) => r + 1);
+  }, []);
+
+  // Reconcile new palette with previous overrides & edits using remapByNearestColor
+  const reconcileInksAndEdits = useCallback(
+    (newSwatches: ColorSwatch[], width: number, height: number): Ink[] => {
+      const prevInks = inksRef.current;
+      const nextInks = swatchesToInks(newSwatches, prevInks);
+      const numPixels = width * height;
+
+      if (prevInks.length === 0) {
+        if (editLayerRef.current && editLayerRef.current.length !== numPixels) {
+          editLayerRef.current = null;
+        }
+        return nextInks;
+      }
+
+      const hasOverrides = prevInks.some((ink) => Boolean(ink.overrideColor));
+      const hasEdits = Boolean(editLayerRef.current);
+
+      if (!hasOverrides && !hasEdits) {
+        return nextInks;
+      }
+
+      const remap = remapByNearestColor(prevInks, nextInks, 25);
+      let droppedOverrides = 0;
+
+      if (hasOverrides) {
+        const assignedNew = new Set<number>();
+        for (let i = 0; i < prevInks.length; i++) {
+          const override = prevInks[i].overrideColor;
+          if (!override) continue;
+          const mappedIdx = remap.indexMap[i];
+          if (mappedIdx >= 0 && !assignedNew.has(mappedIdx)) {
+            nextInks[mappedIdx] = { ...nextInks[mappedIdx], overrideColor: override };
+            assignedNew.add(mappedIdx);
+          } else {
+            droppedOverrides++;
+          }
+        }
+      }
+
+      let droppedEditPixels = 0;
+      if (editLayerRef.current) {
+        if (editLayerRef.current.length !== numPixels) {
+          editLayerRef.current = null;
+        } else {
+          const remappedEdits = remapEditLayer(editLayerRef.current, remap.indexMap);
+          editLayerRef.current = remappedEdits.nextEditLayer;
+          droppedEditPixels = remappedEdits.droppedPixels;
+        }
+      }
+
+      const notices: string[] = [];
+      if (droppedOverrides > 0) {
+        notices.push(
+          `${droppedOverrides} recolor override${droppedOverrides === 1 ? '' : 's'} dropped (no close ink match)`
+        );
+      }
+      if (droppedEditPixels > 0) {
+        notices.push(`${droppedEditPixels.toLocaleString()} painted pixels reverted (no close ink match)`);
+      }
+      if (notices.length > 0) {
+        onRemapNoticeRef.current?.(notices.join('; '));
+      }
+
+      return nextInks;
+    },
+    []
+  );
 
   // Apply completed Heavy-tier quantization result
-  const applyQuantizeResult = (res: {
-    rawSwatches: ColorSwatch[];
-    swatches: ColorSwatch[];
-    rawIndices: Uint8Array;
-    indices: Uint8Array;
-    previewIndices: Uint8Array;
-    previewWidth: number;
-    previewHeight: number;
-    changedMask: Uint8Array;
-    stats: SmoothingStats;
-    width: number;
-    height: number;
-    shapeSmoothing: number;
-    minIslandArea: number;
-    protectDarkestInk: boolean;
-  }) => {
-    const needsResmooth =
-      res.shapeSmoothing !== shapeSmoothingRef.current ||
-      res.minIslandArea !== minIslandAreaRef.current ||
-      res.protectDarkestInk !== protectDarkestInkRef.current;
+  const applyQuantizeResult = useCallback(
+    (res: {
+      rawSwatches: ColorSwatch[];
+      swatches: ColorSwatch[];
+      rawIndices: Uint8Array;
+      indices: Uint8Array;
+      previewIndices: Uint8Array;
+      previewWidth: number;
+      previewHeight: number;
+      changedMask: Uint8Array;
+      stats: SmoothingStats;
+      width: number;
+      height: number;
+      shapeSmoothing: number;
+      minIslandArea: number;
+      protectDarkestInk: boolean;
+    }) => {
+      renderCountersRef.current.heavy++;
 
-    const finalSmooth = needsResmooth
-      ? smoothLabelMap(res.rawIndices, res.rawSwatches, res.width, res.height, {
-          shapeSmoothing: shapeSmoothingRef.current,
-          minIslandArea: minIslandAreaRef.current,
-          protectDarkestInk: protectDarkestInkRef.current,
-          enablePreview2x: true,
-        })
-      : {
-          activeSwatches: res.swatches,
-          indices: res.indices,
-          previewIndices: res.previewIndices,
-          previewWidth: res.previewWidth,
-          previewHeight: res.previewHeight,
-          changedMask: res.changedMask,
-          stats: res.stats,
-        };
+      const needsResmooth =
+        res.shapeSmoothing !== shapeSmoothingRef.current ||
+        res.minIslandArea !== minIslandAreaRef.current ||
+        res.protectDarkestInk !== protectDarkestInkRef.current;
 
-    const cache: ClusterCache = {
-      rawSwatches: res.rawSwatches,
-      swatches: finalSmooth.activeSwatches,
-      rawIndices: res.rawIndices,
-      indices: finalSmooth.indices,
-      previewIndices: finalSmooth.previewIndices,
-      previewWidth: finalSmooth.previewWidth,
-      previewHeight: finalSmooth.previewHeight,
-      changedMask: finalSmooth.changedMask,
-      width: res.width,
-      height: res.height,
-    };
-    clusterAssignmentsRef.current = cache;
+      const finalSmooth = needsResmooth
+        ? smoothLabelMap(res.rawIndices, res.rawSwatches, res.width, res.height, {
+            shapeSmoothing: shapeSmoothingRef.current,
+            minIslandArea: minIslandAreaRef.current,
+            protectDarkestInk: protectDarkestInkRef.current,
+            enablePreview2x: true,
+          })
+        : {
+            activeSwatches: res.swatches,
+            indices: res.indices,
+            previewIndices: res.previewIndices,
+            previewWidth: res.previewWidth,
+            previewHeight: res.previewHeight,
+            changedMask: res.changedMask,
+            stats: res.stats,
+          };
 
-    const clampedStep =
-      cache.swatches.length > 0
-        ? Math.max(1, Math.min(currentStepRef.current, cache.swatches.length))
-        : currentStepRef.current;
+      const nextInks = reconcileInksAndEdits(finalSmooth.activeSwatches, res.width, res.height);
 
-    setSwatches(cache.swatches);
-    setSmoothingStats(finalSmooth.stats);
-    setCurrentStep(clampedStep);
-    renderPassOutput(cache, clampedStep);
-  };
+      const cache: ClusterCache = {
+        rawSwatches: res.rawSwatches,
+        swatches: finalSmooth.activeSwatches,
+        rawIndices: res.rawIndices,
+        indices: finalSmooth.indices,
+        previewIndices: finalSmooth.previewIndices,
+        previewWidth: finalSmooth.previewWidth,
+        previewHeight: finalSmooth.previewHeight,
+        changedMask: finalSmooth.changedMask,
+        width: res.width,
+        height: res.height,
+      };
+      clusterAssignmentsRef.current = cache;
+      inksRef.current = nextInks;
+
+      const finalLabels = composeFinalLabels(cache.indices, editLayerRef.current, nextInks.length);
+      const coverage = editLayerRef.current
+        ? computeInkCoverage(finalLabels, nextInks.length).coverage
+        : finalSmooth.stats.coverage;
+
+      const clampedStep =
+        nextInks.length > 0
+          ? Math.max(1, Math.min(currentStepRef.current, nextInks.length))
+          : currentStepRef.current;
+
+      setInks(nextInks);
+      setImageSize({ width: res.width, height: res.height });
+      setSmoothingStats({ ...finalSmooth.stats, coverage });
+      setCurrentStep(clampedStep);
+      setRevision((r) => r + 1);
+      renderPassOutput(cache, nextInks, clampedStep);
+    },
+    [reconcileInksAndEdits, renderPassOutput, setCurrentStep]
+  );
 
   // Initialize Web Worker once on mount
   useEffect(() => {
@@ -357,6 +652,10 @@ export const useQuantizationWorker = ({
         const cached = clusterAssignmentsRef.current;
         if (!cached) return;
 
+        renderCountersRef.current.medium++;
+
+        const nextInks = reconcileInksAndEdits(msg.activeSwatches, cached.width, cached.height);
+
         const updated: ClusterCache = {
           ...cached,
           swatches: msg.activeSwatches,
@@ -367,16 +666,23 @@ export const useQuantizationWorker = ({
           changedMask: msg.changedMask,
         };
         clusterAssignmentsRef.current = updated;
+        inksRef.current = nextInks;
+
+        const finalLabels = composeFinalLabels(updated.indices, editLayerRef.current, nextInks.length);
+        const coverage = editLayerRef.current
+          ? computeInkCoverage(finalLabels, nextInks.length).coverage
+          : msg.stats.coverage;
 
         const clampedStep =
-          updated.swatches.length > 0
-            ? Math.max(1, Math.min(currentStepRef.current, updated.swatches.length))
+          nextInks.length > 0
+            ? Math.max(1, Math.min(currentStepRef.current, nextInks.length))
             : currentStepRef.current;
 
-        setSwatches(updated.swatches);
-        setSmoothingStats(msg.stats);
+        setInks(nextInks);
+        setSmoothingStats({ ...msg.stats, coverage });
         setCurrentStep(clampedStep);
-        renderPassOutput(updated, clampedStep);
+        setRevision((r) => r + 1);
+        renderPassOutput(updated, nextInks, clampedStep);
       }
     };
 
@@ -392,7 +698,7 @@ export const useQuantizationWorker = ({
       worker?.terminate();
       workerRef.current = null;
     };
-  }, []);
+  }, [applyQuantizeResult, reconcileInksAndEdits, renderPassOutput, setCurrentStep]);
 
   // Heavy Tier dispatch: Stage A pre-filter + K-Means + assignment
   const dispatchQuantize = () => {
@@ -502,6 +808,11 @@ export const useQuantizationWorker = ({
       prev.pinnedColors !== pinnedColors ||
       prev.preFilterMode !== preFilterMode;
 
+    // Clear editLayer when a brand new image is loaded
+    if (prev.imageVersion !== imageVersion && prev.imageVersion > 0) {
+      editLayerRef.current = null;
+    }
+
     prevImmediateDepsRef.current = {
       motherHex,
       pinnedColors,
@@ -559,6 +870,7 @@ export const useQuantizationWorker = ({
         return;
       }
 
+      renderCountersRef.current.medium++;
       const smoothed = smoothLabelMap(
         cached.rawIndices,
         cached.rawSwatches,
@@ -572,6 +884,8 @@ export const useQuantizationWorker = ({
         }
       );
 
+      const nextInks = reconcileInksAndEdits(smoothed.activeSwatches, cached.width, cached.height);
+
       const updated: ClusterCache = {
         ...cached,
         swatches: smoothed.activeSwatches,
@@ -582,40 +896,50 @@ export const useQuantizationWorker = ({
         changedMask: smoothed.changedMask,
       };
       clusterAssignmentsRef.current = updated;
+      inksRef.current = nextInks;
+
+      const finalLabels = composeFinalLabels(updated.indices, editLayerRef.current, nextInks.length);
+      const coverage = editLayerRef.current
+        ? computeInkCoverage(finalLabels, nextInks.length).coverage
+        : smoothed.stats.coverage;
 
       const clampedStep =
-        updated.swatches.length > 0
-          ? Math.max(1, Math.min(currentStepRef.current, updated.swatches.length))
+        nextInks.length > 0
+          ? Math.max(1, Math.min(currentStepRef.current, nextInks.length))
           : currentStepRef.current;
 
-      setSwatches(updated.swatches);
-      setSmoothingStats(smoothed.stats);
+      setInks(nextInks);
+      setSmoothingStats({ ...smoothed.stats, coverage });
       setCurrentStep(clampedStep);
-      renderPassOutput(updated, clampedStep);
+      setRevision((r) => r + 1);
+      renderPassOutput(updated, nextInks, clampedStep);
     }, 140);
 
     return () => window.clearTimeout(timer);
   }, [shapeSmoothing, minIslandArea, protectDarkestInk]);
 
-  // Clamp currentStep whenever swatches changes (e.g. after empty ink drop or deduplication)
+  // Clamp currentStep whenever inks changes
   useEffect(() => {
-    if (swatches.length > 0) {
-      setCurrentStep((prev) => Math.max(1, Math.min(prev, swatches.length)));
+    if (inks.length > 0) {
+      setCurrentStep((prev) => Math.max(1, Math.min(prev, inks.length)));
     }
-  }, [swatches, setCurrentStep]);
+  }, [inks, setCurrentStep]);
 
-  // Fast Tier effect: pass stepping, cumulative toggle, overprint settings, and overlays
+  // Fast Tier effect: pass stepping, cumulative toggle, overprint settings, global recolor, and overlays
   useEffect(() => {
-    if (clusterAssignmentsRef.current) {
+    if (clusterAssignmentsRef.current && inksRef.current.length > 0) {
       renderPassOutput(
         clusterAssignmentsRef.current,
+        inksRef.current,
         currentStep,
         isCumulativeMode,
         overprintMode,
         inkOpacity,
         paperHex,
         showChangedOverlay,
-        renderRawComparison
+        renderRawComparison,
+        globalAdjustments,
+        showEditedOverlay
       );
     }
   }, [
@@ -625,14 +949,185 @@ export const useQuantizationWorker = ({
     inkOpacity,
     paperHex,
     showChangedOverlay,
+    showEditedOverlay,
+    globalAdjustments,
     renderRawComparison,
+    renderPassOutput,
   ]);
 
-  const enrichedSwatches = useMemo<ColorSwatch[]>(() => {
-    if (!overprintPlan || overprintPlan.inks.length !== swatches.length) {
-      return swatches;
+  // Fast-tier per-ink override (no k-means, no reassignment)
+  const setInkOverride = useCallback(
+    (inkId: string, hex: string | null) => {
+      const nextInks = inksRef.current.map((ink) => {
+        if (ink.id !== inkId) return ink;
+        if (!hex) {
+          const { overrideColor: _removed, ...rest } = ink;
+          return rest;
+        }
+        return { ...ink, overrideColor: hexToRgbColor(hex) };
+      });
+      inksRef.current = nextInks;
+      setInks(nextInks);
+      setRevision((r) => r + 1);
+      if (clusterAssignmentsRef.current) {
+        renderPassOutput(clusterAssignmentsRef.current, nextInks);
+      }
+    },
+    [renderPassOutput]
+  );
+
+  // Fast-tier reset all per-ink overrides
+  const resetAllInkOverrides = useCallback(() => {
+    const nextInks = inksRef.current.map((ink) => {
+      if (!ink.overrideColor) return ink;
+      const { overrideColor: _removed, ...rest } = ink;
+      return rest;
+    });
+    inksRef.current = nextInks;
+    setInks(nextInks);
+    setRevision((r) => r + 1);
+    if (clusterAssignmentsRef.current) {
+      renderPassOutput(clusterAssignmentsRef.current, nextInks);
     }
-    return swatches.map((s, idx) => {
+  }, [renderPassOutput]);
+
+  // Explicit user-triggered pass re-sort by displayed CIELAB L* (lightest to darkest)
+  const sortInksByLightness = useCallback(() => {
+    const cache = clusterAssignmentsRef.current;
+    const prevInks = inksRef.current;
+    if (!cache || prevInks.length <= 1) return;
+
+    const adj = globalAdjustmentsRef.current;
+    const displaySwatches = inksToDisplaySwatches(prevInks, adj);
+    const order = prevInks.map((ink, oldIdx) => ({
+      ink,
+      oldIdx,
+      displayL: rgbToLab(
+        displaySwatches[oldIdx].r,
+        displaySwatches[oldIdx].g,
+        displaySwatches[oldIdx].b
+      )[0],
+    }));
+
+    order.sort((a, b) => b.displayL - a.displayL);
+
+    const oldToNew = new Uint8Array(prevInks.length);
+    const nextInks: Ink[] = order.map((entry, newIdx) => {
+      oldToNew[entry.oldIdx] = newIdx;
+      return { ...entry.ink, passIndex: newIdx };
+    });
+
+    const remapBuf = (buf: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(buf.length);
+      for (let p = 0; p < buf.length; p++) {
+        out[p] = oldToNew[buf[p]];
+      }
+      return out;
+    };
+
+    const nextIndices = remapBuf(cache.indices);
+    const nextPreview =
+      cache.previewIndices === cache.indices ? nextIndices : remapBuf(cache.previewIndices);
+
+    if (editLayerRef.current) {
+      const nextEdits = new Uint8Array(editLayerRef.current.length);
+      for (let p = 0; p < editLayerRef.current.length; p++) {
+        const e = editLayerRef.current[p];
+        if (e > 0) {
+          nextEdits[p] = oldToNew[e - 1] + 1;
+        }
+      }
+      editLayerRef.current = nextEdits;
+    }
+
+    const updated: ClusterCache = {
+      ...cache,
+      swatches: inksToDisplaySwatches(nextInks, DEFAULT_GLOBAL_ADJUSTMENTS),
+      indices: nextIndices,
+      previewIndices: nextPreview,
+    };
+    clusterAssignmentsRef.current = updated;
+    inksRef.current = nextInks;
+    setInks(nextInks);
+
+    const finalLabels = composeFinalLabels(updated.indices, editLayerRef.current, nextInks.length);
+    const { coverage } = computeInkCoverage(finalLabels, nextInks.length);
+    setSmoothingStats((prev) => (prev ? { ...prev, coverage } : prev));
+    setRevision((r) => r + 1);
+    renderPassOutput(updated, nextInks);
+  }, [renderPassOutput]);
+
+  // Remove inks with 0 pixels (e.g. after painting/replacing) and reindex labels + edits
+  const removeUnusedInks = useCallback(() => {
+    const cache = clusterAssignmentsRef.current;
+    const prevInks = inksRef.current;
+    if (!cache || prevInks.length <= 1) return;
+
+    const finalLabels = composeFinalLabels(cache.indices, editLayerRef.current, prevInks.length);
+    const { counts } = computeInkCoverage(finalLabels, prevInks.length);
+
+    const keptIndices: number[] = [];
+    for (let i = 0; i < prevInks.length; i++) {
+      if (counts[i] > 0) keptIndices.push(i);
+    }
+    if (keptIndices.length === prevInks.length || keptIndices.length === 0) return;
+
+    const oldToNew = new Int16Array(prevInks.length);
+    oldToNew.fill(-1);
+    const nextInks: Ink[] = keptIndices.map((oldIdx, newIdx) => {
+      oldToNew[oldIdx] = newIdx;
+      return { ...prevInks[oldIdx], passIndex: newIdx };
+    });
+
+    const remapBuf = (buf: Uint8Array): Uint8Array => {
+      const out = new Uint8Array(buf.length);
+      for (let p = 0; p < buf.length; p++) {
+        const mapped = oldToNew[buf[p]];
+        out[p] = mapped >= 0 ? mapped : 0;
+      }
+      return out;
+    };
+
+    const nextIndices = remapBuf(cache.indices);
+    const nextPreview =
+      cache.previewIndices === cache.indices ? nextIndices : remapBuf(cache.previewIndices);
+
+    if (editLayerRef.current) {
+      const remapped = remapEditLayer(editLayerRef.current, oldToNew);
+      editLayerRef.current = remapped.nextEditLayer;
+    }
+
+    const updated: ClusterCache = {
+      ...cache,
+      swatches: inksToDisplaySwatches(nextInks, DEFAULT_GLOBAL_ADJUSTMENTS),
+      indices: nextIndices,
+      previewIndices: nextPreview,
+    };
+    clusterAssignmentsRef.current = updated;
+    inksRef.current = nextInks;
+
+    const nextFinal = composeFinalLabels(updated.indices, editLayerRef.current, nextInks.length);
+    const { coverage } = computeInkCoverage(nextFinal, nextInks.length);
+    const clampedStep = Math.max(1, Math.min(currentStepRef.current, nextInks.length));
+
+    setInks(nextInks);
+    setSmoothingStats((prev) => (prev ? { ...prev, coverage } : prev));
+    setCurrentStep(clampedStep);
+    setRevision((r) => r + 1);
+    renderPassOutput(updated, nextInks, clampedStep);
+  }, [renderPassOutput, setCurrentStep]);
+
+  // Display swatches derived from Ink[] + globalAdjustments + overprintPlan
+  const displaySwatches = useMemo<ColorSwatch[]>(
+    () => inksToDisplaySwatches(inks, globalAdjustments),
+    [inks, globalAdjustments]
+  );
+
+  const enrichedSwatches = useMemo<ColorSwatch[]>(() => {
+    if (!overprintPlan || overprintPlan.inks.length !== displaySwatches.length) {
+      return displaySwatches;
+    }
+    return displaySwatches.map((s, idx) => {
       const ink = overprintPlan.inks[idx];
       return {
         ...s,
@@ -642,7 +1137,7 @@ export const useQuantizationWorker = ({
         inkHex: ink.hex,
       };
     });
-  }, [swatches, overprintPlan]);
+  }, [displaySwatches, overprintPlan]);
 
   const nearDuplicatePairs = useMemo(
     () => findNearDuplicatePairs(enrichedSwatches, NEAR_DUPLICATE_DELTA_E),
@@ -679,6 +1174,8 @@ export const useQuantizationWorker = ({
       }
     );
 
+    const nextInks = reconcileInksAndEdits(smoothed.activeSwatches, cached.width, cached.height);
+
     const updated: ClusterCache = {
       rawSwatches: nextSwatches,
       swatches: smoothed.activeSwatches,
@@ -692,12 +1189,14 @@ export const useQuantizationWorker = ({
       height: cached.height,
     };
     clusterAssignmentsRef.current = updated;
+    inksRef.current = nextInks;
 
-    const clampedStep = Math.max(1, Math.min(currentStep, updated.swatches.length));
-    setSwatches(updated.swatches);
+    const clampedStep = Math.max(1, Math.min(currentStep, nextInks.length));
+    setInks(nextInks);
     setSmoothingStats(smoothed.stats);
     setCurrentStep(clampedStep);
-    renderPassOutput(updated, clampedStep);
+    setRevision((r) => r + 1);
+    renderPassOutput(updated, nextInks, clampedStep);
   };
 
   // Iteratively merge all near-duplicate pairs (closest Delta E first)
@@ -726,6 +1225,8 @@ export const useQuantizationWorker = ({
       }
     );
 
+    const nextInks = reconcileInksAndEdits(smoothed.activeSwatches, cached.width, cached.height);
+
     const updated: ClusterCache = {
       rawSwatches: nextSwatches,
       swatches: smoothed.activeSwatches,
@@ -739,15 +1240,30 @@ export const useQuantizationWorker = ({
       height: cached.height,
     };
     clusterAssignmentsRef.current = updated;
+    inksRef.current = nextInks;
 
-    const clampedStep = Math.max(1, Math.min(currentStep, updated.swatches.length));
-    setSwatches(updated.swatches);
+    const clampedStep = Math.max(1, Math.min(currentStep, nextInks.length));
+    setInks(nextInks);
     setSmoothingStats(smoothed.stats);
     setCurrentStep(clampedStep);
-    renderPassOutput(updated, clampedStep);
+    setRevision((r) => r + 1);
+    renderPassOutput(updated, nextInks, clampedStep);
   };
 
+  const getFinalLabels = useCallback((): Uint8Array | null => {
+    const cache = clusterAssignmentsRef.current;
+    if (!cache || inksRef.current.length === 0) return null;
+    return composeFinalLabels(cache.indices, editLayerRef.current, inksRef.current.length);
+  }, []);
+
+  const triggerFastRepaint = useCallback(() => {
+    const cache = clusterAssignmentsRef.current;
+    if (!cache || inksRef.current.length === 0) return;
+    renderPassOutput(cache, inksRef.current);
+  }, [renderPassOutput]);
+
   return {
+    inks,
     swatches: enrichedSwatches,
     overprintPlan,
     overprintPlanRef,
@@ -755,8 +1271,21 @@ export const useQuantizationWorker = ({
     isProcessing,
     setIsProcessing,
     hasOutput,
+    revision,
+    imageSize,
+    clusterAssignmentsRef,
+    editLayerRef,
+    renderCountersRef,
     nearDuplicatePairs,
     handleMergeSwatches,
     handleMergeAllNearDuplicates,
+    setInkOverride,
+    resetAllInkOverrides,
+    sortInksByLightness,
+    removeUnusedInks,
+    repaintDirtyRect,
+    commitEditStats,
+    getFinalLabels,
+    triggerFastRepaint,
   };
 };
