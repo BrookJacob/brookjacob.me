@@ -37,6 +37,9 @@ export interface InkPaletteTabProps {
   onMergeAllNearDuplicates: () => void;
   onReplaceInk?: (fromIndex: number, toIndex: number) => void;
   onRemoveUnusedInks?: () => void;
+  onDownloadPaletteJson?: () => void;
+  onDownloadPaletteGpl?: () => void;
+  onUploadPalette?: () => void;
 }
 
 export const InkPaletteTab: FC<InkPaletteTabProps> = ({
@@ -58,6 +61,9 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
   onMergeAllNearDuplicates,
   onReplaceInk,
   onRemoveUnusedInks,
+  onDownloadPaletteJson,
+  onDownloadPaletteGpl,
+  onUploadPalette,
 }) => {
   const [editingInkId, setEditingInkId] = useState<string | null>(null);
   const [hexDrafts, setHexDrafts] = useState<Record<string, string>>({});
@@ -101,6 +107,38 @@ export const InkPaletteTab: FC<InkPaletteTabProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {onDownloadPaletteJson && (
+              <button
+                type="button"
+                onClick={onDownloadPaletteJson}
+                disabled={inks.length === 0}
+                title="Download current displayed palette as JSON"
+                className="px-2.5 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
+              >
+                Download Palette
+              </button>
+            )}
+            {onDownloadPaletteGpl && (
+              <button
+                type="button"
+                onClick={onDownloadPaletteGpl}
+                disabled={inks.length === 0}
+                title="Download current displayed palette as GIMP .gpl"
+                className="px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-mono font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
+              >
+                .gpl
+              </button>
+            )}
+            {onUploadPalette && (
+              <button
+                type="button"
+                onClick={onUploadPalette}
+                title="Upload a .json, .gpl, or hex palette (colors far from this photo are automatically avoided)"
+                className="px-2.5 py-1 rounded-lg border border-blue-600/50 bg-blue-600/10 text-blue-700 dark:text-blue-300 text-[11px] font-semibold hover:bg-blue-600/20 cursor-pointer"
+              >
+                Upload Palette
+              </button>
+            )}
             <button
               type="button"
               onClick={onSortByLightness}

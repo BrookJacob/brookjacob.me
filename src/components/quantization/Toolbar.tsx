@@ -1,4 +1,5 @@
-import { useEffect, useRef, type FC, type MutableRefObject, type ReactNode } from 'react';
+import type { FC, MutableRefObject, ReactNode } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import type { StudioSettings } from './studioSettings';
 import { ToggleButton } from './ToggleButton';
 import { HelpTip } from './HelpTip';
@@ -30,6 +31,9 @@ export interface ToolbarProps {
   onSaveImage: () => void;
   onExportSettingsJson: () => void;
   onImportSettingsJson: () => void;
+  onDownloadPaletteJson: () => void;
+  onDownloadPaletteGpl: () => void;
+  onUploadPalette: () => void;
   onCopyCarvingScript: () => void;
   onCloseExportMenu: () => void;
   recipeSlot?: ReactNode;
@@ -66,24 +70,13 @@ export const Toolbar: FC<ToolbarProps> = ({
   onSaveImage,
   onExportSettingsJson,
   onImportSettingsJson,
+  onDownloadPaletteJson,
+  onDownloadPaletteGpl,
+  onUploadPalette,
   onCopyCarvingScript,
   onCloseExportMenu,
   recipeSlot,
 }) => {
-  const exportContainerRef = useRef<HTMLDivElement>(null);
-
-  // Close export dropdown on outside click
-  useEffect(() => {
-    if (openPanel !== 'export') return;
-    const handlePointerDown = (e: MouseEvent) => {
-      if (exportContainerRef.current && !exportContainerRef.current.contains(e.target as Node)) {
-        onCloseExportMenu();
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [openPanel, onCloseExportMenu]);
-
   const panelButtons: { id: Exclude<PanelId, 'export'>; label: string; badge: string }[] = [
     { id: 'image', label: 'Image', badge: selectedPresetLabel },
     { id: 'palette', label: 'Palette', badge: String(settings.paletteSize) },
@@ -148,93 +141,130 @@ export const Toolbar: FC<ToolbarProps> = ({
           );
         })}
 
-        {/* Export Action Menu */}
+        {/* Export Action Menu (Portaled Radix DropdownMenu so it never clips at studio borders) */}
         {recipeSlot}
-        <div ref={exportContainerRef} className="relative shrink-0">
-          <button
-            ref={(el) => {
-              buttonRefs.current.export = el;
-            }}
-            type="button"
-            aria-haspopup="menu"
-            aria-expanded={openPanel === 'export'}
-            aria-controls={panelDomIds.export}
-            onClick={() => onTogglePanel('export')}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shrink-0 active:scale-95 ${
-              openPanel === 'export'
-                ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
-                : 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text border-paper-border dark:border-carbon-border hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-            }`}
-          >
-            <span>Export</span>
-            <span className="text-[10px] opacity-80" aria-hidden="true">
-              ▾
-            </span>
-          </button>
-
-          {openPanel === 'export' && (
-            <div
-              id={panelDomIds.export}
-              role="menu"
-              aria-label="Export Actions"
-              className="absolute left-0 mt-1.5 w-56 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-lg p-1.5 z-40 flex flex-col gap-0.5 text-xs"
+        <DropdownMenu.Root
+          modal={false}
+          open={openPanel === 'export'}
+          onOpenChange={(nextOpen) => {
+            if (nextOpen && openPanel !== 'export') onTogglePanel('export');
+            else if (!nextOpen && openPanel === 'export') onCloseExportMenu();
+          }}
+        >
+          <DropdownMenu.Trigger asChild>
+            <button
+              ref={(el) => {
+                buttonRefs.current.export = el;
+              }}
+              type="button"
+              aria-controls={panelDomIds.export}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-all cursor-pointer shrink-0 active:scale-95 ${
+                openPanel === 'export'
+                  ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+                  : 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text border-paper-border dark:border-carbon-border hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+              }`}
             >
-              <button
-                type="button"
-                role="menuitem"
+              <span>Export</span>
+              <span className="text-[10px] opacity-80" aria-hidden="true">
+                ▾
+              </span>
+            </button>
+          </DropdownMenu.Trigger>
+
+          <DropdownMenu.Portal>
+            <DropdownMenu.Content
+              id={panelDomIds.export}
+              align="start"
+              sideOffset={6}
+              collisionPadding={12}
+              aria-label="Export Actions"
+              className="z-[100] w-60 max-w-[90vw] rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-1.5 flex flex-col gap-0.5 text-xs"
+            >
+              <DropdownMenu.Item
                 disabled={!hasOutput || isProcessing}
-                onClick={() => {
+                onSelect={() => {
                   onSaveImage();
                   onCloseExportMenu();
                 }}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-2"
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none transition-colors cursor-pointer flex items-center justify-between gap-2"
               >
                 <span>{saveFeedback ? '✓ Saved PNG!' : 'Save Current Pass (PNG)'}</span>
                 <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.png</span>
-              </button>
+              </DropdownMenu.Item>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
+              <DropdownMenu.Item
+                disabled={!hasOutput}
+                onSelect={() => {
+                  onDownloadPaletteJson();
+                  onCloseExportMenu();
+                }}
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none transition-colors cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span>Download Palette (JSON)</span>
+                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Item
+                disabled={!hasOutput}
+                onSelect={() => {
+                  onDownloadPaletteGpl();
+                  onCloseExportMenu();
+                }}
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none transition-colors cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span>Download Palette (GIMP)</span>
+                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.gpl</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Item
+                onSelect={() => {
+                  onUploadPalette();
+                  onCloseExportMenu();
+                }}
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none transition-colors cursor-pointer flex items-center justify-between gap-2"
+              >
+                <span>Upload Palette</span>
+                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json/.gpl</span>
+              </DropdownMenu.Item>
+
+              <DropdownMenu.Separator className="my-1 h-px bg-paper-border/50 dark:bg-carbon-border/50" />
+
+              <DropdownMenu.Item
+                onSelect={() => {
                   onExportSettingsJson();
                   onCloseExportMenu();
                 }}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none transition-colors cursor-pointer flex items-center justify-between gap-2"
               >
                 <span>Export Settings (JSON)</span>
                 <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
-              </button>
+              </DropdownMenu.Item>
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
+              <DropdownMenu.Item
+                onSelect={() => {
                   onImportSettingsJson();
                   onCloseExportMenu();
                 }}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors cursor-pointer flex items-center justify-between gap-2"
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none transition-colors cursor-pointer flex items-center justify-between gap-2"
               >
                 <span>{importFeedback ? '✓ Settings Imported!' : 'Import Settings (JSON)'}</span>
                 <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
-              </button>
+              </DropdownMenu.Item>
 
-              <button
-                type="button"
-                role="menuitem"
+              <DropdownMenu.Item
                 disabled={!hasOutput}
-                onClick={() => {
+                onSelect={() => {
                   onCopyCarvingScript();
                   onCloseExportMenu();
                 }}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer flex items-center justify-between gap-2"
+                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none transition-colors cursor-pointer flex items-center justify-between gap-2"
               >
                 <span>{scriptCopyFeedback ? '✓ Script Copied!' : 'Copy Carving Script'}</span>
                 <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">txt</span>
-              </button>
-            </div>
-          )}
-        </div>
+              </DropdownMenu.Item>
+            </DropdownMenu.Content>
+          </DropdownMenu.Portal>
+        </DropdownMenu.Root>
       </div>
 
       {/* Right: Undo/Redo + One-Click Toggles & Modal Eyedropper Tool */}
