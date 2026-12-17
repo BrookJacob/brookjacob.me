@@ -1,6 +1,15 @@
-import { useState, useRef, type FC, type MouseEvent, type PointerEvent, type RefObject } from 'react';
+import {
+  useState,
+  useRef,
+  type FC,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import type { ColorSwatch } from '../../lib/colorMath';
 import type { OverprintPlan } from '../../lib/overprint';
+import type { ImageCoord } from '../../lib/viewport';
+import { CanvasViewport } from './CanvasViewport';
 import { PassScrubber } from './PassScrubber';
 
 export type CanvasViewMode = 'source' | 'output' | 'split';
@@ -13,6 +22,9 @@ export interface CanvasViewTabProps {
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   outputCanvasRef: RefObject<HTMLCanvasElement>;
   rawOutputCanvasRef: RefObject<HTMLCanvasElement>;
+  overlayCanvasRef?: RefObject<HTMLCanvasElement>;
+  imageWidth: number;
+  imageHeight: number;
   splitCompareBase: SplitCompareBase;
   onSplitCompareBaseChange: (base: SplitCompareBase) => void;
   onViewModeChange?: (mode: CanvasViewMode) => void;
@@ -27,8 +39,22 @@ export interface CanvasViewTabProps {
   isProcessing: boolean;
   hasOutput: boolean;
   saveFeedback: boolean;
-  onSourceClick: (e: MouseEvent<HTMLElement>) => void;
-  onOutputClick: (e: MouseEvent<HTMLElement>) => void;
+  /** Called when eyedropper samples a pixel (unified coord via clientToImageCoords) */
+  onEyedropperSample: (coord: ImageCoord, sampleSource: 'source' | 'output') => void;
+  /** Optional interactive paint/fill/lasso pointer callbacks */
+  isPaintToolActive?: boolean;
+  toolCursorClass?: string;
+  brushCursor?: {
+    diameterPx: number;
+    colorHex: string;
+    visible: boolean;
+  };
+  onPaintPointerDown?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPaintPointerMove?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPaintPointerUp?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onPaintPointerCancel?: (e: ReactPointerEvent<HTMLDivElement>) => void;
+  /** Optional toolbar rendered above the canvas stage (e.g. BrushToolbar + InkStrip) */
+  aboveCanvas?: ReactNode;
   onSaveImage: () => void;
 }
 
@@ -39,6 +65,9 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
   originalCanvasRef,
   outputCanvasRef,
   rawOutputCanvasRef,
+  overlayCanvasRef,
+  imageWidth,
+  imageHeight,
   splitCompareBase,
   onSplitCompareBaseChange,
   onViewModeChange,
@@ -53,17 +82,24 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
   isProcessing,
   hasOutput,
   saveFeedback,
-  onSourceClick,
-  onOutputClick,
+  onEyedropperSample,
+  isPaintToolActive = false,
+  toolCursorClass,
+  brushCursor,
+  onPaintPointerDown,
+  onPaintPointerMove,
+  onPaintPointerUp,
+  onPaintPointerCancel,
+  aboveCanvas,
   onSaveImage,
 }) => {
   const [viewMode, setViewMode] = useState<CanvasViewMode>('output');
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
-  const stageRef = useRef<HTMLDivElement>(null);
+  const innerStageRef = useRef<HTMLDivElement>(null);
 
   const updateSplitFromClientX = (clientX: number) => {
-    const stage = stageRef.current;
+    const stage = innerStageRef.current;
     if (!stage) return;
     const rect = stage.getBoundingClientRect();
     if (rect.width <= 0) return;
@@ -71,7 +107,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
     setSplitPercent(Math.max(5, Math.min(95, pct)));
   };
 
-  const handleDividerPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+  const handleDividerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (isEyedropperActive) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -79,43 +115,42 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
     updateSplitFromClientX(e.clientX);
   };
 
-  const handleDividerPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+  const handleDividerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isDraggingSplit) return;
     e.stopPropagation();
     updateSplitFromClientX(e.clientX);
   };
 
-  const handleDividerPointerUp = (e: PointerEvent<HTMLDivElement>) => {
+  const handleDividerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isDraggingSplit) return;
     e.stopPropagation();
     setIsDraggingSplit(false);
   };
 
-  const handleStageClick = (e: MouseEvent<HTMLDivElement>) => {
-    if (!isEyedropperActive) return;
-
-    if (viewMode === 'source') {
-      onSourceClick(e);
+  const handleToolPointerDown = (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (isEyedropperActive) {
+      if (!coord.inBounds) return;
+      if (viewMode === 'source') {
+        onEyedropperSample(coord, 'source');
+        return;
+      }
+      if (viewMode === 'output') {
+        onEyedropperSample(coord, 'output');
+        return;
+      }
+      const stage = innerStageRef.current;
+      if (!stage) {
+        onEyedropperSample(coord, 'output');
+        return;
+      }
+      const rect = stage.getBoundingClientRect();
+      const clickPct = ((e.clientX - rect.left) / rect.width) * 100;
+      onEyedropperSample(coord, clickPct < splitPercent ? 'source' : 'output');
       return;
     }
 
-    if (viewMode === 'output') {
-      onOutputClick(e);
-      return;
-    }
-
-    // Split mode: left of divider samples Source, right samples Output
-    const stage = stageRef.current;
-    if (!stage) {
-      onOutputClick(e);
-      return;
-    }
-    const rect = stage.getBoundingClientRect();
-    const clickPct = ((e.clientX - rect.left) / rect.width) * 100;
-    if (clickPct < splitPercent) {
-      onSourceClick(e);
-    } else {
-      onOutputClick(e);
+    if (isPaintToolActive && viewMode !== 'source' && onPaintPointerDown) {
+      onPaintPointerDown(coord, e);
     }
   };
 
@@ -130,6 +165,122 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
     { id: 'split', label: 'Split' },
   ];
 
+  const isToolInteractive =
+    isEyedropperActive || (isPaintToolActive && viewMode !== 'source' && hasOutput);
+
+  const headerLeft = (
+    <>
+      <div
+        role="group"
+        aria-label="Canvas View Mode"
+        className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/15 p-0.5 text-xs"
+      >
+        {modes.map((m) => {
+          const active = viewMode === m.id;
+          return (
+            <button
+              key={m.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => handleViewMode(m.id)}
+              className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
+                active
+                  ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                  : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+              }`}
+            >
+              {m.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {viewMode === 'split' && (
+        <div
+          role="group"
+          aria-label="Split Wipe Comparison Source"
+          className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/15 p-0.5 text-[11px]"
+        >
+          <button
+            type="button"
+            aria-pressed={splitCompareBase === 'source'}
+            onClick={() => onSplitCompareBaseChange('source')}
+            className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
+              splitCompareBase === 'source'
+                ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+            }`}
+          >
+            Source
+          </button>
+          <button
+            type="button"
+            aria-pressed={splitCompareBase === 'raw'}
+            onClick={() => onSplitCompareBaseChange('raw')}
+            className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
+              splitCompareBase === 'raw'
+                ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+            }`}
+          >
+            Raw Labels
+          </button>
+        </div>
+      )}
+
+      {isProcessing && (
+        <span className="text-xs text-blue-600 dark:text-blue-400 animate-pulse font-medium shrink-0">
+          Calculating…
+        </span>
+      )}
+    </>
+  );
+
+  const headerRight = (
+    <>
+      <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted hidden sm:inline">
+        {viewMode === 'source'
+          ? 'Original Input'
+          : viewMode === 'split'
+          ? `Source / Pass 1–${currentStep}`
+          : `Pass 1–${currentStep} of ${totalPasses}`}
+      </span>
+
+      <button
+        type="button"
+        onClick={onSaveImage}
+        disabled={!hasOutput || isProcessing}
+        aria-label={saveFeedback ? 'Image saved' : 'Quick-save current pass PNG'}
+        title={saveFeedback ? 'Saved PNG!' : 'Quick-save current pass PNG'}
+        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shrink-0"
+      >
+        {saveFeedback ? (
+          <>
+            <span className="text-green-600 dark:text-green-400 font-bold" aria-hidden="true">
+              ✓
+            </span>
+            <span className="text-[11px]">Saved</span>
+          </>
+        ) : (
+          <svg
+            className="w-3.5 h-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+            <polyline points="7 10 12 15 17 10" />
+            <line x1="12" y1="15" x2="12" y2="3" />
+          </svg>
+        )}
+      </button>
+    </>
+  );
+
   return (
     <div
       id={id}
@@ -138,152 +289,56 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
       hidden={!isActive}
       className={isActive ? 'min-w-0' : 'hidden'}
     >
-      {/* Mobile sticky canvas region so users see live updates while adjusting panel sliders below */}
+      {/* Optional Paint/Ink Toolbar above Canvas */}
+      {aboveCanvas}
+
+      {/* Mobile sticky canvas region */}
       <div className="sticky top-0 z-20 md:static bg-paper-bg dark:bg-carbon-bg pb-2 md:pb-0">
-        {/* Canvas Header: Segmented View Control + Status + Quick-Save Icon */}
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <div
-              role="group"
-              aria-label="Canvas View Mode"
-              className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/15 p-0.5 text-xs"
-            >
-              {modes.map((m) => {
-                const active = viewMode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => handleViewMode(m.id)}
-                    className={`px-2.5 py-1 rounded-md font-semibold transition-all cursor-pointer ${
-                      active
-                        ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
-                        : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {viewMode === 'split' && (
-              <div
-                role="group"
-                aria-label="Split Wipe Comparison Source"
-                className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/15 p-0.5 text-[11px]"
-              >
-                <button
-                  type="button"
-                  aria-pressed={splitCompareBase === 'source'}
-                  onClick={() => onSplitCompareBaseChange('source')}
-                  className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
-                    splitCompareBase === 'source'
-                      ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
-                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                  }`}
-                >
-                  Source
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={splitCompareBase === 'raw'}
-                  onClick={() => onSplitCompareBaseChange('raw')}
-                  className={`px-2 py-0.5 rounded-md font-semibold transition-all cursor-pointer ${
-                    splitCompareBase === 'raw'
-                      ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
-                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                  }`}
-                >
-                  Raw Labels
-                </button>
-              </div>
-            )}
-
-            {isProcessing && (
-              <span className="text-xs text-blue-600 dark:text-blue-400 animate-pulse font-medium shrink-0">
-                Calculating…
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted hidden sm:inline">
-              {viewMode === 'source'
-                ? 'Original Input'
-                : viewMode === 'split'
-                ? `Source / Pass 1–${currentStep}`
-                : `Pass 1–${currentStep} of ${totalPasses}`}
-            </span>
-
-            {/* Quick-Save Icon Button */}
+        {isEyedropperActive && (
+          <div className="mb-2 px-3 py-2 rounded-lg bg-red-600/95 text-white text-xs font-medium shadow-md flex items-center justify-between gap-2">
+            <span>Click or tap the image to pin that target color into your palette.</span>
             <button
               type="button"
-              onClick={onSaveImage}
-              disabled={!hasOutput || isProcessing}
-              aria-label={saveFeedback ? 'Image saved' : 'Quick-save current pass PNG'}
-              title={saveFeedback ? 'Saved PNG!' : 'Quick-save current pass PNG'}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed transition-all cursor-pointer shrink-0"
+              onClick={onCancelEyedropper}
+              className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-semibold shrink-0 cursor-pointer"
             >
-              {saveFeedback ? (
-                <>
-                  <span className="text-green-600 dark:text-green-400 font-bold" aria-hidden="true">
-                    ✓
-                  </span>
-                  <span className="text-[11px]">Saved</span>
-                </>
-              ) : (
-                <svg
-                  className="w-3.5 h-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2.2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                  <polyline points="7 10 12 15 17 10" />
-                  <line x1="12" y1="15" x2="12" y2="3" />
-                </svg>
-              )}
+              Cancel (Esc)
             </button>
           </div>
-        </div>
+        )}
 
-        {/* Single Canvas Stage (both canvases stay mounted so worker always has source ImageData) */}
-        <div
-          ref={stageRef}
-          onClick={handleStageClick}
-          className={`relative w-full max-w-full overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 flex items-center justify-center p-2 min-w-0 transition-all select-none ${
-            isEyedropperActive ? 'cursor-crosshair ring-2 ring-red-500 shadow-md' : ''
-          }`}
+        <CanvasViewport
+          imageWidth={imageWidth}
+          imageHeight={imageHeight}
+          isMirrored={isMirrored}
+          isToolInteractive={isToolInteractive}
+          toolCursorClass={
+            isEyedropperActive ? 'cursor-crosshair ring-2 ring-red-500 shadow-md' : toolCursorClass
+          }
+          brushCursor={viewMode !== 'source' && !isEyedropperActive ? brushCursor : undefined}
+          onToolPointerDown={handleToolPointerDown}
+          onToolPointerMove={
+            isPaintToolActive && !isEyedropperActive && viewMode !== 'source'
+              ? onPaintPointerMove
+              : undefined
+          }
+          onToolPointerUp={
+            isPaintToolActive && !isEyedropperActive && viewMode !== 'source'
+              ? onPaintPointerUp
+              : undefined
+          }
+          onToolPointerCancel={onPaintPointerCancel}
+          headerLeft={headerLeft}
+          headerRight={headerRight}
         >
-          {/* Eyedropper Overlay Hint */}
-          {isEyedropperActive && (
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="absolute top-3 inset-x-3 z-30 px-3 py-2 rounded-lg bg-red-600/95 text-white text-xs font-medium shadow-md flex items-center justify-between gap-2"
-            >
-              <span>Click or tap the image to pin that target color into your palette.</span>
-              <button
-                type="button"
-                onClick={onCancelEyedropper}
-                className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-semibold shrink-0 cursor-pointer"
-              >
-                Cancel (Esc)
-              </button>
-            </div>
-          )}
-
-          {/* Inner aspect-matched wrapper */}
-          <div className="relative w-full max-w-full flex items-center justify-center">
-            {/* Source Canvas: visible in 'source' and as base layer in 'split' (when comparing Source) */}
+          <div
+            ref={innerStageRef}
+            className="relative w-full max-w-full flex items-center justify-center"
+          >
+            {/* Source Canvas */}
             <canvas
               ref={originalCanvasRef}
-              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
+              className={`max-w-full w-full h-auto rounded-lg shadow-sm ${
                 isMirrored ? '-scale-x-100' : ''
               } ${
                 viewMode === 'source' || (viewMode === 'split' && splitCompareBase === 'source')
@@ -292,16 +347,16 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
               }`}
             />
 
-            {/* Raw Unsmoothed Labels Canvas: visible as base layer in 'split' when comparing Raw <-> Smoothed */}
+            {/* Raw Unsmoothed Labels Canvas */}
             <canvas
               ref={rawOutputCanvasRef}
               aria-label="Raw unsmoothed quantized labels"
-              className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
+              className={`max-w-full w-full h-auto rounded-lg shadow-sm ${
                 isMirrored ? '-scale-x-100' : ''
               } ${viewMode === 'split' && splitCompareBase === 'raw' ? 'block' : 'hidden'}`}
             />
 
-            {/* Output Canvas: visible in 'output', or clipped overlay in 'split' */}
+            {/* Output Canvas */}
             <div
               className={
                 viewMode === 'split'
@@ -321,11 +376,22 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
                 aria-label={`Quantized Reduction Layer Output - Pass ${currentStep} of ${totalPasses}${
                   isMirrored ? ' (Mirrored for Block Transfer)' : ''
                 }`}
-                className={`max-w-full w-full h-auto rounded-lg shadow-sm transition-transform duration-300 ${
+                className={`max-w-full w-full h-auto rounded-lg shadow-sm ${
                   isMirrored ? '-scale-x-100' : ''
                 } ${hasOutput ? 'block' : 'hidden'}`}
               />
             </div>
+
+            {/* Diagnostic / Lasso / Contrast Overlay Canvas */}
+            {overlayCanvasRef && (
+              <canvas
+                ref={overlayCanvasRef}
+                aria-hidden="true"
+                className={`pointer-events-none absolute inset-0 w-full h-full rounded-lg ${
+                  isMirrored ? '-scale-x-100' : ''
+                } ${viewMode !== 'source' && hasOutput ? 'block' : 'hidden'}`}
+              />
+            )}
 
             {/* Split Divider Handle */}
             {viewMode === 'split' && hasOutput && (
@@ -366,7 +432,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
               </>
             )}
 
-            {/* Loading placeholder when output isn't ready yet in Output mode */}
+            {/* Loading placeholder */}
             {!hasOutput && viewMode === 'output' && (
               <div className="w-full py-20 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center justify-center text-center gap-2">
                 <span
@@ -377,10 +443,10 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </CanvasViewport>
       </div>
 
-      {/* Pass Scrubber — always visible directly under the canvas */}
+      {/* Pass Scrubber */}
       <PassScrubber
         swatches={swatches}
         overprintPlan={overprintPlan}
