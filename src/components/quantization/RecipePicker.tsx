@@ -1,4 +1,5 @@
-import { useState, useRef, useEffect, useId, type FC } from 'react';
+import type { FC } from 'react';
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { STARTING_RECIPES, type StartingRecipe } from '../../lib/recipes';
 
 export interface RecipePickerProps {
@@ -10,55 +11,26 @@ export const RecipePicker: FC<RecipePickerProps> = ({
   onApplyRecipe,
   hasEditsOrOverrides,
 }) => {
-  const [open, setOpen] = useState(false);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const panelId = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setOpen(false);
-      }
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    document.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [open]);
-
   return (
-    <div ref={containerRef} className="relative inline-block">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={panelId}
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-500 ${
-          open
-            ? 'bg-blue-600 text-white border-blue-600'
-            : 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text border-paper-border dark:border-carbon-border hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
-        }`}
-      >
-        <span>Recipes</span>
-        <span className="text-[10px] opacity-80" aria-hidden="true">
-          ▾
-        </span>
-      </button>
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger asChild>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors motion-reduce:transition-none cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-500 bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text border-paper-border dark:border-carbon-border hover:bg-paper-border/20 dark:hover:bg-carbon-border/20 data-[state=open]:bg-blue-600 data-[state=open]:text-white data-[state=open]:border-blue-600"
+        >
+          <span>Recipes</span>
+          <span className="text-[10px] opacity-80" aria-hidden="true">
+            ▾
+          </span>
+        </button>
+      </DropdownMenu.Trigger>
 
-      {open && (
-        <div
-          id={panelId}
-          role="region"
-          aria-label="Starting Printmaking Recipes"
-          className="absolute right-0 sm:left-0 sm:right-auto mt-1.5 w-80 max-w-[90vw] rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-3 z-50 space-y-2.5 text-xs"
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          className="z-[100] w-80 max-w-[90vw] rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-3 space-y-2.5 text-xs"
         >
           <div>
             <h3 className="font-semibold text-paper-text dark:text-carbon-text">
@@ -76,14 +48,10 @@ export const RecipePicker: FC<RecipePickerProps> = ({
 
           <div className="space-y-1.5 max-h-80 overflow-y-auto pr-0.5">
             {STARTING_RECIPES.map((recipe) => (
-              <button
+              <DropdownMenu.Item
                 key={recipe.id}
-                type="button"
-                onClick={() => {
-                  onApplyRecipe(recipe);
-                  setOpen(false);
-                }}
-                className="w-full text-left p-2.5 rounded-lg border border-paper-border/70 dark:border-carbon-border/70 bg-paper-border/10 dark:bg-carbon-border/10 hover:border-blue-500 hover:bg-blue-500/5 transition-colors motion-reduce:transition-none cursor-pointer space-y-1 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-500"
+                onSelect={() => onApplyRecipe(recipe)}
+                className="w-full text-left p-2.5 rounded-lg border border-paper-border/70 dark:border-carbon-border/70 bg-paper-border/10 dark:bg-carbon-border/10 hover:border-blue-500 hover:bg-blue-500/5 focus:border-blue-500 focus:bg-blue-500/5 focus:outline-none transition-colors motion-reduce:transition-none cursor-pointer space-y-1"
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-paper-text dark:text-carbon-text">
@@ -99,11 +67,11 @@ export const RecipePicker: FC<RecipePickerProps> = ({
                 <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug">
                   <strong>Result:</strong> {recipe.expectedResult}
                 </p>
-              </button>
+              </DropdownMenu.Item>
             ))}
           </div>
-        </div>
-      )}
-    </div>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 };
