@@ -134,6 +134,13 @@ export class EditHistory {
     return diff;
   }
 
+  clearRedo(): void {
+    for (const f of this.future) {
+      this.totalBytes -= f.byteSize;
+    }
+    this.future = [];
+  }
+
   clear(): void {
     this.past = [];
     this.future = [];

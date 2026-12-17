@@ -5,12 +5,18 @@ import {
   type StudioSettings,
   type StudioSettingsAction,
 } from './studioSettings';
+import {
+  DEFAULT_GLOBAL_ADJUSTMENTS,
+  type GlobalColorAdjustments,
+} from '../../lib/color';
 
 export interface StudioSnapshot {
   settings: StudioSettings;
   pinnedColors: string[];
   isCumulativeMode: boolean;
   isMirrored: boolean;
+  globalAdjustments: GlobalColorAdjustments;
+  inkOverrides: Record<string, string>;
 }
 
 interface HistoryState {
@@ -32,7 +38,21 @@ type HistoryAction =
       timestamp: number;
     }
   | { type: 'UNDO' }
-  | { type: 'REDO' };
+  | { type: 'REDO' }
+  | { type: 'CLEAR_FUTURE' };
+
+const overridesEqual = (
+  a: Record<string, string>,
+  b: Record<string, string>
+): boolean => {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const k of keysA) {
+    if (a[k] !== b[k]) return false;
+  }
+  return true;
+};
 
 const snapshotsEqual = (a: StudioSnapshot, b: StudioSnapshot): boolean => {
   if (a === b) return true;
@@ -41,6 +61,18 @@ const snapshotsEqual = (a: StudioSnapshot, b: StudioSnapshot): boolean => {
   for (let i = 0; i < a.pinnedColors.length; i++) {
     if (a.pinnedColors[i] !== b.pinnedColors[i]) return false;
   }
+  const ga = a.globalAdjustments;
+  const gb = b.globalAdjustments;
+  if (
+    ga.hueShift !== gb.hueShift ||
+    ga.saturation !== gb.saturation ||
+    ga.lightness !== gb.lightness ||
+    ga.warmth !== gb.warmth
+  ) {
+    return false;
+  }
+  if (!overridesEqual(a.inkOverrides, b.inkOverrides)) return false;
+
   const sa = a.settings;
   const sb = b.settings;
   return (
@@ -109,6 +141,16 @@ function historyReducer(state: HistoryState, action: HistoryAction): HistoryStat
       };
     }
 
+    case 'CLEAR_FUTURE': {
+      if (state.future.length === 0) return state;
+      return {
+        ...state,
+        future: [],
+        lastCoalesceKey: null,
+        lastTimestamp: 0,
+      };
+    }
+
     default:
       return state;
   }
@@ -132,6 +174,8 @@ export const useStudioHistory = () => {
       pinnedColors: [],
       isCumulativeMode: true,
       isMirrored: false,
+      globalAdjustments: DEFAULT_GLOBAL_ADJUSTMENTS,
+      inkOverrides: {},
     },
     future: [],
     lastCoalesceKey: null,
@@ -167,15 +211,19 @@ export const useStudioHistory = () => {
 
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
+  const clearFuture = useCallback(() => dispatch({ type: 'CLEAR_FUTURE' }), []);
 
   return {
     state: history.present,
     presentRef,
+    pastLength: history.past.length,
+    futureLength: history.future.length,
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
     dispatchSettings,
     updateSnapshot,
     undo,
     redo,
+    clearFuture,
   };
 };
