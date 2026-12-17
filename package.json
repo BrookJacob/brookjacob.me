@@ -14,7 +14,9 @@
     "preview:firebase": "npm run build && firebase emulators:start --only hosting",
     "astro": "astro",
     "optimize-images": "node scripts/optimize-hover-images.js",
-    "sync-prints": "node scripts/sync-prints.js"
+    "sync-prints": "node scripts/sync-prints.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@astrojs/react": "^7.0.1",
@@ -44,6 +46,7 @@
     "@types/react-dom": "^18.2.18",
     "sharp": "^0.35.3",
     "typescript": "^5.3.3",
-    "vite": "^8.3.4"
+    "vite": "^8.3.4",
+    "vitest": "^4.1.12"
   }
 }
