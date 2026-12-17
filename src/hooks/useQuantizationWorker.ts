@@ -68,6 +68,8 @@ export interface UseQuantizationWorkerParams {
   showChangedOverlay: boolean;
   showEditedOverlay?: boolean;
   globalAdjustments?: GlobalColorAdjustments;
+  inkOverrides?: Record<string, string>;
+  onInkOverridesRemapped?: (nextOverrides: Record<string, string>) => void;
   renderRawComparison: boolean;
   onRemapNotice?: (message: string) => void;
 }
@@ -299,6 +301,8 @@ export const useQuantizationWorker = ({
   showChangedOverlay,
   showEditedOverlay = false,
   globalAdjustments = DEFAULT_GLOBAL_ADJUSTMENTS,
+  inkOverrides,
+  onInkOverridesRemapped,
   renderRawComparison,
   onRemapNotice,
 }: UseQuantizationWorkerParams) => {
@@ -331,6 +335,10 @@ export const useQuantizationWorker = ({
   const editLayerRef = useRef<Uint8Array | null>(null);
   const globalAdjustmentsRef = useRef<GlobalColorAdjustments>(globalAdjustments);
   globalAdjustmentsRef.current = globalAdjustments;
+  const inkOverridesRef = useRef<Record<string, string> | undefined>(inkOverrides);
+  inkOverridesRef.current = inkOverrides;
+  const onInkOverridesRemappedRef = useRef(onInkOverridesRemapped);
+  onInkOverridesRemappedRef.current = onInkOverridesRemapped;
 
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
@@ -503,17 +511,20 @@ export const useQuantizationWorker = ({
 
       if (hasOverrides) {
         const assignedNew = new Set<number>();
+        const remappedMap: Record<string, string> = {};
         for (let i = 0; i < prevInks.length; i++) {
           const override = prevInks[i].overrideColor;
           if (!override) continue;
           const mappedIdx = remap.indexMap[i];
           if (mappedIdx >= 0 && !assignedNew.has(mappedIdx)) {
             nextInks[mappedIdx] = { ...nextInks[mappedIdx], overrideColor: override };
+            remappedMap[nextInks[mappedIdx].id] = override.hex;
             assignedNew.add(mappedIdx);
           } else {
             droppedOverrides++;
           }
         }
+        onInkOverridesRemappedRef.current?.(remappedMap);
       }
 
       let droppedEditPixels = 0;
@@ -924,6 +935,32 @@ export const useQuantizationWorker = ({
       setCurrentStep((prev) => Math.max(1, Math.min(prev, inks.length)));
     }
   }, [inks, setCurrentStep]);
+
+  // Fast Tier sync when controlled inkOverrides changes (e.g. recolor picker or Undo/Redo)
+  useEffect(() => {
+    if (!inkOverrides || inksRef.current.length === 0) return;
+
+    let changed = false;
+    const nextInks = inksRef.current.map((ink) => {
+      const targetHex = inkOverrides[ink.id];
+      const currentHex = ink.overrideColor?.hex;
+      if (targetHex === currentHex) return ink;
+      changed = true;
+      if (!targetHex) {
+        const { overrideColor: _removed, ...rest } = ink;
+        return rest;
+      }
+      return { ...ink, overrideColor: hexToRgbColor(targetHex) };
+    });
+
+    if (!changed) return;
+    inksRef.current = nextInks;
+    setInks(nextInks);
+    setRevision((r) => r + 1);
+    if (clusterAssignmentsRef.current) {
+      renderPassOutput(clusterAssignmentsRef.current, nextInks);
+    }
+  }, [inkOverrides, renderPassOutput]);
 
   // Fast Tier effect: pass stepping, cumulative toggle, overprint settings, global recolor, and overlays
   useEffect(() => {
