@@ -34,7 +34,6 @@ import {
   type ColorSpaceMode,
 } from '../lib/colorMath';
 import {
-  DEFAULT_GLOBAL_ADJUSTMENTS,
   getInkDisplayColor,
   type GlobalColorAdjustments,
 } from '../lib/color';
@@ -64,7 +63,15 @@ import {
   createEditDiff,
   EditHistory,
   finalizeStrokeDiff,
+  type EditDiff,
 } from '../lib/history';
+import {
+  DEFAULT_PALETTE_MATCH_MAX_DELTA_E,
+  filterPaletteForImage,
+  parsePaletteText,
+  serializePaletteGpl,
+  serializePaletteJson,
+} from '../lib/paletteIO';
 import type { ImageCoord } from '../lib/viewport';
 import type { OverprintMode } from '../lib/overprint';
 import type { PreFilterMode } from '../lib/prefilter';
@@ -127,15 +134,24 @@ const PRESET_LABELS: Record<string, string> = {
 export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSrc }) => {
   const {
     state: historyState,
+    pastLength: studioPastLength,
     canUndo,
     canRedo,
     dispatchSettings,
     updateSnapshot,
     undo,
     redo,
+    clearFuture: clearStudioFuture,
   } = useStudioHistory();
 
-  const { settings, pinnedColors, isCumulativeMode, isMirrored } = historyState;
+  const {
+    settings,
+    pinnedColors,
+    isCumulativeMode,
+    isMirrored,
+    globalAdjustments,
+    inkOverrides,
+  } = historyState;
 
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
   const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches' | 'review'>('canvas');
@@ -147,9 +163,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
   const [showChangedOverlay, setShowChangedOverlay] = useState<boolean>(false);
   const [showEditedOverlay, setShowEditedOverlay] = useState<boolean>(false);
-  const [globalAdjustments, setGlobalAdjustments] = useState<GlobalColorAdjustments>(
-    DEFAULT_GLOBAL_ADJUSTMENTS
-  );
   const [activeInkIndex, setActiveInkIndex] = useState<number>(0);
   const [paintTool, setPaintTool] = useState<PaintTool>('none');
   const [brushSize, setBrushSize] = useState<number>(24);
@@ -195,6 +208,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const prevLabelsSnapshotRef = useRef<{ labels: Uint8Array; width: number; height: number } | null>(null);
   const lastChangeMovedPctRef = useRef<number | null>(null);
   const editHistoryRef = useRef<EditHistory>(new EditHistory());
+  const undoTimelineRef = useRef<Array<'edit' | 'studio'>>([]);
+  const redoTimelineRef = useRef<Array<'edit' | 'studio'>>([]);
+  const prevStudioPastLenRef = useRef<number>(0);
+  const isUndoingRedoingRef = useRef<boolean>(false);
   const activeStrokeRef = useRef<{
     active: boolean;
     lastX: number;
@@ -205,6 +222,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const activeLassoRef = useRef<{ active: boolean; points: Point2D[] } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const settingsImportInputRef = useRef<HTMLInputElement>(null);
+  const paletteImportInputRef = useRef<HTMLInputElement>(null);
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
   const maxDimensionRef = useRef<number>(settings.maxDimension);
   maxDimensionRef.current = settings.maxDimension;
@@ -252,6 +270,47 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     export: panelExportId,
   };
 
+  const handleGlobalAdjustmentsChange = useCallback(
+    (next: GlobalColorAdjustments) => {
+      updateSnapshot(
+        (prev) => ({ ...prev, globalAdjustments: next }),
+        'GLOBAL_ADJUSTMENTS'
+      );
+    },
+    [updateSnapshot]
+  );
+
+  const handleSetInkOverride = useCallback(
+    (inkId: string, hex: string | null) => {
+      updateSnapshot(
+        (prev) => {
+          const next = { ...prev.inkOverrides };
+          if (!hex) {
+            delete next[inkId];
+          } else {
+            next[inkId] = hex.toLowerCase();
+          }
+          return { ...prev, inkOverrides: next };
+        },
+        `RECOLOR_${inkId}`
+      );
+    },
+    [updateSnapshot]
+  );
+
+  const handleResetAllInkOverrides = useCallback(() => {
+    updateSnapshot((prev) => ({ ...prev, inkOverrides: {} }));
+  }, [updateSnapshot]);
+
+  const handleInkOverridesRemapped = useCallback(
+    (remapped: Record<string, string>) => {
+      // Sync remapped overrides silently into current snapshot without adding an extra undo step
+      isUndoingRedoingRef.current = true;
+      updateSnapshot((prev) => ({ ...prev, inkOverrides: remapped }));
+    },
+    [updateSnapshot]
+  );
+
   const {
     inks,
     swatches,
@@ -267,8 +326,6 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     nearDuplicatePairs,
     handleMergeSwatches,
     handleMergeAllNearDuplicates,
-    setInkOverride,
-    resetAllInkOverrides,
     sortInksByLightness,
     removeUnusedInks,
     repaintDirtyRect,
@@ -299,15 +356,49 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     showChangedOverlay,
     showEditedOverlay,
     globalAdjustments,
+    inkOverrides,
+    onInkOverridesRemapped: handleInkOverridesRemapped,
     renderRawComparison: canvasViewMode === 'split' && splitCompareBase === 'raw',
     onRemapNotice: showRemapToast,
   });
 
+  // Track chronological studio snapshot pushes so Undo/Redo interleaves edits & settings accurately
+  useEffect(() => {
+    const prevLen = prevStudioPastLenRef.current;
+    prevStudioPastLenRef.current = studioPastLength;
+
+    if (isUndoingRedoingRef.current) {
+      isUndoingRedoingRef.current = false;
+      return;
+    }
+
+    if (studioPastLength > prevLen) {
+      undoTimelineRef.current.push('studio');
+      redoTimelineRef.current = [];
+      editHistoryRef.current.clearRedo();
+      setEditHistoryVersion((v) => v + 1);
+    }
+  }, [studioPastLength]);
+
   // Reset pixel edit history when a new image is loaded
   useEffect(() => {
     editHistoryRef.current.clear();
+    undoTimelineRef.current = undoTimelineRef.current.filter((k) => k !== 'edit');
+    redoTimelineRef.current = redoTimelineRef.current.filter((k) => k !== 'edit');
     setEditHistoryVersion((v) => v + 1);
   }, [imageVersion]);
+
+  const pushEditDiff = useCallback(
+    (diff: EditDiff) => {
+      if (diff.indices.length === 0) return;
+      editHistoryRef.current.push(diff);
+      undoTimelineRef.current.push('edit');
+      redoTimelineRef.current = [];
+      clearStudioFuture();
+      setEditHistoryVersion((v) => v + 1);
+    },
+    [clearStudioFuture]
+  );
 
   const announce = useCallback((msg: string) => {
     setLiveAnnouncement(msg);
@@ -404,10 +495,36 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   );
 
   const handleUnifiedUndo = useCallback(() => {
+    const timeline = undoTimelineRef.current;
+    while (timeline.length > 0) {
+      const kind = timeline.pop()!;
+      if (kind === 'edit' && editHistoryRef.current.canUndo) {
+        const layer = ensureEditLayer();
+        if (layer) {
+          editHistoryRef.current.undo(layer);
+          redoTimelineRef.current.push('edit');
+          setEditHistoryVersion((v) => v + 1);
+          triggerFastRepaint();
+          commitEditStats();
+          announce('Undid paint edit');
+          return;
+        }
+      }
+      if (kind === 'studio' && canUndo) {
+        isUndoingRedoingRef.current = true;
+        redoTimelineRef.current.push('studio');
+        undo();
+        announce('Undid studio change');
+        return;
+      }
+    }
+
+    // Fallback if either stack still has entries
     if (editHistoryRef.current.canUndo) {
       const layer = ensureEditLayer();
       if (layer) {
         editHistoryRef.current.undo(layer);
+        redoTimelineRef.current.push('edit');
         setEditHistoryVersion((v) => v + 1);
         triggerFastRepaint();
         commitEditStats();
@@ -415,14 +532,45 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         return;
       }
     }
-    undo();
-  }, [announce, commitEditStats, ensureEditLayer, triggerFastRepaint, undo]);
+    if (canUndo) {
+      isUndoingRedoingRef.current = true;
+      redoTimelineRef.current.push('studio');
+      undo();
+      announce('Undid studio change');
+    }
+  }, [announce, canUndo, commitEditStats, ensureEditLayer, triggerFastRepaint, undo]);
 
   const handleUnifiedRedo = useCallback(() => {
+    const timeline = redoTimelineRef.current;
+    while (timeline.length > 0) {
+      const kind = timeline.pop()!;
+      if (kind === 'edit' && editHistoryRef.current.canRedo) {
+        const layer = ensureEditLayer();
+        if (layer) {
+          editHistoryRef.current.redo(layer);
+          undoTimelineRef.current.push('edit');
+          setEditHistoryVersion((v) => v + 1);
+          triggerFastRepaint();
+          commitEditStats();
+          announce('Redid paint edit');
+          return;
+        }
+      }
+      if (kind === 'studio' && canRedo) {
+        isUndoingRedoingRef.current = true;
+        undoTimelineRef.current.push('studio');
+        redo();
+        announce('Redid studio change');
+        return;
+      }
+    }
+
+    // Fallback if either stack still has entries
     if (editHistoryRef.current.canRedo) {
       const layer = ensureEditLayer();
       if (layer) {
         editHistoryRef.current.redo(layer);
+        undoTimelineRef.current.push('edit');
         setEditHistoryVersion((v) => v + 1);
         triggerFastRepaint();
         commitEditStats();
@@ -430,8 +578,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         return;
       }
     }
-    redo();
-  }, [announce, commitEditStats, ensureEditLayer, redo, triggerFastRepaint]);
+    if (canRedo) {
+      isUndoingRedoingRef.current = true;
+      undoTimelineRef.current.push('studio');
+      redo();
+      announce('Redid studio change');
+    }
+  }, [announce, canRedo, commitEditStats, ensureEditLayer, redo, triggerFastRepaint]);
 
   const handleReplaceInk = useCallback(
     (fromIndex: number, toIndex: number) => {
@@ -442,7 +595,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       const diffData = replaceInkAsEdit(cache.indices, layer, fromIndex, toIndex);
       if (diffData.indices.length === 0) return;
 
-      editHistoryRef.current.push(
+      pushEditDiff(
         createEditDiff(
           diffData.indices,
           diffData.oldValues,
@@ -450,12 +603,11 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           `Replace Pass ${fromIndex + 1} with Pass ${toIndex + 1}`
         )
       );
-      setEditHistoryVersion((v) => v + 1);
       triggerFastRepaint();
       commitEditStats();
       announce(`Reassigned Pass ${fromIndex + 1} pixels to Pass ${toIndex + 1}`);
     },
-    [announce, clusterAssignmentsRef, commitEditStats, ensureEditLayer, triggerFastRepaint]
+    [announce, clusterAssignmentsRef, commitEditStats, ensureEditLayer, pushEditDiff, triggerFastRepaint]
   );
 
   const handleClearAllEdits = useCallback(() => {
@@ -464,14 +616,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     const diffData = clearAllEditsAsDiff(layer);
     if (diffData.indices.length === 0) return;
 
-    editHistoryRef.current.push(
+    pushEditDiff(
       createEditDiff(diffData.indices, diffData.oldValues, diffData.newValues, 'Clear all edits')
     );
-    setEditHistoryVersion((v) => v + 1);
     triggerFastRepaint();
     commitEditStats();
     announce('Cleared all manual pixel edits');
-  }, [announce, commitEditStats, editLayerRef, triggerFastRepaint]);
+  }, [announce, commitEditStats, editLayerRef, pushEditDiff, triggerFastRepaint]);
 
   const handlePaintPointerDown = useCallback(
     (coord: ImageCoord, e: React.PointerEvent<HTMLDivElement>) => {
@@ -506,10 +657,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           targetEditValue
         );
         if (res.indices.length > 0) {
-          editHistoryRef.current.push(
+          pushEditDiff(
             createEditDiff(res.indices, res.oldValues, res.newValues, 'Region fill')
           );
-          setEditHistoryVersion((v) => v + 1);
           if (res.dirtyRect) {
             repaintDirtyRect(res.dirtyRect);
           } else {
@@ -589,6 +739,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       ensureEditLayer,
       inks.length,
       paintTool,
+      pushEditDiff,
       repaintDirtyRect,
       triggerFastRepaint,
     ]
@@ -648,10 +799,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         if (layer) {
           const res = fillLassoPolygon(layer, cache.width, cache.height, pts, activeInkIndex + 1);
           if (res.indices.length > 0) {
-            editHistoryRef.current.push(
+            pushEditDiff(
               createEditDiff(res.indices, res.oldValues, res.newValues, 'Lasso fill')
             );
-            setEditHistoryVersion((v) => v + 1);
             if (res.dirtyRect) {
               repaintDirtyRect(res.dirtyRect);
             } else {
@@ -671,8 +821,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
       if (layer) {
         const diff = finalizeStrokeDiff(stroke.recorder, layer, 'Brush stroke');
         if (diff) {
-          editHistoryRef.current.push(diff);
-          setEditHistoryVersion((v) => v + 1);
+          pushEditDiff(diff);
           commitEditStats();
         }
       }
@@ -684,6 +833,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     commitEditStats,
     editLayerRef,
     ensureEditLayer,
+    pushEditDiff,
     repaintDirtyRect,
     triggerFastRepaint,
   ]);
@@ -1196,6 +1346,101 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setTimeout(() => setSaveFeedback(false), 2200);
   };
 
+  // Download current displayed palette as JSON or GIMP (.gpl)
+  const handleDownloadPalette = (format: 'json' | 'gpl') => {
+    if (swatches.length === 0) return;
+    const content =
+      format === 'gpl'
+        ? serializePaletteGpl(swatches, `Linocut ${selectedPresetLabel}`)
+        : serializePaletteJson(swatches, `Linocut ${selectedPresetLabel}`);
+    const mime = format === 'gpl' ? 'text/plain' : 'application/json';
+    const blob = new Blob([content], { type: mime });
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = `linocut-palette-${selectedPreset}.${format}`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
+    announce(`Downloaded ${swatches.length}-color palette as .${format}`);
+  };
+
+  // Upload a palette (.json, .gpl, or hex list), avoiding colors not close to the current photo
+  const handleUploadPaletteFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setLoadError(null);
+    const reader = new FileReader();
+    reader.onerror = () => {
+      setLoadError('Could not read the selected palette file.');
+    };
+    reader.onload = (event) => {
+      const text = String(event.target?.result ?? '');
+      const parsedHexes = parsePaletteText(text);
+      if (parsedHexes.length === 0) {
+        setLoadError('No valid hex colors found in the uploaded palette file (.json, .gpl, or hex list).');
+        return;
+      }
+
+      const origCanvas = originalCanvasRef.current;
+      let matched = parsedHexes.slice(0, 30);
+      let avoidedHexes: string[] = [];
+      let usedFallback = false;
+
+      if (origCanvas && origCanvas.width > 0 && origCanvas.height > 0) {
+        const ctx = origCanvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          const imgData = ctx.getImageData(0, 0, origCanvas.width, origCanvas.height);
+          const filtered = filterPaletteForImage(
+            parsedHexes,
+            imgData.data,
+            DEFAULT_PALETTE_MATCH_MAX_DELTA_E
+          );
+          matched = filtered.matched.slice(0, 30);
+          avoidedHexes = filtered.avoided.map((a) => a.hex.toUpperCase());
+          usedFallback = filtered.usedFallbackClosest;
+        }
+      }
+
+      if (matched.length === 0) {
+        setLoadError('Uploaded palette could not be applied.');
+        return;
+      }
+
+      const nextPaletteSize = Math.max(2, Math.min(30, matched.length));
+      updateSnapshot((prev) => ({
+        ...prev,
+        pinnedColors: matched,
+        inkOverrides: {},
+        settings: studioSettingsReducer(prev.settings, {
+          type: 'SET_PALETTE_SIZE',
+          value: nextPaletteSize,
+        }),
+      }));
+      setCurrentStep(nextPaletteSize);
+
+      if (usedFallback) {
+        const msg = `No uploaded colors were within ΔE ${DEFAULT_PALETTE_MATCH_MAX_DELTA_E} of this photo — applied the ${matched.length} closest (${matched.map((h) => h.toUpperCase()).join(', ')}) and avoided ${avoidedHexes.length}.`;
+        showRemapToast(msg);
+        announce(msg);
+      } else if (avoidedHexes.length > 0) {
+        const preview = avoidedHexes.slice(0, 4).join(', ');
+        const suffix = avoidedHexes.length > 4 ? ` +${avoidedHexes.length - 4} more` : '';
+        const msg = `Loaded ${matched.length} of ${parsedHexes.length} palette colors (avoided ${avoidedHexes.length} with no close match in this photo: ${preview}${suffix}).`;
+        showRemapToast(msg);
+        announce(msg);
+      } else {
+        const msg = `Loaded all ${matched.length} colors from palette.`;
+        showRemapToast(msg);
+        announce(msg);
+      }
+    };
+    reader.readAsText(file);
+  };
+
   // Export studio settings as JSON
   const handleExportSettingsJson = () => {
     const payload = {
@@ -1253,6 +1498,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
           : null;
 
         updateSnapshot((prev) => ({
+          ...prev,
           settings: studioSettingsReducer(prev.settings, {
             type: 'LOAD_SETTINGS',
             settings: rawSettings,
@@ -1511,6 +1757,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         onSaveImage={handleSaveImage}
         onExportSettingsJson={handleExportSettingsJson}
         onImportSettingsJson={() => settingsImportInputRef.current?.click()}
+        onDownloadPaletteJson={() => handleDownloadPalette('json')}
+        onDownloadPaletteGpl={() => handleDownloadPalette('gpl')}
+        onUploadPalette={() => paletteImportInputRef.current?.click()}
         onCopyCarvingScript={handleCopyCarvingScript}
         onCloseExportMenu={() => closePanel(false)}
         recipeSlot={
@@ -1529,6 +1778,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         accept="application/json,.json"
         onChange={handleImportSettingsFile}
         aria-label="Import studio settings JSON file"
+        className="hidden"
+      />
+
+      <input
+        ref={paletteImportInputRef}
+        type="file"
+        accept=".json,.gpl,.txt,application/json,text/plain"
+        onChange={handleUploadPaletteFile}
+        aria-label="Upload color palette file"
         className="hidden"
       />
 
@@ -1586,7 +1844,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             <button
               type="button"
               onClick={() => {
-                undo();
+                handleUnifiedUndo();
                 setAppliedRecipeBanner(null);
               }}
               className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer"
@@ -1798,7 +2056,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                   coverage={smoothingStats?.coverage}
                   activeInkIndex={activeInkIndex}
                   onSelectActiveInk={setActiveInkIndex}
-                  onSetInkOverride={setInkOverride}
+                  onSetInkOverride={handleSetInkOverride}
                   onRemoveUnusedInks={removeUnusedInks}
                   editingInkId={editingStripInkId}
                   onEditingInkIdChange={setEditingStripInkId}
@@ -1819,14 +2077,17 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             currentStep={currentStep}
             nearDuplicatePairs={nearDuplicatePairs}
             globalAdjustments={globalAdjustments}
-            onGlobalAdjustmentsChange={setGlobalAdjustments}
-            onSetInkOverride={setInkOverride}
-            onResetAllOverrides={resetAllInkOverrides}
+            onGlobalAdjustmentsChange={handleGlobalAdjustmentsChange}
+            onSetInkOverride={handleSetInkOverride}
+            onResetAllOverrides={handleResetAllInkOverrides}
             onSortByLightness={sortInksByLightness}
             onMergeSwatches={handleMergeSwatches}
             onMergeAllNearDuplicates={handleMergeAllNearDuplicates}
             onReplaceInk={handleReplaceInk}
             onRemoveUnusedInks={removeUnusedInks}
+            onDownloadPaletteJson={() => handleDownloadPalette('json')}
+            onDownloadPaletteGpl={() => handleDownloadPalette('gpl')}
+            onUploadPalette={() => paletteImportInputRef.current?.click()}
           />
 
           <CarvingScriptTab
