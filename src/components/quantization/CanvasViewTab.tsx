@@ -9,7 +9,7 @@ import {
 import type { ColorSwatch } from '../../lib/colorMath';
 import type { OverprintPlan } from '../../lib/overprint';
 import type { ImageCoord } from '../../lib/viewport';
-import { CanvasViewport } from './CanvasViewport';
+import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from './CanvasViewport';
 import { PassScrubber } from './PassScrubber';
 
 export type CanvasViewMode = 'source' | 'output' | 'split';
@@ -96,7 +96,10 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
   const [viewMode, setViewMode] = useState<CanvasViewMode>('output');
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
+  const [viewportZoom, setViewportZoom] = useState<number>(1);
   const innerStageRef = useRef<HTMLDivElement>(null);
+  const canvasImageRendering =
+    viewportZoom >= PIXELATED_ZOOM_THRESHOLD ? ('pixelated' as const) : ('auto' as const);
 
   const updateSplitFromClientX = (clientX: number) => {
     const stage = innerStageRef.current;
@@ -328,6 +331,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
               : undefined
           }
           onToolPointerCancel={onPaintPointerCancel}
+          onZoomChange={setViewportZoom}
           headerLeft={headerLeft}
           headerRight={headerRight}
         >
@@ -338,6 +342,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
             {/* Source Canvas */}
             <canvas
               ref={originalCanvasRef}
+              style={{ imageRendering: canvasImageRendering }}
               className={`max-w-full w-full h-auto rounded-lg shadow-sm ${
                 isMirrored ? '-scale-x-100' : ''
               } ${
@@ -350,6 +355,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
             {/* Raw Unsmoothed Labels Canvas */}
             <canvas
               ref={rawOutputCanvasRef}
+              style={{ imageRendering: canvasImageRendering }}
               aria-label="Raw unsmoothed quantized labels"
               className={`max-w-full w-full h-auto rounded-lg shadow-sm ${
                 isMirrored ? '-scale-x-100' : ''
@@ -373,6 +379,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
             >
               <canvas
                 ref={outputCanvasRef}
+                style={{ imageRendering: canvasImageRendering }}
                 aria-label={`Quantized Reduction Layer Output - Pass ${currentStep} of ${totalPasses}${
                   isMirrored ? ' (Mirrored for Block Transfer)' : ''
                 }`}
@@ -386,6 +393,7 @@ export const CanvasViewTab: FC<CanvasViewTabProps> = ({
             {overlayCanvasRef && (
               <canvas
                 ref={overlayCanvasRef}
+                style={{ imageRendering: canvasImageRendering }}
                 aria-hidden="true"
                 className={`pointer-events-none absolute inset-0 w-full h-full rounded-lg ${
                   isMirrored ? '-scale-x-100' : ''

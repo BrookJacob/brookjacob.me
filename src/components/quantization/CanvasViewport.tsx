@@ -35,11 +35,14 @@ export interface CanvasViewportProps {
   /** Extra top-right controls inside the viewport header bar (e.g. zoom controls) */
   headerLeft?: ReactNode;
   headerRight?: ReactNode;
+  /** Optional callback fired when zoom level changes (e.g. to switch canvas sampler) */
+  onZoomChange?: (zoom: number) => void;
   children: ReactNode;
 }
 
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 8;
+export const PIXELATED_ZOOM_THRESHOLD = 1.5;
 
 const clampZoom = (z: number) => Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, z));
 
@@ -56,6 +59,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   onToolPointerCancel,
   headerLeft,
   headerRight,
+  onZoomChange,
   children,
 }) => {
   const [zoom, setZoom] = useState<number>(1);
@@ -160,6 +164,9 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     };
   }, []);
 
+  const onZoomChangeRef = useRef(onZoomChange);
+  onZoomChangeRef.current = onZoomChange;
+
   const applyTransform = useCallback((nextZoom: number, nextPanX: number, nextPanY: number) => {
     const clampedZ = clampZoom(nextZoom);
     const stage = stageRef.current;
@@ -170,6 +177,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     panRef.current = { x: clampedP.panX, y: clampedP.panY };
     setZoom(clampedZ);
     setPan({ x: clampedP.panX, y: clampedP.panY });
+    onZoomChangeRef.current?.(clampedZ);
   }, []);
 
   const handleZoomIn = useCallback(() => {
@@ -448,8 +456,12 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
               onClick={handleResetZoom}
               disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
               aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
-              title="Reset zoom to 100%"
-              className="px-1.5 py-1 font-mono text-[11px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-70 cursor-pointer min-w-[3.2rem] text-center"
+              title={
+                zoom >= PIXELATED_ZOOM_THRESHOLD
+                  ? 'Reset zoom to 100% (Nearest-neighbor crisp pixel sampling active)'
+                  : 'Reset zoom to 100%'
+              }
+              className="px-1.5 py-1 font-mono text-[11px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-70 cursor-pointer min-w-[3.4rem] text-center"
             >
               {Math.round(zoom * 100)}%
             </button>
@@ -480,15 +492,15 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         style={{ touchAction: isToolInteractive || zoom > 1 ? 'none' : 'pan-y' }}
         className={`relative w-full max-w-full overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 flex items-center justify-center p-2 min-w-0 select-none ${cursorClass}`}
       >
-        {/* Transformed Content Wrapper */}
+        {/* Transformed Content Wrapper (2D transform without will-change so nearest-neighbor sampling stays crisp) */}
         <div
           ref={contentRef}
           style={{
-            transform: `translate3d(${pan.x}px, ${pan.y}px, 0) scale(${zoom})`,
+            transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
-            imageRendering: zoom > 1 ? 'pixelated' : 'auto',
+            imageRendering: zoom >= PIXELATED_ZOOM_THRESHOLD ? 'pixelated' : 'auto',
           }}
-          className="relative w-full max-w-full flex items-center justify-center will-change-transform"
+          className="relative w-full max-w-full flex items-center justify-center"
         >
           {children}
         </div>
