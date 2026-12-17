@@ -65,7 +65,7 @@ export function studioSettingsReducer(
 ): StudioSettings {
   switch (action.type) {
     case 'SET_PALETTE_SIZE':
-      return { ...state, paletteSize: clamp(Math.round(action.value), 3, 30) };
+      return { ...state, paletteSize: clamp(Math.round(action.value), 2, 30) };
     case 'SET_PRE_FILTER_MODE':
       return { ...state, preFilterMode: action.value };
     case 'SET_PRE_FILTER_RADIUS':
@@ -95,7 +95,7 @@ export function studioSettingsReducer(
       return {
         paletteSize:
           typeof s.paletteSize === 'number' && !Number.isNaN(s.paletteSize)
-            ? clamp(Math.round(s.paletteSize), 3, 30)
+            ? clamp(Math.round(s.paletteSize), 2, 30)
             : state.paletteSize,
         preFilterMode: isPreFilterMode(s.preFilterMode) ? s.preFilterMode : state.preFilterMode,
         preFilterRadius:

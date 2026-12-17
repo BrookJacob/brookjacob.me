@@ -24,15 +24,48 @@ import {
   useId,
   useCallback,
   type FC,
-  type MouseEvent,
   type ChangeEvent,
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
   rgbToHex,
+  rgbToLab,
   NEAR_DUPLICATE_DELTA_E,
   type ColorSpaceMode,
 } from '../lib/colorMath';
+import {
+  DEFAULT_GLOBAL_ADJUSTMENTS,
+  getInkDisplayColor,
+  type GlobalColorAdjustments,
+} from '../lib/color';
+import {
+  clearAllEditsAsDiff,
+  computeAdjacencyContrast,
+  computeInkCoverage,
+  countEditedPixels,
+  detectIsolatedSpecks,
+  fillLassoPolygon,
+  floodFillRegion,
+  replaceInkAsEdit,
+  stampBrushSegment,
+  type AdjacencyContrastResult,
+  type AdjacentContrastPair,
+  type EdgeAwareContext,
+  type Point2D,
+  type StrokeRecorder,
+} from '../lib/labels';
+import {
+  computeInsights,
+  type Insight,
+  type InsightActionId,
+} from '../lib/insights';
+import type { StartingRecipe } from '../lib/recipes';
+import {
+  createEditDiff,
+  EditHistory,
+  finalizeStrokeDiff,
+} from '../lib/history';
+import type { ImageCoord } from '../lib/viewport';
 import type { OverprintMode } from '../lib/overprint';
 import type { PreFilterMode } from '../lib/prefilter';
 import { drawSampleImage, drawWaveImage, drawForestImage } from '../lib/studioPresets';
@@ -54,34 +87,32 @@ import {
   type SplitCompareBase,
 } from './quantization/CanvasViewTab';
 import { InkPaletteTab } from './quantization/InkPaletteTab';
+import { InkStrip } from './quantization/InkStrip';
+import { BrushToolbar, type PaintTool } from './quantization/BrushToolbar';
+import { ContrastPanel, getPairKey } from './quantization/ContrastPanel';
+import { InsightsPanel } from './quantization/InsightsPanel';
+import { RecipePicker } from './quantization/RecipePicker';
+import { HelpTip } from './quantization/HelpTip';
 import { CarvingScriptTab } from './quantization/CarvingScriptTab';
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
 }
 
-const sampleCanvasColor = (
+const sampleCanvasAtCoord = (
   canvas: HTMLCanvasElement | null,
-  clientX: number,
-  clientY: number,
-  isMirrored: boolean
+  coord: ImageCoord,
+  baseWidth: number,
+  baseHeight: number
 ): string | null => {
-  if (!canvas) return null;
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-
-  let x = Math.floor(((clientX - rect.left) / rect.width) * canvas.width);
-  const y = Math.floor(((clientY - rect.top) / rect.height) * canvas.height);
-  if (isMirrored) {
-    x = canvas.width - 1 - x;
-  }
-
-  const clampedX = Math.max(0, Math.min(canvas.width - 1, x));
-  const clampedY = Math.max(0, Math.min(canvas.height - 1, y));
-
+  if (!canvas || !coord.inBounds || canvas.width <= 0 || canvas.height <= 0) return null;
+  const scaleX = baseWidth > 0 ? canvas.width / baseWidth : 1;
+  const scaleY = baseHeight > 0 ? canvas.height / baseHeight : 1;
+  const px = Math.max(0, Math.min(canvas.width - 1, Math.floor(coord.x * scaleX)));
+  const py = Math.max(0, Math.min(canvas.height - 1, Math.floor(coord.y * scaleY)));
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
-  const pixel = ctx.getImageData(clampedX, clampedY, 1, 1).data;
+  const pixel = ctx.getImageData(px, py, 1, 1).data;
   return rgbToHex(pixel[0], pixel[1], pixel[2]);
 };
 
@@ -107,7 +138,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const { settings, pinnedColors, isCumulativeMode, isMirrored } = historyState;
 
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
-  const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches'>('canvas');
+  const [activeTab, setActiveTab] = useState<'canvas' | 'script' | 'swatches' | 'review'>('canvas');
   const [openPanel, setOpenPanel] = useState<PanelId | null>(null);
   const [imageVersion, setImageVersion] = useState<number>(0);
   const [selectedPreset, setSelectedPreset] = useState<string>(initialImageSrc ? 'initial' : 'sunset');
@@ -115,16 +146,63 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const [customTargetSeed, setCustomTargetSeed] = useState<string>('#3b82f6');
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
   const [showChangedOverlay, setShowChangedOverlay] = useState<boolean>(false);
+  const [showEditedOverlay, setShowEditedOverlay] = useState<boolean>(false);
+  const [globalAdjustments, setGlobalAdjustments] = useState<GlobalColorAdjustments>(
+    DEFAULT_GLOBAL_ADJUSTMENTS
+  );
+  const [activeInkIndex, setActiveInkIndex] = useState<number>(0);
+  const [paintTool, setPaintTool] = useState<PaintTool>('none');
+  const [brushSize, setBrushSize] = useState<number>(24);
+  const [edgeAware, setEdgeAware] = useState<boolean>(false);
+  const [editHistoryVersion, setEditHistoryVersion] = useState<number>(0);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+  const [editingStripInkId, setEditingStripInkId] = useState<string | null>(null);
+  const [contrastResult, setContrastResult] = useState<AdjacencyContrastResult>({
+    totalEdgeLength: 0,
+    allPairs: [],
+    flaggedPairs: [],
+    flaggedEdgeShare: 0,
+    summaryText: '0 weak boundaries (0.0% of edge length)',
+  });
+  const [showContrastOverlay, setShowContrastOverlay] = useState<boolean>(false);
+  const [highlightedPairKey, setHighlightedPairKey] = useState<string | null>(null);
+  const [showSpeckOverlay, setShowSpeckOverlay] = useState<boolean>(false);
+  const [insights, setInsights] = useState<Insight[]>([]);
+  const [appliedRecipeBanner, setAppliedRecipeBanner] = useState<string | null>(null);
   const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('output');
   const [splitCompareBase, setSplitCompareBase] = useState<SplitCompareBase>('source');
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
   const [scriptCopyFeedback, setScriptCopyFeedback] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<boolean>(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [remapToast, setRemapToast] = useState<string | null>(null);
+
+  const showRemapToast = useCallback((msg: string) => {
+    setRemapToast(msg);
+  }, []);
+
+  useEffect(() => {
+    if (!remapToast) return;
+    const t = window.setTimeout(() => setRemapToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [remapToast]);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const rawOutputCanvasRef = useRef<HTMLCanvasElement>(null);
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
+  const speckMaskRef = useRef<Uint8Array | null>(null);
+  const prevLabelsSnapshotRef = useRef<{ labels: Uint8Array; width: number; height: number } | null>(null);
+  const lastChangeMovedPctRef = useRef<number | null>(null);
+  const editHistoryRef = useRef<EditHistory>(new EditHistory());
+  const activeStrokeRef = useRef<{
+    active: boolean;
+    lastX: number;
+    lastY: number;
+    recorder: StrokeRecorder;
+    edgeAware?: EdgeAwareContext;
+  } | null>(null);
+  const activeLassoRef = useRef<{ active: boolean; points: Point2D[] } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const settingsImportInputRef = useRef<HTMLInputElement>(null);
   const loadedImageRef = useRef<HTMLImageElement | null>(null);
@@ -138,10 +216,13 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     inks: null,
     export: null,
   });
-  const tabRefs = useRef<Record<'canvas' | 'swatches' | 'script', HTMLButtonElement | null>>({
+  const tabRefs = useRef<
+    Record<'canvas' | 'swatches' | 'script' | 'review', HTMLButtonElement | null>
+  >({
     canvas: null,
     swatches: null,
     script: null,
+    review: null,
   });
 
   const fileInputId = useId();
@@ -160,6 +241,8 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const panelSwatchesId = useId();
   const tabScriptId = useId();
   const panelScriptId = useId();
+  const tabReviewId = useId();
+  const panelReviewId = useId();
 
   const panelDomIds: Record<PanelId, string> = {
     image: panelImageId,
@@ -170,15 +253,28 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   };
 
   const {
+    inks,
     swatches,
     overprintPlan,
     smoothingStats,
     isProcessing,
     setIsProcessing,
     hasOutput,
+    revision,
+    imageSize,
+    clusterAssignmentsRef,
+    editLayerRef,
     nearDuplicatePairs,
     handleMergeSwatches,
     handleMergeAllNearDuplicates,
+    setInkOverride,
+    resetAllInkOverrides,
+    sortInksByLightness,
+    removeUnusedInks,
+    repaintDirtyRect,
+    commitEditStats,
+    getFinalLabels,
+    triggerFastRepaint,
   } = useQuantizationWorker({
     originalCanvasRef,
     outputCanvasRef: canvasRef,
@@ -201,8 +297,653 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     inkOpacity: settings.inkOpacity,
     paperHex: settings.paperHex,
     showChangedOverlay,
+    showEditedOverlay,
+    globalAdjustments,
     renderRawComparison: canvasViewMode === 'split' && splitCompareBase === 'raw',
+    onRemapNotice: showRemapToast,
   });
+
+  // Reset pixel edit history when a new image is loaded
+  useEffect(() => {
+    editHistoryRef.current.clear();
+    setEditHistoryVersion((v) => v + 1);
+  }, [imageVersion]);
+
+  const announce = useCallback((msg: string) => {
+    setLiveAnnouncement(msg);
+  }, []);
+
+  const ensureEditLayer = useCallback((): Uint8Array | null => {
+    const cache = clusterAssignmentsRef.current;
+    if (!cache) return null;
+    const len = cache.width * cache.height;
+    if (!editLayerRef.current || editLayerRef.current.length !== len) {
+      editLayerRef.current = new Uint8Array(len);
+    }
+    return editLayerRef.current;
+  }, [clusterAssignmentsRef, editLayerRef]);
+
+  const clearLassoOverlay = useCallback(() => {
+    const overlay = overlayCanvasRef.current;
+    if (!overlay) return;
+    const ctx = overlay.getContext('2d');
+    if (ctx) {
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+  }, []);
+
+  const drawLassoOverlay = useCallback(
+    (points: Point2D[]) => {
+      const overlay = overlayCanvasRef.current;
+      const cache = clusterAssignmentsRef.current;
+      if (!overlay || !cache) return;
+      if (overlay.width !== cache.width) overlay.width = cache.width;
+      if (overlay.height !== cache.height) overlay.height = cache.height;
+      const ctx = overlay.getContext('2d');
+      if (!ctx) return;
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+      if (points.length < 2) return;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(points[0].x, points[0].y);
+      for (let i = 1; i < points.length; i++) {
+        ctx.lineTo(points[i].x, points[i].y);
+      }
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = Math.max(1.5, cache.width / 300);
+      ctx.stroke();
+      ctx.setLineDash([4, 4]);
+      ctx.strokeStyle = '#111827';
+      ctx.stroke();
+      ctx.restore();
+    },
+    [clusterAssignmentsRef]
+  );
+
+  const cancelActiveStroke = useCallback((): boolean => {
+    if (activeStrokeRef.current?.active) {
+      const layer = editLayerRef.current;
+      if (layer) {
+        for (const [p, oldVal] of activeStrokeRef.current.recorder.originalValues.entries()) {
+          layer[p] = oldVal;
+        }
+      }
+      activeStrokeRef.current = null;
+      triggerFastRepaint();
+      announce('Stroke canceled');
+      return true;
+    }
+    if (activeLassoRef.current?.active) {
+      activeLassoRef.current = null;
+      clearLassoOverlay();
+      announce('Lasso canceled');
+      return true;
+    }
+    return false;
+  }, [announce, clearLassoOverlay, editLayerRef, triggerFastRepaint]);
+
+  const handleSelectPaintTool = useCallback(
+    (tool: PaintTool) => {
+      cancelActiveStroke();
+      setPaintTool(tool);
+      if (tool !== 'none') {
+        setIsEyedropperActive(false);
+      }
+      const names: Record<PaintTool, string> = {
+        none: 'Pan tool selected',
+        brush: 'Brush tool selected',
+        fill: 'Region fill tool selected',
+        lasso: 'Lasso tool selected',
+        sample: 'Sample ink tool selected',
+        restore: 'Restore tool selected',
+      };
+      announce(names[tool]);
+    },
+    [announce, cancelActiveStroke]
+  );
+
+  const handleUnifiedUndo = useCallback(() => {
+    if (editHistoryRef.current.canUndo) {
+      const layer = ensureEditLayer();
+      if (layer) {
+        editHistoryRef.current.undo(layer);
+        setEditHistoryVersion((v) => v + 1);
+        triggerFastRepaint();
+        commitEditStats();
+        announce('Undid paint edit');
+        return;
+      }
+    }
+    undo();
+  }, [announce, commitEditStats, ensureEditLayer, triggerFastRepaint, undo]);
+
+  const handleUnifiedRedo = useCallback(() => {
+    if (editHistoryRef.current.canRedo) {
+      const layer = ensureEditLayer();
+      if (layer) {
+        editHistoryRef.current.redo(layer);
+        setEditHistoryVersion((v) => v + 1);
+        triggerFastRepaint();
+        commitEditStats();
+        announce('Redid paint edit');
+        return;
+      }
+    }
+    redo();
+  }, [announce, commitEditStats, ensureEditLayer, redo, triggerFastRepaint]);
+
+  const handleReplaceInk = useCallback(
+    (fromIndex: number, toIndex: number) => {
+      const cache = clusterAssignmentsRef.current;
+      const layer = ensureEditLayer();
+      if (!cache || !layer || fromIndex === toIndex) return;
+
+      const diffData = replaceInkAsEdit(cache.indices, layer, fromIndex, toIndex);
+      if (diffData.indices.length === 0) return;
+
+      editHistoryRef.current.push(
+        createEditDiff(
+          diffData.indices,
+          diffData.oldValues,
+          diffData.newValues,
+          `Replace Pass ${fromIndex + 1} with Pass ${toIndex + 1}`
+        )
+      );
+      setEditHistoryVersion((v) => v + 1);
+      triggerFastRepaint();
+      commitEditStats();
+      announce(`Reassigned Pass ${fromIndex + 1} pixels to Pass ${toIndex + 1}`);
+    },
+    [announce, clusterAssignmentsRef, commitEditStats, ensureEditLayer, triggerFastRepaint]
+  );
+
+  const handleClearAllEdits = useCallback(() => {
+    const layer = editLayerRef.current;
+    if (!layer) return;
+    const diffData = clearAllEditsAsDiff(layer);
+    if (diffData.indices.length === 0) return;
+
+    editHistoryRef.current.push(
+      createEditDiff(diffData.indices, diffData.oldValues, diffData.newValues, 'Clear all edits')
+    );
+    setEditHistoryVersion((v) => v + 1);
+    triggerFastRepaint();
+    commitEditStats();
+    announce('Cleared all manual pixel edits');
+  }, [announce, commitEditStats, editLayerRef, triggerFastRepaint]);
+
+  const handlePaintPointerDown = useCallback(
+    (coord: ImageCoord, e: React.PointerEvent<HTMLDivElement>) => {
+      const cache = clusterAssignmentsRef.current;
+      if (!cache || inks.length === 0 || !coord.inBounds) return;
+
+      // Alt-click or Sample tool: pick active ink from final label map
+      if (e.altKey || paintTool === 'sample') {
+        const p = coord.y * cache.width + coord.x;
+        const editVal = editLayerRef.current ? editLayerRef.current[p] : 0;
+        const sampledIdx = editVal > 0 ? editVal - 1 : cache.indices[p];
+        if (sampledIdx >= 0 && sampledIdx < inks.length) {
+          setActiveInkIndex(sampledIdx);
+          announce(`Sampled Pass ${sampledIdx + 1} ink`);
+        }
+        return;
+      }
+
+      const layer = ensureEditLayer();
+      if (!layer) return;
+
+      const targetEditValue = paintTool === 'restore' ? 0 : activeInkIndex + 1;
+
+      if (paintTool === 'fill') {
+        const res = floodFillRegion(
+          cache.indices,
+          layer,
+          cache.width,
+          cache.height,
+          coord.x,
+          coord.y,
+          targetEditValue
+        );
+        if (res.indices.length > 0) {
+          editHistoryRef.current.push(
+            createEditDiff(res.indices, res.oldValues, res.newValues, 'Region fill')
+          );
+          setEditHistoryVersion((v) => v + 1);
+          if (res.dirtyRect) {
+            repaintDirtyRect(res.dirtyRect);
+          } else {
+            triggerFastRepaint();
+          }
+          commitEditStats();
+        }
+        return;
+      }
+
+      if (paintTool === 'lasso') {
+        activeLassoRef.current = {
+          active: true,
+          points: [{ x: coord.x, y: coord.y }],
+        };
+        drawLassoOverlay(activeLassoRef.current.points);
+        return;
+      }
+
+      if (paintTool === 'brush' || paintTool === 'restore') {
+        let edgeCtx: EdgeAwareContext | undefined;
+        if (paintTool === 'brush' && edgeAware && originalCanvasRef.current) {
+          const origCtx = originalCanvasRef.current.getContext('2d', {
+            willReadFrequently: true,
+          });
+          if (origCtx) {
+            const imgData = origCtx.getImageData(0, 0, cache.width, cache.height);
+            const p = coord.y * cache.width + coord.x;
+            const i = p * 4;
+            edgeCtx = {
+              sourceRgba: imgData.data,
+              seedLab: rgbToLab(imgData.data[i], imgData.data[i + 1], imgData.data[i + 2]),
+              toleranceSq: 18 * 18,
+            };
+          }
+        }
+
+        const recorder: StrokeRecorder = {
+          originalValues: new Map(),
+          newValue: targetEditValue,
+        };
+        activeStrokeRef.current = {
+          active: true,
+          lastX: coord.x,
+          lastY: coord.y,
+          recorder,
+          edgeAware: edgeCtx,
+        };
+
+        const dirty = stampBrushSegment(
+          layer,
+          cache.width,
+          cache.height,
+          coord.x,
+          coord.y,
+          coord.x,
+          coord.y,
+          brushSize,
+          targetEditValue,
+          recorder,
+          edgeCtx
+        );
+        if (dirty) {
+          repaintDirtyRect(dirty);
+        }
+      }
+    },
+    [
+      activeInkIndex,
+      announce,
+      brushSize,
+      clusterAssignmentsRef,
+      commitEditStats,
+      drawLassoOverlay,
+      edgeAware,
+      editLayerRef,
+      ensureEditLayer,
+      inks.length,
+      paintTool,
+      repaintDirtyRect,
+      triggerFastRepaint,
+    ]
+  );
+
+  const handlePaintPointerMove = useCallback(
+    (coord: ImageCoord) => {
+      const cache = clusterAssignmentsRef.current;
+      if (!cache) return;
+
+      if (activeLassoRef.current?.active) {
+        const pts = activeLassoRef.current.points;
+        const last = pts[pts.length - 1];
+        if (!last || Math.hypot(coord.x - last.x, coord.y - last.y) >= 2) {
+          pts.push({ x: coord.x, y: coord.y });
+          drawLassoOverlay(pts);
+        }
+        return;
+      }
+
+      if (activeStrokeRef.current?.active) {
+        const layer = editLayerRef.current;
+        if (!layer) return;
+        const stroke = activeStrokeRef.current;
+        const dirty = stampBrushSegment(
+          layer,
+          cache.width,
+          cache.height,
+          stroke.lastX,
+          stroke.lastY,
+          coord.x,
+          coord.y,
+          brushSize,
+          stroke.recorder.newValue,
+          stroke.recorder,
+          stroke.edgeAware
+        );
+        stroke.lastX = coord.x;
+        stroke.lastY = coord.y;
+        if (dirty) {
+          repaintDirtyRect(dirty);
+        }
+      }
+    },
+    [brushSize, clusterAssignmentsRef, drawLassoOverlay, editLayerRef, repaintDirtyRect]
+  );
+
+  const handlePaintPointerUp = useCallback(() => {
+    const cache = clusterAssignmentsRef.current;
+
+    if (activeLassoRef.current?.active) {
+      const pts = activeLassoRef.current.points;
+      activeLassoRef.current = null;
+      clearLassoOverlay();
+      if (cache && pts.length >= 3) {
+        const layer = ensureEditLayer();
+        if (layer) {
+          const res = fillLassoPolygon(layer, cache.width, cache.height, pts, activeInkIndex + 1);
+          if (res.indices.length > 0) {
+            editHistoryRef.current.push(
+              createEditDiff(res.indices, res.oldValues, res.newValues, 'Lasso fill')
+            );
+            setEditHistoryVersion((v) => v + 1);
+            if (res.dirtyRect) {
+              repaintDirtyRect(res.dirtyRect);
+            } else {
+              triggerFastRepaint();
+            }
+            commitEditStats();
+          }
+        }
+      }
+      return;
+    }
+
+    if (activeStrokeRef.current?.active) {
+      const stroke = activeStrokeRef.current;
+      activeStrokeRef.current = null;
+      const layer = editLayerRef.current;
+      if (layer) {
+        const diff = finalizeStrokeDiff(stroke.recorder, layer, 'Brush stroke');
+        if (diff) {
+          editHistoryRef.current.push(diff);
+          setEditHistoryVersion((v) => v + 1);
+          commitEditStats();
+        }
+      }
+    }
+  }, [
+    activeInkIndex,
+    clearLassoOverlay,
+    clusterAssignmentsRef,
+    commitEditStats,
+    editLayerRef,
+    ensureEditLayer,
+    repaintDirtyRect,
+    triggerFastRepaint,
+  ]);
+
+  // Clamp activeInkIndex when ink count shrinks
+  useEffect(() => {
+    if (inks.length > 0 && activeInkIndex >= inks.length) {
+      setActiveInkIndex(inks.length - 1);
+    }
+  }, [inks.length, activeInkIndex]);
+
+  // Phase 3 & 4: Debounced adjacent-region contrast, speck detection, and deterministic insights
+  useEffect(() => {
+    if (inks.length === 0) {
+      setContrastResult({
+        totalEdgeLength: 0,
+        allPairs: [],
+        flaggedPairs: [],
+        flaggedEdgeShare: 0,
+        summaryText: '0 weak boundaries (0.0% of edge length)',
+      });
+      setInsights([]);
+      speckMaskRef.current = null;
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      const cache = clusterAssignmentsRef.current;
+      const finalLabels = getFinalLabels();
+      if (!cache || !finalLabels) return;
+
+      // Track % of pixels that moved since the previous revision (same image dimensions)
+      const prevSnap = prevLabelsSnapshotRef.current;
+      if (
+        prevSnap &&
+        prevSnap.width === cache.width &&
+        prevSnap.height === cache.height &&
+        prevSnap.labels.length === finalLabels.length
+      ) {
+        let moved = 0;
+        for (let p = 0; p < finalLabels.length; p++) {
+          if (finalLabels[p] !== prevSnap.labels[p]) moved++;
+        }
+        if (moved > 0) {
+          lastChangeMovedPctRef.current = (moved / finalLabels.length) * 100;
+        }
+      } else {
+        lastChangeMovedPctRef.current = null;
+      }
+      prevLabelsSnapshotRef.current = {
+        labels: new Uint8Array(finalLabels),
+        width: cache.width,
+        height: cache.height,
+      };
+
+      const displayColors = inks.map((ink) => getInkDisplayColor(ink, globalAdjustments));
+      const res = computeAdjacencyContrast(finalLabels, cache.width, cache.height, displayColors);
+      setContrastResult(res);
+
+      const { coverage } = computeInkCoverage(finalLabels, inks.length);
+      const { speckCount, speckPixelCount, speckMask } = detectIsolatedSpecks(
+        finalLabels,
+        cache.width,
+        cache.height,
+        25
+      );
+      speckMaskRef.current = speckMask;
+
+      const nextInsights = computeInsights(
+        {
+          coverage,
+          speckCount,
+          speckPixelCount,
+          totalPixels: finalLabels.length,
+          contrastResult: res,
+          lastChangeMovedPercent: lastChangeMovedPctRef.current,
+        },
+        {
+          paletteSize: settings.paletteSize,
+          motherMix: settings.motherMix,
+          preFilterMode: settings.preFilterMode,
+          minIslandArea: settings.minIslandArea,
+        }
+      );
+      setInsights(nextInsights);
+    }, 60);
+
+    return () => window.clearTimeout(timer);
+  }, [
+    revision,
+    inks,
+    globalAdjustments,
+    settings.paletteSize,
+    settings.motherMix,
+    settings.preFilterMode,
+    settings.minIslandArea,
+    clusterAssignmentsRef,
+    getFinalLabels,
+  ]);
+
+  // Render contrast boundary and/or speck highlight overlay onto overlayCanvasRef
+  useEffect(() => {
+    const overlay = overlayCanvasRef.current;
+    const cache = clusterAssignmentsRef.current;
+    if (!overlay || !cache) return;
+    if (activeLassoRef.current?.active) return;
+
+    const shouldDrawContrast =
+      (showContrastOverlay || highlightedPairKey !== null) &&
+      contrastResult.flaggedPairs.length > 0;
+    const shouldDrawSpecks = showSpeckOverlay && Boolean(speckMaskRef.current);
+
+    if (!shouldDrawContrast && !shouldDrawSpecks) {
+      const ctx = overlay.getContext('2d');
+      if (ctx) ctx.clearRect(0, 0, overlay.width, overlay.height);
+      return;
+    }
+
+    const finalLabels = getFinalLabels();
+    if (!finalLabels) return;
+
+    const { width, height } = cache;
+    if (overlay.width !== width) overlay.width = width;
+    if (overlay.height !== height) overlay.height = height;
+    const ctx = overlay.getContext('2d');
+    if (!ctx) return;
+
+    const imgData = ctx.createImageData(width, height);
+    const data = imgData.data;
+
+    const paintPixel = (p: number, rgb: [number, number, number], alpha = 235) => {
+      const i = p * 4;
+      data[i] = rgb[0];
+      data[i + 1] = rgb[1];
+      data[i + 2] = rgb[2];
+      data[i + 3] = alpha;
+    };
+
+    if (shouldDrawSpecks && speckMaskRef.current && speckMaskRef.current.length === width * height) {
+      const mask = speckMaskRef.current;
+      for (let p = 0; p < mask.length; p++) {
+        if (mask[p]) {
+          paintPixel(p, [217, 70, 239], 220); // vivid fuchsia for specks < 25px
+        }
+      }
+    }
+
+    if (shouldDrawContrast) {
+      const k = inks.length;
+      const pairColor = new Map<number, [number, number, number]>();
+      for (const pair of contrastResult.flaggedPairs) {
+        const key = getPairKey(pair.inkA, pair.inkB);
+        if (highlightedPairKey && key !== highlightedPairKey) continue;
+        const code = pair.inkA * k + pair.inkB;
+        if (highlightedPairKey === key) {
+          pairColor.set(code, [37, 99, 235]); // vivid blue for focused highlight
+        } else if (pair.severity === 'error') {
+          pairColor.set(code, [239, 68, 68]); // red
+        } else {
+          pairColor.set(code, [245, 158, 11]); // amber
+        }
+      }
+
+      if (pairColor.size > 0) {
+        for (let y = 0; y < height; y++) {
+          const rowOff = y * width;
+          const hasBottom = y + 1 < height;
+          const nextRowOff = rowOff + width;
+          for (let x = 0; x < width; x++) {
+            const p = rowOff + x;
+            const a = finalLabels[p];
+
+            if (x + 1 < width) {
+              const b = finalLabels[p + 1];
+              if (b !== a) {
+                const lo = a < b ? a : b;
+                const hi = a < b ? b : a;
+                const rgb = pairColor.get(lo * k + hi);
+                if (rgb) {
+                  paintPixel(p, rgb);
+                  paintPixel(p + 1, rgb);
+                }
+              }
+            }
+            if (hasBottom) {
+              const b = finalLabels[nextRowOff + x];
+              if (b !== a) {
+                const lo = a < b ? a : b;
+                const hi = a < b ? b : a;
+                const rgb = pairColor.get(lo * k + hi);
+                if (rgb) {
+                  paintPixel(p, rgb);
+                  paintPixel(nextRowOff + x, rgb);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  }, [
+    showContrastOverlay,
+    showSpeckOverlay,
+    highlightedPairKey,
+    contrastResult,
+    insights,
+    inks.length,
+    revision,
+    clusterAssignmentsRef,
+    getFinalLabels,
+  ]);
+
+  const handleApplyRecipe = useCallback(
+    (recipe: StartingRecipe) => {
+      updateSnapshot((prev) => ({
+        ...prev,
+        settings: studioSettingsReducer(prev.settings, {
+          type: 'LOAD_SETTINGS',
+          settings: recipe.settings,
+        }),
+        isCumulativeMode:
+          typeof recipe.isCumulativeMode === 'boolean'
+            ? recipe.isCumulativeMode
+            : prev.isCumulativeMode,
+      }));
+      if (typeof recipe.settings.paletteSize === 'number') {
+        setCurrentStep(recipe.settings.paletteSize);
+      }
+      setAppliedRecipeBanner(recipe.name);
+      announce(`Applied recipe: ${recipe.name}`);
+    },
+    [announce, updateSnapshot]
+  );
+
+  const handleInsightAction = useCallback(
+    (actionId: InsightActionId) => {
+      if (actionId === 'highlight-specks') {
+        setShowSpeckOverlay((prev) => {
+          const next = !prev;
+          if (next) setActiveTab('canvas');
+          return next;
+        });
+      } else if (actionId === 'show-contrast') {
+        setShowContrastOverlay(true);
+        setHighlightedPairKey(null);
+        setActiveTab('canvas');
+      } else if (actionId === 'remove-unused') {
+        removeUnusedInks();
+      } else if (actionId === 'lower-palette') {
+        const lowCount =
+          smoothingStats?.coverage.filter((c) => c > 0 && c < 1).length ?? 1;
+        const targetK = Math.max(2, settings.paletteSize - lowCount);
+        dispatchSettings({ type: 'SET_PALETTE_SIZE', value: targetK });
+        setCurrentStep(targetK);
+      }
+    },
+    [dispatchSettings, removeUnusedInks, settings.paletteSize, smoothingStats?.coverage]
+  );
 
   const closePanel = useCallback((returnFocus: boolean) => {
     setOpenPanel((prev) => {
@@ -328,10 +1069,11 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     return () => window.clearTimeout(timer);
   }, [settings.maxDimension, drawLoadedImageToCanvas]);
 
-  // Keyboard shortcuts: Esc (eyedropper -> panel) and Undo/Redo (Ctrl/Cmd+Z, Ctrl+Y / Cmd+Shift+Z)
+  // Keyboard shortcuts: Esc, Undo/Redo, paint tool hotkeys (V/B/F/L/I/R), brush size ([/]), inks (1-9)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (cancelActiveStroke()) return;
         if (isEyedropperActive) {
           setIsEyedropperActive(false);
         } else if (openPanel !== null) {
@@ -340,30 +1082,71 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         return;
       }
 
+      const target = e.target as HTMLElement | null;
+      const isFormField =
+        target &&
+        (target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable ||
+          (target.tagName === 'INPUT' &&
+            !['checkbox', 'radio', 'range', 'button'].includes(
+              (target as HTMLInputElement).type
+            )));
+
       if (e.ctrlKey || e.metaKey) {
-        const target = e.target as HTMLElement | null;
-        const isTextInput =
-          target &&
-          (target.tagName === 'TEXTAREA' ||
-            (target.tagName === 'INPUT' &&
-              ['text', 'number', 'search', 'url', 'email'].includes(
-                (target as HTMLInputElement).type
-              )));
-        if (isTextInput) return;
+        if (isFormField) return;
 
         const key = e.key.toLowerCase();
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault();
-          undo();
+          handleUnifiedUndo();
         } else if (key === 'y' || (key === 'z' && e.shiftKey)) {
           e.preventDefault();
-          redo();
+          handleUnifiedRedo();
+        }
+        return;
+      }
+
+      if (isFormField || e.altKey) return;
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'v') {
+        handleSelectPaintTool('none');
+      } else if (lower === 'b') {
+        handleSelectPaintTool('brush');
+      } else if (lower === 'f') {
+        handleSelectPaintTool('fill');
+      } else if (lower === 'l') {
+        handleSelectPaintTool('lasso');
+      } else if (lower === 'i') {
+        handleSelectPaintTool('sample');
+      } else if (lower === 'r') {
+        handleSelectPaintTool('restore');
+      } else if (e.key === '[') {
+        setBrushSize((s) => Math.max(2, s - (s > 20 ? 4 : 2)));
+      } else if (e.key === ']') {
+        setBrushSize((s) => Math.min(120, s + (s >= 20 ? 4 : 2)));
+      } else if (e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        if (idx < inks.length) {
+          setActiveInkIndex(idx);
+          announce(`Active ink: Pass ${idx + 1}`);
         }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isEyedropperActive, openPanel, closePanel, undo, redo]);
+  }, [
+    announce,
+    cancelActiveStroke,
+    closePanel,
+    handleSelectPaintTool,
+    handleUnifiedRedo,
+    handleUnifiedUndo,
+    inks.length,
+    isEyedropperActive,
+    openPanel,
+  ]);
 
   // Handle Save Image download process: encode PNG Blob on demand (baking in mirror flip if active)
   const handleSaveImage = async () => {
@@ -579,18 +1362,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
     setIsEyedropperActive(true);
   };
 
-  const handleSourceClick = (e: MouseEvent<HTMLElement>) => {
+  const handleEyedropperSample = (coord: ImageCoord, sampleSource: 'source' | 'output') => {
     if (!isEyedropperActive) return;
-    const hex = sampleCanvasColor(originalCanvasRef.current, e.clientX, e.clientY, isMirrored);
-    if (hex) {
-      addPinnedColor(hex);
-      setIsEyedropperActive(false);
-    }
-  };
-
-  const handleOutputClick = (e: MouseEvent<HTMLElement>) => {
-    if (!isEyedropperActive) return;
-    const hex = sampleCanvasColor(canvasRef.current, e.clientX, e.clientY, isMirrored);
+    const targetCanvas = sampleSource === 'source' ? originalCanvasRef.current : canvasRef.current;
+    const hex = sampleCanvasAtCoord(targetCanvas, coord, imageSize.width, imageSize.height);
     if (hex) {
       addPinnedColor(hex);
       setIsEyedropperActive(false);
@@ -653,7 +1428,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
   // Keyboard navigation for ARIA tablist (ArrowLeft, ArrowRight, Home, End)
   const handleTabKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    const order: ('canvas' | 'swatches' | 'script')[] = ['canvas', 'swatches', 'script'];
+    const order: ('canvas' | 'swatches' | 'script' | 'review')[] = [
+      'canvas',
+      'swatches',
+      'script',
+      'review',
+    ];
     const currentIdx = order.indexOf(activeTab);
     let nextIdx = -1;
 
@@ -673,6 +1453,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
   const totalPasses = swatches.length || settings.paletteSize;
   const selectedPresetLabel = PRESET_LABELS[selectedPreset] ?? 'Custom';
   const hasSidePanel = openPanel !== null && openPanel !== 'export';
+  const editedPixelCount = revision >= 0 && editHistoryVersion >= 0
+    ? countEditedPixels(editLayerRef.current)
+    : 0;
+  const activeInkColor =
+    inks[activeInkIndex]
+      ? getInkDisplayColor(inks[activeInkIndex], globalAdjustments).hex
+      : '#2563eb';
+  const effectiveCanUndo = editHistoryRef.current.canUndo || canUndo;
+  const effectiveCanRedo = editHistoryRef.current.canRedo || canRedo;
 
   return (
     <div className="w-full max-w-full overflow-clip bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border rounded-xl shadow-md p-3 sm:p-6 my-8 font-sans min-w-0">
@@ -710,10 +1499,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         }
         isEyedropperActive={isEyedropperActive}
         onToggleEyedropper={handleToggleEyedropper}
-        canUndo={canUndo}
-        canRedo={canRedo}
-        onUndo={undo}
-        onRedo={redo}
+        canUndo={effectiveCanUndo}
+        canRedo={effectiveCanRedo}
+        onUndo={handleUnifiedUndo}
+        onRedo={handleUnifiedRedo}
         hasOutput={hasOutput}
         isProcessing={isProcessing}
         saveFeedback={saveFeedback}
@@ -724,6 +1513,14 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
         onImportSettingsJson={() => settingsImportInputRef.current?.click()}
         onCopyCarvingScript={handleCopyCarvingScript}
         onCloseExportMenu={() => closePanel(false)}
+        recipeSlot={
+          <RecipePicker
+            onApplyRecipe={handleApplyRecipe}
+            hasEditsOrOverrides={
+              editedPixelCount > 0 || inks.some((i) => Boolean(i.overrideColor))
+            }
+          />
+        }
       />
 
       <input
@@ -765,6 +1562,60 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             onClick={() => setLoadError(null)}
             aria-label="Dismiss image load error"
             className="px-2 py-0.5 rounded border border-red-500/40 hover:bg-red-500/20 text-[11px] font-semibold shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Screen-reader live region for tool changes, edits, and recipes */}
+      <p role="status" aria-live="polite" className="sr-only">
+        {liveAnnouncement}
+      </p>
+
+      {/* Applied Recipe Banner with Undo */}
+      {appliedRecipeBanner && (
+        <div
+          role="status"
+          className="mb-3 p-2.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-900 dark:text-blue-200 text-xs flex items-center justify-between gap-3"
+        >
+          <span>
+            Applied recipe <strong>{appliedRecipeBanner}</strong>. Your image was kept; any edits or recolors were remapped.
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                undo();
+                setAppliedRecipeBanner(null);
+              }}
+              className="px-2 py-0.5 rounded bg-blue-600 text-white text-[11px] font-semibold hover:bg-blue-700 cursor-pointer"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => setAppliedRecipeBanner(null)}
+              className="px-2 py-0.5 rounded border border-blue-500/40 hover:bg-blue-500/20 text-[11px] font-semibold cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Remap Notification Toast */}
+      {remapToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="mb-3 p-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs flex items-center justify-between gap-3"
+        >
+          <span>{remapToast}</span>
+          <button
+            type="button"
+            onClick={() => setRemapToast(null)}
+            className="px-2 py-0.5 rounded border border-amber-500/40 hover:bg-amber-500/20 text-[11px] font-semibold shrink-0 cursor-pointer"
           >
             Dismiss
           </button>
@@ -849,6 +1700,37 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             >
               Carving Guide
             </button>
+            <button
+              ref={(el) => {
+                tabRefs.current.review = el;
+              }}
+              id={tabReviewId}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'review'}
+              aria-controls={panelReviewId}
+              tabIndex={activeTab === 'review' ? 0 : -1}
+              onClick={() => setActiveTab('review')}
+              onKeyDown={handleTabKeyDown}
+              className={`px-4 py-2 border-b-2 transition-colors shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                activeTab === 'review'
+                  ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
+                  : 'border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text'
+              }`}
+            >
+              <span>Review</span>
+              {contrastResult.flaggedPairs.length > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[10px] font-semibold border ${
+                    contrastResult.flaggedPairs.some((p) => p.severity === 'error')
+                      ? 'bg-red-500/20 text-red-800 dark:text-red-300 border-red-500/40'
+                      : 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border-amber-500/40'
+                  }`}
+                >
+                  {contrastResult.flaggedPairs.length}
+                </span>
+              )}
+            </button>
           </div>
 
           {/* Tab Content Subcomponents */}
@@ -859,6 +1741,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             originalCanvasRef={originalCanvasRef}
             outputCanvasRef={canvasRef}
             rawOutputCanvasRef={rawOutputCanvasRef}
+            overlayCanvasRef={overlayCanvasRef}
+            imageWidth={imageSize.width}
+            imageHeight={imageSize.height}
             splitCompareBase={splitCompareBase}
             onSplitCompareBaseChange={setSplitCompareBase}
             onViewModeChange={setCanvasViewMode}
@@ -873,8 +1758,53 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             isProcessing={isProcessing}
             hasOutput={hasOutput}
             saveFeedback={saveFeedback}
-            onSourceClick={handleSourceClick}
-            onOutputClick={handleOutputClick}
+            onEyedropperSample={handleEyedropperSample}
+            isPaintToolActive={paintTool !== 'none'}
+            toolCursorClass={
+              paintTool === 'brush' || paintTool === 'restore'
+                ? 'cursor-none'
+                : paintTool !== 'none'
+                ? 'cursor-crosshair'
+                : undefined
+            }
+            brushCursor={{
+              diameterPx: brushSize,
+              colorHex: paintTool === 'restore' ? '#ffffff' : activeInkColor,
+              visible: paintTool === 'brush' || paintTool === 'restore',
+            }}
+            onPaintPointerDown={handlePaintPointerDown}
+            onPaintPointerMove={handlePaintPointerMove}
+            onPaintPointerUp={handlePaintPointerUp}
+            onPaintPointerCancel={cancelActiveStroke}
+            aboveCanvas={
+              <>
+                <BrushToolbar
+                  activeTool={paintTool}
+                  onSelectTool={handleSelectPaintTool}
+                  brushSize={brushSize}
+                  onBrushSizeChange={setBrushSize}
+                  edgeAware={edgeAware}
+                  onEdgeAwareChange={setEdgeAware}
+                  showEditedOverlay={showEditedOverlay}
+                  onToggleEditedOverlay={() => setShowEditedOverlay((v) => !v)}
+                  editedPixelCount={editedPixelCount}
+                  onClearAllEdits={handleClearAllEdits}
+                  brushHelpSlot={<HelpTip topic="brush" />}
+                  fillHelpSlot={<HelpTip topic="regionFill" />}
+                />
+                <InkStrip
+                  inks={inks}
+                  globalAdjustments={globalAdjustments}
+                  coverage={smoothingStats?.coverage}
+                  activeInkIndex={activeInkIndex}
+                  onSelectActiveInk={setActiveInkIndex}
+                  onSetInkOverride={setInkOverride}
+                  onRemoveUnusedInks={removeUnusedInks}
+                  editingInkId={editingStripInkId}
+                  onEditingInkIdChange={setEditingStripInkId}
+                />
+              </>
+            }
             onSaveImage={handleSaveImage}
           />
 
@@ -882,13 +1812,21 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             id={panelSwatchesId}
             labelledBy={tabSwatchesId}
             isActive={activeTab === 'swatches'}
+            inks={inks}
             swatches={swatches}
             overprintPlan={overprintPlan}
             coverage={smoothingStats?.coverage}
             currentStep={currentStep}
             nearDuplicatePairs={nearDuplicatePairs}
+            globalAdjustments={globalAdjustments}
+            onGlobalAdjustmentsChange={setGlobalAdjustments}
+            onSetInkOverride={setInkOverride}
+            onResetAllOverrides={resetAllInkOverrides}
+            onSortByLightness={sortInksByLightness}
             onMergeSwatches={handleMergeSwatches}
             onMergeAllNearDuplicates={handleMergeAllNearDuplicates}
+            onReplaceInk={handleReplaceInk}
+            onRemoveUnusedInks={removeUnusedInks}
           />
 
           <CarvingScriptTab
@@ -898,6 +1836,48 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
             swatches={swatches}
             overprintPlan={overprintPlan}
           />
+
+          <div
+            id={panelReviewId}
+            role="tabpanel"
+            aria-labelledby={tabReviewId}
+            hidden={activeTab !== 'review'}
+            className={activeTab === 'review' ? 'space-y-4 min-w-0' : 'hidden'}
+          >
+            <InsightsPanel
+              insights={insights}
+              onAction={handleInsightAction}
+              showSpeckOverlay={showSpeckOverlay}
+            />
+
+            <ContrastPanel
+              result={contrastResult}
+              showContrastOverlay={showContrastOverlay}
+              onToggleContrastOverlay={() => {
+                setShowContrastOverlay((v) => !v);
+                setHighlightedPairKey(null);
+              }}
+              highlightedPairKey={highlightedPairKey}
+              onHighlightPair={(pair: AdjacentContrastPair | null) => {
+                if (!pair) {
+                  setHighlightedPairKey(null);
+                } else {
+                  setHighlightedPairKey(getPairKey(pair.inkA, pair.inkB));
+                  setShowContrastOverlay(true);
+                  setActiveTab('canvas');
+                }
+              }}
+              onMergeBIntoA={(inkA, inkB) => handleReplaceInk(inkB, inkA)}
+              onRecolorInk={(inkIdx) => {
+                const targetInk = inks[inkIdx];
+                if (targetInk) {
+                  setEditingStripInkId(targetInk.id);
+                  setActiveTab('canvas');
+                }
+              }}
+              helpSlot={<HelpTip topic="contrastCheck" />}
+            />
+          </div>
         </div>
 
         {/* Docked Side Panel (right on desktop, normal flow below sticky canvas on mobile) */}
@@ -964,6 +1944,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50">
                   <SliderField
                     label="Max Working Size"
+                    helpSlot={<HelpTip topic="maxDimension" />}
                     value={settings.maxDimension}
                     min={200}
                     max={4068}
@@ -987,8 +1968,9 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
               >
                 <SliderField
                   label="Total Ink Colors (K-Means)"
+                  helpSlot={<HelpTip topic="paletteSize" />}
                   value={settings.paletteSize}
-                  min={3}
+                  min={2}
                   max={30}
                   showNumberInput
                   numberSuffix="Inks"
@@ -1000,12 +1982,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 />
 
                 <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-1.5">
-                  <label
-                    htmlFor={colorSpaceSelectId}
-                    className="block text-xs font-medium text-paper-text dark:text-carbon-text"
-                  >
-                    Color Space
-                  </label>
+                  <span className="inline-flex items-center gap-1">
+                    <label
+                      htmlFor={colorSpaceSelectId}
+                      className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                    >
+                      Color Space
+                    </label>
+                    <HelpTip topic="colorSpace" />
+                  </span>
                   <select
                     id={colorSpaceSelectId}
                     value={settings.colorSpace}
@@ -1028,6 +2013,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-3">
                   <SliderField
                     label="Mother Color Undertone"
+                    helpSlot={<HelpTip topic="motherMix" />}
                     value={settings.motherMix}
                     min={0}
                     max={30}
@@ -1040,6 +2026,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
                   <ColorField
                     label="Mother Color Tint"
+                    helpSlot={<HelpTip topic="motherHex" />}
                     value={settings.motherHex}
                     actionLabel="+ Set Color"
                     activeLabel="Active"
@@ -1062,12 +2049,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 {/* Stage A: Pre-filter */}
                 <div className="space-y-3">
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor={preFilterModeSelectId}
-                      className="block text-xs font-medium text-paper-text dark:text-carbon-text"
-                    >
-                      Pre-filter (CIELAB)
-                    </label>
+                    <span className="inline-flex items-center gap-1">
+                      <label
+                        htmlFor={preFilterModeSelectId}
+                        className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                      >
+                        Pre-filter (CIELAB)
+                      </label>
+                      <HelpTip topic="preFilterMode" />
+                    </span>
                     <select
                       id={preFilterModeSelectId}
                       value={settings.preFilterMode}
@@ -1088,6 +2078,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
                   <SliderField
                     label="Pre-blur"
+                    helpSlot={<HelpTip topic="preFilterRadius" />}
                     value={settings.preFilterRadius}
                     min={1}
                     max={60}
@@ -1109,6 +2100,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 <div className="pt-3 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-4">
                   <SliderField
                     label="Shape Smoothing"
+                    helpSlot={<HelpTip topic="shapeSmoothing" />}
                     value={settings.shapeSmoothing}
                     min={0}
                     max={32}
@@ -1122,6 +2114,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
                   <SliderField
                     label="Smallest Speck"
+                    helpSlot={<HelpTip topic="minIslandArea" />}
                     value={settings.minIslandArea}
                     min={0}
                     max={5000}
@@ -1146,7 +2139,10 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                       className="mt-0.5 w-4 h-4 accent-blue-600 rounded cursor-pointer shrink-0"
                     />
                     <span className="text-xs text-paper-text dark:text-carbon-text leading-snug">
-                      <span className="font-medium block">Protect darkest ink</span>
+                      <span className="font-medium inline-flex items-center gap-1">
+                        <span>Protect darkest ink</span>
+                        <HelpTip topic="protectDarkestInk" />
+                      </span>
                       <span className="text-[11px] text-paper-muted dark:text-carbon-muted">
                         Prevents thin key-line detail in the darkest pass from being smoothed away.
                       </span>
@@ -1212,12 +2208,15 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 {/* Overprint Engine Controls */}
                 <div className="space-y-3">
                   <div className="space-y-1.5">
-                    <label
-                      htmlFor={overprintModeSelectId}
-                      className="block text-xs font-medium text-paper-text dark:text-carbon-text"
-                    >
-                      Overprint Mode
-                    </label>
+                    <span className="inline-flex items-center gap-1">
+                      <label
+                        htmlFor={overprintModeSelectId}
+                        className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+                      >
+                        Overprint Mode
+                      </label>
+                      <HelpTip topic="overprintMode" />
+                    </span>
                     <select
                       id={overprintModeSelectId}
                       value={settings.overprintMode}
@@ -1237,6 +2236,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
                   <SliderField
                     label="Ink Opacity"
+                    helpSlot={<HelpTip topic="inkOpacity" />}
                     value={settings.inkOpacity}
                     min={0}
                     max={100}
@@ -1254,6 +2254,7 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
 
                   <ColorField
                     label="Paper Color"
+                    helpSlot={<HelpTip topic="paperHex" />}
                     value={settings.paperHex}
                     actionLabel="Set Paper"
                     activeLabel="Active"
@@ -1268,11 +2269,12 @@ export const QuantizationStudio: FC<QuantizationStudioProps> = ({ initialImageSr
                 {/* Pinned Target Colors Section */}
                 <div className="pt-4 border-t border-paper-border/50 dark:border-carbon-border/50 space-y-3">
                   <div>
-                    <h4 className="text-xs font-semibold text-paper-text dark:text-carbon-text">
-                      Pinned Target Colors
+                    <h4 className="text-xs font-semibold text-paper-text dark:text-carbon-text inline-flex items-center gap-1">
+                      <span>Pinned Target Colors</span>
+                      <HelpTip topic="pinnedColors" />
                     </h4>
                     <p className="text-[11px] text-paper-muted dark:text-carbon-muted mt-0.5 leading-snug">
-                      Pinned colors lock the <strong>target</strong> final printed appearance you want. In overprint modes, the studio solves the mix ink needed to reach each target.
+                      Pinned colors steer K-Means clustering toward the <strong>target</strong> final printed appearance you want. To repaint an existing ink without re-clustering, click its swatch in the Ink Strip or Swatches tab.
                     </p>
                   </div>
 
