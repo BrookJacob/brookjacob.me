@@ -15,12 +15,12 @@
 import { useState, type FC } from 'react';
 import { StudioProvider } from './quantization/state/StudioProvider';
 import { useStudio } from './quantization/state/useStudio';
-import { FullscreenShell } from './quantization/layout/FullscreenShell';
+import { FullscreenShell } from './studios/shared/FullscreenShell';
 import { StudioHeader } from './quantization/layout/StudioHeader';
 import { ToolRail } from './quantization/layout/ToolRail';
 import { CanvasStage } from './quantization/layout/CanvasStage';
 import { Inspector } from './quantization/layout/Inspector';
-import { useContainerCompact } from './quantization/layout/useContainerCompact';
+import { useContainerCompact } from './studios/shared/useContainerCompact';
 import { ToastHost } from './quantization/overlays/ToastHost';
 import { ExportDialog } from './quantization/overlays/ExportDialog';
 import { CoachMarks } from './quantization/overlays/CoachMarks';
@@ -37,6 +37,7 @@ const QuantizationStudioShell: FC = () => {
   return (
     <FullscreenShell
       isFullscreen={ui.isFullscreen}
+      studioTitle="Quantization Studio"
       returnFocusRef={refs.fullscreenButtonRef}
       onElementChange={setShellEl}
     >

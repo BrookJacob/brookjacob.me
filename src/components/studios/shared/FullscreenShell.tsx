@@ -1,8 +1,8 @@
 /**
  * FullscreenShell
  *
- * Keeps the studio workspace (and its live <canvas> pixel buffers) mounted in a
- * single DOM subtree. Inline mode locks the studio to 80dvh inside the article;
+ * Keeps a studio workspace (and its live <canvas> pixel buffers) mounted in a
+ * single DOM subtree. Inline mode locks the studio to 80dvh inside the page;
  * fullscreen mode expands the same node to cover the viewport, saves/restores
  * scroll position, marks ancestor siblings inert so focus/screen-readers stay
  * inside the overlay, and returns focus to the fullscreen toggle on exit.
@@ -11,6 +11,8 @@ import { useEffect, useRef, type FC, type ReactNode, type RefObject } from 'reac
 
 export interface FullscreenShellProps {
   isFullscreen: boolean;
+  /** Accessible title used for inline and fullscreen dialog aria-label attributes. */
+  studioTitle?: string;
   returnFocusRef?: RefObject<HTMLButtonElement | null>;
   onElementChange?: (el: HTMLDivElement | null) => void;
   children: ReactNode;
@@ -18,6 +20,7 @@ export interface FullscreenShellProps {
 
 export const FullscreenShell: FC<FullscreenShellProps> = ({
   isFullscreen,
+  studioTitle = 'Quantization Studio',
   returnFocusRef,
   onElementChange,
   children,
@@ -86,12 +89,12 @@ export const FullscreenShell: FC<FullscreenShellProps> = ({
       ref={shellRef}
       role={isFullscreen ? 'dialog' : undefined}
       aria-modal={isFullscreen ? true : undefined}
-      aria-label={isFullscreen ? 'Quantization Studio (Full Screen)' : 'Quantization Studio'}
+      aria-label={isFullscreen ? `${studioTitle} (Full Screen)` : studioTitle}
       style={isFullscreen ? { overscrollBehavior: 'contain' } : undefined}
       className={`@container/studio flex flex-col bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-sans overflow-hidden min-w-0 ${
         isFullscreen
           ? 'fixed inset-0 z-50 h-dvh w-dvw rounded-none border-0 m-0'
-          : 'relative w-full max-w-full h-[80dvh] min-h-[480px] max-h-[80dvh] border border-paper-border dark:border-carbon-border rounded-xl shadow-md my-8'
+          : 'relative w-full max-w-full h-[80dvh] min-h-[480px] max-h-[80dvh] border border-paper-border dark:border-carbon-border rounded-xl shadow-md my-6'
       }`}
     >
       {children}

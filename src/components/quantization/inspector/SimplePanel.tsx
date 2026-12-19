@@ -8,10 +8,10 @@
  */
 import { useId, type FC } from 'react';
 import { useStudio } from '../state/useStudio';
-import { SliderField } from '../SliderField';
+import { SliderField } from '../../studios/shared/SliderField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
-import { IconCheck, IconExport } from '../layout/StudioIcons';
+import { IconCheck, IconExport } from '../../studios/shared/StudioIcons';
 import { PassTransport } from '../layout/PassTransport';
 
 export const SimplePanel: FC = () => {

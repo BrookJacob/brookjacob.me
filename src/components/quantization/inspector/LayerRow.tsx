@@ -11,7 +11,7 @@ import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { isValidHexColor, type Ink } from '../../../lib/color';
 import type { NearDuplicatePair } from '../../../lib/colorMath';
-import { IconEye, IconEyeOff, IconMore, IconWarn } from '../layout/StudioIcons';
+import { IconEye, IconEyeOff, IconMore, IconWarn } from '../../studios/shared/StudioIcons';
 
 export interface LayerRowProps {
   ink: Ink;

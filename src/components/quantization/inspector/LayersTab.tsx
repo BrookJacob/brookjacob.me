@@ -22,10 +22,10 @@ import {
 } from '../../../lib/color';
 import { NEAR_DUPLICATE_DELTA_E } from '../../../lib/colorMath';
 import { useStudio } from '../state/useStudio';
-import { SliderField } from '../SliderField';
+import { SliderField } from '../../studios/shared/SliderField';
 import { HelpTip } from '../HelpTip';
 import { LayerRow } from './LayerRow';
-import { IconMore, IconSliders } from '../layout/StudioIcons';
+import { IconMore, IconSliders } from '../../studios/shared/StudioIcons';
 import { PassTransport } from '../layout/PassTransport';
 
 export interface LayersTabProps {

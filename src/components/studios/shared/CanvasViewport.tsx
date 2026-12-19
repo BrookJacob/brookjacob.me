@@ -9,8 +9,8 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react';
-import { clampPan, clientToImageCoords, type ImageCoord } from '../../lib/viewport';
-import type { CanvasViewportHandle } from './state/types';
+import { clampPan, clientToImageCoords, type ImageCoord } from '../../../lib/viewport';
+import type { CanvasViewportHandle } from './types';
 
 export interface CanvasViewportProps {
   /** Base image pixel dimensions (1x label map dimensions) */
@@ -25,6 +25,8 @@ export interface CanvasViewportProps {
   fitToStage?: boolean;
   /** Hide the built-in zoom header row when an external floating ViewHeader controls zoom */
   hideHeader?: boolean;
+  /** Use nearest-neighbor pixelated scaling when zoom >= PIXELATED_ZOOM_THRESHOLD (default: true). */
+  pixelatedZoom?: boolean;
   /** Optional imperative handle exposing zoomIn / zoomOut / resetZoom */
   apiRef?: MutableRefObject<CanvasViewportHandle | null>;
   /** Optional cursor class override when a tool is active */
@@ -64,6 +66,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   isZoomToolActive = false,
   fitToStage = false,
   hideHeader = false,
+  pixelatedZoom = true,
   apiRef,
   toolCursorClass,
   brushCursor,
@@ -267,13 +270,12 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     };
   }, [apiRef, handleResetZoom, handleZoomIn, handleZoomOut]);
 
-  // Native non-passive wheel & two-finger touch pinch/pan listeners
+  // Native non-passive wheel & two-finger touch pinch/pan listeners (cursor-anchored)
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
-      // Allow normal page scroll unless zoomed in or ctrl/meta pinch or wheel over canvas
       e.preventDefault();
       let delta = e.deltaY;
       if (e.deltaMode === 1) delta *= 16;
@@ -467,7 +469,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     }
 
     if (isToolInteractive && onToolPointerMove) {
-      // Process coalesced events when available for smooth gap-free brush strokes
       const nativeEvent = e.nativeEvent as PointerEvent;
       const coalesced =
         typeof nativeEvent.getCoalescedEvents === 'function'
@@ -505,7 +506,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     }
   };
 
-  // Compute CSS pixel diameter of the brush cursor from image-pixel brush size
   const brushScreenDiameter =
     brushCursor && imageWidth > 0 && baseCssSize.width > 0
       ? Math.max(4, (brushCursor.diameterPx / imageWidth) * baseCssSize.width * zoom)
@@ -523,7 +523,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     ? 'cursor-grab'
     : toolCursorClass ?? '';
 
-  // Compute exact fitted content box preserving aspect ratio inside stage bounds
   const safeImgW = imageWidth > 0 ? imageWidth : 600;
   const safeImgH = imageHeight > 0 ? imageHeight : 400;
   const fitScale = fitToStage
@@ -536,15 +535,15 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       }
     : undefined;
 
+  const usePixelated = pixelatedZoom && zoom >= PIXELATED_ZOOM_THRESHOLD;
+
   return (
     <div className={fitToStage ? 'flex flex-col flex-1 min-h-0 min-w-0 h-full' : 'min-w-0'}>
-      {/* Viewport Header Row */}
       {!hideHeader && (
         <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
           <div className="flex flex-wrap items-center gap-2 min-w-0">{headerLeft}</div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Zoom Controls (1x - 8x) */}
             <div
               role="group"
               aria-label="Canvas Zoom Controls"
@@ -566,7 +565,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
                 disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
                 aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
                 title={
-                  zoom >= PIXELATED_ZOOM_THRESHOLD
+                  usePixelated
                     ? 'Reset zoom to 100% (Nearest-neighbor crisp pixel sampling active)'
                     : 'Reset zoom to 100%'
                 }
@@ -591,7 +590,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         </div>
       )}
 
-      {/* Interactive Zoom/Pan Stage */}
       <div
         ref={stageRef}
         onPointerDown={handlePointerDown}
@@ -606,14 +604,14 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
             : 'rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 p-2'
         } ${cursorClass}`}
       >
-        {/* Transformed Content Wrapper (2D transform without will-change so nearest-neighbor sampling stays crisp) */}
+        {/* Transformed Content Wrapper (GPU transform — zero image re-resampling on wheel/pan) */}
         <div
           ref={contentRef}
           style={{
             ...fittedStyle,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
-            imageRendering: zoom >= PIXELATED_ZOOM_THRESHOLD ? 'pixelated' : 'auto',
+            imageRendering: usePixelated ? 'pixelated' : 'auto',
           }}
           className={`relative flex items-center justify-center ${
             fitToStage ? 'shrink-0' : 'w-full max-w-full'
@@ -622,7 +620,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           {children}
         </div>
 
-        {/* Circular Brush Cursor Outline */}
         {brushCursor?.visible && hoverClient && !isSpaceHeld && !isPanning && (
           <div
             aria-hidden="true"

@@ -21,7 +21,7 @@ import {
   IconPan,
   IconRestore,
   IconZoom,
-} from './StudioIcons';
+} from '../../studios/shared/StudioIcons';
 
 interface ToolDef {
   id: RailTool;

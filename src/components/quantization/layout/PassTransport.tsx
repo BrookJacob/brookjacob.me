@@ -6,7 +6,7 @@
  */
 import type { FC } from 'react';
 import { useStudio } from '../state/useStudio';
-import { IconPause, IconPlay, IconStepBack, IconStepForward } from './StudioIcons';
+import { IconPause, IconPlay, IconStepBack, IconStepForward } from '../../studios/shared/StudioIcons';
 
 export interface PassTransportProps {
   showLabel?: boolean;

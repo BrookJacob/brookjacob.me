@@ -12,7 +12,7 @@ import * as Toggle from '@radix-ui/react-toggle';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useStudio } from '../state/useStudio';
 import type { CanvasViewMode, SplitCompareBase } from '../state/types';
-import { IconFit, IconMirror } from './StudioIcons';
+import { IconFit, IconMirror } from '../../studios/shared/StudioIcons';
 
 export const ViewHeader: FC = () => {
   const { refs, snapshot, view } = useStudio();

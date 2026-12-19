@@ -14,7 +14,7 @@ import type { ColorSpaceMode } from '../../../lib/colorMath';
 import type { OverprintMode } from '../../../lib/overprint';
 import type { PreFilterMode } from '../../../lib/prefilter';
 import { useStudio } from '../state/useStudio';
-import { SliderField } from '../SliderField';
+import { SliderField } from '../../studios/shared/SliderField';
 import { ColorField } from '../ColorField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';

@@ -6,7 +6,7 @@
  * localStorage; Simple/Pro mode itself is never persisted.
  */
 import { useEffect, useState, type FC } from 'react';
-import { IconClose } from '../layout/StudioIcons';
+import { IconClose } from '../../studios/shared/StudioIcons';
 
 const STORAGE_KEY = 'quantization-studio:coach-dismissed:v1';
 

@@ -196,7 +196,7 @@ export const BottomSheet: FC<BottomSheetProps> = ({
 
   return (
     <>
-      {/* Subtle scrim only when sheet is at full detent so tapping outside collapses to half */}
+      {/* Subtle scrim only when sheet is at full detent so tapping outside collapses */}
       {snap === 'full' && (
         <div
           aria-hidden="true"
