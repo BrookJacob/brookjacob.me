@@ -1,0 +1,85 @@
+---
+/**
+ * RGB Dot Matrix Studio Page (/code/studios/rgb-dot-matrix -> developer.brookjacob.studio/studios/rgb-dot-matrix)
+ *
+ * Full-width workspace for the TypeScript + Web Worker RGB Dot Matrix generator
+ * with integral-image averaging, sub-pixel radii, optimal quadrant placement,
+ * additive blending preview, and press-ready DPI/1-bit/SVG plate exports.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { RgbDotMatrixStudio } from '../../../components/RgbDotMatrixStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>RGB Dot Matrix Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Generate sub-pixel RGB halftone dot grids with integral-image averaging, quadrant placement, additive preview, and screen-printing film plates (DPI PNG, 1-bit B&W, and vector SVG)."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="rgb-dot-matrix" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Halftone &amp; Screen-Printing Tool
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          RGB Dot Matrix Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Convert images into sub-pixel RGB dot grids processed off the main thread, inspect individual separations or film plates, and export press-ready PNGs (with embedded DPI &amp; optional 1-bit B&amp;W) or lossless vector SVGs with registration marks.
+        </p>
+      </header>
+
+      <RgbDotMatrixStudio client:load />
+
+      <!-- Compact Technical & Screen-Printing Notes -->
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Clean Integral-Image Sampling
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Per-cell and quadrant averages run in O(1) via a <code class="font-mono">Float64Array</code> summed-area table inside a Web Worker. Continuous <code class="font-mono">Float32Array</code> dot radii eliminate pixel stair-stepping, and <code class="font-mono">Min Dot Radius = 0</code> keeps pure black dot-free.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Triangle vs. Sub-sample Placement
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            <strong>Triangle</strong> mode anchors R, G, and B at top-left, top-right, and bottom-left corners. <strong>Sub-sample</strong> mode evaluates all 24 distinct 3-of-4 quadrant assignments to place each channel where it dominates most — never piling onto the cell center — and consistently respects <strong>Scale Factor</strong>.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Press-Ready Film Plates
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Plates render directly from pure dot geometry at solid opacity (never extracting composite color channels). Export at physical dimensions and DPI with corner/center registration marks, 1-bit B&amp;W thresholded PNG, or DPI-independent vector SVG for crisp emulsion exposures.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>

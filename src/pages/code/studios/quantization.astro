@@ -1,0 +1,61 @@
+---
+/**
+ * Quantization Studio Page (/code/studios/quantization -> developer.brookjacob.studio/studios/quantization)
+ *
+ * Full-width workspace for the reduction linocut quantization simulator.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { QuantizationStudio } from '../../../components/QuantizationStudio';
+import { getPrintUrl } from '../../../lib/urls';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Quantization Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Interactive reduction linocut studio for K-Means palette quantization, mother-color undertones, pass accumulation, and automated carving instructions."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="quantization" />
+
+      <header class="mb-2 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+        <div>
+          <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+            Computational Printmaking
+          </span>
+          <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+            Quantization Studio
+          </h1>
+          <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+            Upload artwork or test sample studies to build discrete reduction linocut ink layers, inspect contrast warnings, and export carving guides.
+          </p>
+        </div>
+
+        <p class="text-xs font-mono text-purple-700 dark:text-purple-300 px-3 py-2 rounded-lg border border-purple-500/30 bg-purple-500/10 max-w-md m-0">
+          Tip: Switch to <strong>Pro → Adjust → Palette</strong> and pick <strong>Serendipitous False CIELAB</strong> to recreate the palette from{' '}
+          <a href={getPrintUrl('view-from-a-distance')} class="underline font-semibold">View From A Distance</a>.
+        </p>
+      </header>
+
+      <QuantizationStudio client:load />
+    </main>
+
+    <Footer />
+  </body>
+</html>

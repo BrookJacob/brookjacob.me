@@ -1,0 +1,104 @@
+---
+/**
+ * Interactive Studios Hub (/code/studios -> developer.brookjacob.studio/studios)
+ *
+ * Directory of computational printmaking and image-processing browser studios.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import { STUDIOS } from '../../../components/studios/studioRegistry';
+import { DOMAINS, getStudioUrl } from '../../../lib/urls';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Interactive Studios — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Browser-based computational printmaking studios by Jacob Brook: Reduction Linocut Quantization Studio and RGB Dot Matrix Studio."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-6xl w-full mx-auto px-4 sm:px-6 py-12">
+      <div class="mb-6">
+        <a
+          href={DOMAINS.code}
+          class="inline-flex items-center gap-2 text-xs font-semibold uppercase tracking-wider font-mono text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text transition-colors"
+        >
+          &larr; Developer Showcase
+        </a>
+      </div>
+
+      <header class="border-b border-paper-border dark:border-carbon-border pb-8 mb-10">
+        <span class="text-xs uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400 font-mono">
+          Computational Printmaking Lab
+        </span>
+        <h1 class="font-serif text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.12] tracking-tight text-paper-text dark:text-carbon-text mt-3">
+          Interactive Studios
+        </h1>
+        <p class="text-base sm:text-lg text-paper-muted dark:text-carbon-muted mt-3 max-w-2xl font-serif leading-relaxed">
+          Standalone client-side tools built with TypeScript, HTML5 Canvas, and Web Workers. Everything runs locally in your browser — no uploads leave your device.
+        </p>
+      </header>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-8">
+        {STUDIOS.map((studio) => (
+          <article class="flex flex-col p-6 sm:p-8 rounded-xl bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border focus-tech transition-all">
+            <span class="text-[11px] font-mono uppercase tracking-widest text-blue-600 dark:text-blue-400 font-semibold">
+              Browser Studio
+            </span>
+            <h2 class="font-serif text-2xl font-bold text-paper-text dark:text-carbon-text mt-2">
+              <a href={getStudioUrl(studio.slug)} class="hover:text-blue-600 dark:hover:text-blue-400 transition-colors">
+                {studio.title}
+              </a>
+            </h2>
+            <p class="text-sm text-paper-muted dark:text-carbon-muted mt-3 leading-relaxed font-serif flex-grow">
+              {studio.tagline}
+            </p>
+            <p class="text-xs font-mono text-paper-muted dark:text-carbon-muted mt-4 pt-4 border-t border-paper-border/60 dark:border-carbon-border/60">
+              {studio.outputSummary}
+            </p>
+
+            <div class="flex flex-wrap gap-1.5 mt-4">
+              {studio.techTags.map((tag) => (
+                <span class="text-[11px] font-mono px-2 py-0.5 rounded bg-paper-border/30 dark:bg-carbon-border/30 border border-paper-border/60 dark:border-carbon-border/60 text-paper-text dark:text-carbon-text">
+                  {tag}
+                </span>
+              ))}
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 mt-6">
+              <a
+                href={getStudioUrl(studio.slug)}
+                class="px-4 py-2 rounded-lg text-xs font-semibold bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg hover:opacity-90 transition-opacity"
+              >
+                Launch Studio &rarr;
+              </a>
+              {studio.caseStudyPath && (
+                <a
+                  href={studio.caseStudyPath}
+                  class="px-3 py-2 rounded-lg text-xs font-semibold border border-paper-border dark:border-carbon-border text-paper-text dark:text-carbon-text hover:border-blue-500/50 transition-colors"
+                >
+                  Read Case Study
+                </a>
+              )}
+            </div>
+          </article>
+        ))}
+      </div>
+    </main>
+
+    <Footer />
+  </body>
+</html>
