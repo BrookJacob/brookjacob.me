@@ -53,28 +53,28 @@ import '../../../styles/global.css';
       <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
         <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
           <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
-            Clean Integral-Image Sampling
+            Spectral Kubelka-Munk Ink Physics
           </h2>
           <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
-            Per-cell and quadrant averages run in O(1) via a <code class="font-mono">Float64Array</code> summed-area table inside a Web Worker. Continuous <code class="font-mono">Float32Array</code> dot radii eliminate pixel stair-stepping, and <code class="font-mono">Min Dot Radius = 0</code> keeps pure black dot-free.
+            Substrates and inks are upsampled to 16-band visible spectra (400–700 nm). <strong>CMYK</strong> uses transparent Beer-Lambert glaze optics (cyan + yellow produces true green), while <strong>RGB</strong> uses opaque Kubelka-Munk hiding layers with an optional choked <strong>White Underbase</strong> plate for dark stock.
           </p>
         </div>
 
         <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
           <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
-            Triangle vs. Sub-sample Placement
+            Area-Linear Halftones &amp; Mesh Preflight
           </h2>
           <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
-            <strong>Triangle</strong> mode anchors R, G, and B at top-left, top-right, and bottom-left corners. <strong>Sub-sample</strong> mode evaluates all 24 distinct 3-of-4 quadrant assignments to place each channel where it dominates most — never piling onto the cell center — and consistently respects <strong>Scale Factor</strong>.
+            Area-linear sizing (<code class="font-mono">r ∝ √tone</code>) keeps tonal density linear, paired with parabolic dot-gain pullback, rotated classic rosette angles, elliptical dots, and deterministic jitter. Select your <strong>110–355 mesh</strong> and print width for live LPI and sub-printable dot warnings.
           </p>
         </div>
 
         <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
           <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
-            Press-Ready Film Plates
+            Press-Ready Transparency Films
           </h2>
           <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
-            Plates render directly from pure dot geometry at solid opacity (never extracting composite color channels). Export at physical dimensions and DPI with corner/center registration marks, 1-bit B&amp;W thresholded PNG, or DPI-independent vector SVG for crisp emulsion exposures.
+            Export centered on <strong>Letter</strong>, <strong>Tabloid</strong>, or <strong>13×19&quot; Super B</strong> film sheets with optional horizontal mirroring for emulsion contact, staggered plate labels for light-table stacking, a 10–100% exposure step wedge, trap/choke control, 1-bit B&amp;W PNG, and lossless vector SVG.
           </p>
         </div>
       </section>

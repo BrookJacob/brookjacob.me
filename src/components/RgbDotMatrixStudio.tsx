@@ -1,11 +1,9 @@
 /**
  * RgbDotMatrixStudio Component
  *
- * Interactive browser studio replacing `RGB Dot Matrix/main.py` with zero
- * module-level globals, an O(1) integral-image Web Worker, sub-pixel float
- * dot geometry, spacing-aware overlap guards, optimal 3-quadrant sub-sample
- * placement, additive preview blending, GPU cursor-anchored zoom, and
- * press-ready DPI/1-bit/SVG plate export with registration marks.
+ * Interactive screen-printing halftone studio matching Quantization Studio's
+ * shell, toolbar, floating ViewHeader, responsive BottomSheet, GPU wheel/pinch
+ * zoom, and keyboard shortcuts.
  */
 import {
   useCallback,
@@ -18,15 +16,17 @@ import {
 } from 'react';
 import * as Toast from '@radix-ui/react-toast';
 import {
-  DEFAULT_RGB_DOT_MATRIX_PARAMS,
+  DEFAULT_HALFTONE_PARAMS,
   clampRadiusParams,
+  getChannelOrder,
   renderCompositeToCanvas,
   renderPlatesContactSheetToCanvas,
   renderSingleChannelToCanvas,
+  type ChannelKey,
   type DotMatrixResult,
   type DotViewMode,
+  type HalftoneParams,
   type PlatePolarity,
-  type RgbDotMatrixParams,
 } from '../lib/rgbDotMatrix';
 import { useRgbDotMatrixWorker } from '../hooks/useRgbDotMatrixWorker';
 import { FullscreenShell } from './studios/shared/FullscreenShell';
@@ -36,6 +36,7 @@ import { useStudioImageSource } from './studios/shared/useStudioImageSource';
 import { IconClose } from './studios/shared/StudioIcons';
 import type { CanvasViewportHandle } from './studios/shared/types';
 import { DotMatrixHeader } from './rgb-dot-matrix/DotMatrixHeader';
+import { DotMatrixToolRail, type DotMatrixRailTool } from './rgb-dot-matrix/DotMatrixToolRail';
 import { DotMatrixViewBar, type StageCompareMode } from './rgb-dot-matrix/DotMatrixViewBar';
 import { DotMatrixInspector } from './rgb-dot-matrix/DotMatrixInspector';
 import { DotMatrixExportDialog } from './rgb-dot-matrix/DotMatrixExportDialog';
@@ -50,30 +51,16 @@ interface StudioNotice {
   variant: 'info' | 'error';
 }
 
-function areParamsDefault(p: RgbDotMatrixParams): boolean {
-  const d = DEFAULT_RGB_DOT_MATRIX_PARAMS;
-  return (
-    p.gridSpacing === d.gridSpacing &&
-    p.scaleFactor === d.scaleFactor &&
-    p.minRadius === d.minRadius &&
-    p.maxRadius === d.maxRadius &&
-    p.allowOverlap === d.allowOverlap &&
-    p.gamma === d.gamma &&
-    p.dotShape === d.dotShape &&
-    p.samplingMode === d.samplingMode &&
-    p.subsampleEnabled === d.subsampleEnabled &&
-    p.alphaEnabled === d.alphaEnabled &&
-    p.opacityPercent === d.opacityPercent &&
-    p.blendMode === d.blendMode
-  );
-}
+const PIXELATED_THRESHOLD = 2.5;
 
 export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSrc }) => {
-  const [params, setParams] = useState<RgbDotMatrixParams>(DEFAULT_RGB_DOT_MATRIX_PARAMS);
+  const [params, setParams] = useState<HalftoneParams>(DEFAULT_HALFTONE_PARAMS);
   const [viewMode, setViewMode] = useState<DotViewMode>('composite');
   const [compareMode, setCompareMode] = useState<StageCompareMode>('output');
+  const [activeRailTool, setActiveRailTool] = useState<DotMatrixRailTool>('pan');
+  const [isMirrored, setIsMirrored] = useState<boolean>(false);
   const [platePolarity, setPlatePolarity] = useState<PlatePolarity>('positive');
-  const [maxDimension, setMaxDimension] = useState<number>(1000);
+  const [maxDimension, setMaxDimension] = useState<number>(800);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
   const [isPixelatedZoom, setIsPixelatedZoom] = useState<boolean>(false);
@@ -92,13 +79,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   const viewportApiRef = useRef<CanvasViewportHandle | null>(null);
   const innerStageRef = useRef<HTMLDivElement>(null);
   const noticeIdRef = useRef<number>(1);
-
-  // Per-instance reusable offscreen channel layer pool (zero module-level globals)
-  const layerPoolRef = useRef<{
-    r: HTMLCanvasElement;
-    g: HTMLCanvasElement;
-    b: HTMLCanvasElement;
-  } | null>(null);
+  const layerPoolRef = useRef<Partial<Record<ChannelKey, HTMLCanvasElement>>>({});
 
   const isCompact = useContainerCompact(shellEl);
 
@@ -125,28 +106,64 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     }
   }, [image.loadError, image.setLoadError, notify]);
 
+  const channelOrder = useMemo(
+    () => getChannelOrder(params.colorModel, params.whiteUnderbase),
+    [params.colorModel, params.whiteUnderbase]
+  );
+
+  // Reset single-channel view to composite if that channel no longer exists after model switch
+  useEffect(() => {
+    if (viewMode !== 'composite' && viewMode !== 'plates' && !channelOrder.includes(viewMode)) {
+      setViewMode('composite');
+    }
+  }, [channelOrder, viewMode]);
+
   const geometryParams = useMemo(
     () => ({
+      colorModel: params.colorModel,
       gridSpacing: params.gridSpacing,
       scaleFactor: params.scaleFactor,
       minRadius: params.minRadius,
       maxRadius: params.maxRadius,
       allowOverlap: params.allowOverlap,
       gamma: params.gamma,
+      halftoneCurve: params.halftoneCurve,
+      dotGainPercent: params.dotGainPercent,
       dotShape: params.dotShape,
       samplingMode: params.samplingMode,
-      subsampleEnabled: params.subsampleEnabled,
+      placementMode: params.placementMode,
+      jitterPercent: params.jitterPercent,
+      angles: params.angles,
+      gcrAmount: params.gcrAmount,
+      whiteUnderbase: params.whiteUnderbase,
+      underbaseChokeMm: params.underbaseChokeMm,
+      trapChokeMm: params.trapChokeMm,
+      meshCount: params.meshCount,
+      printWidthIn: params.printWidthIn,
+      minDotPolicy: params.minDotPolicy,
     }),
     [
+      params.colorModel,
       params.gridSpacing,
       params.scaleFactor,
       params.minRadius,
       params.maxRadius,
       params.allowOverlap,
       params.gamma,
+      params.halftoneCurve,
+      params.dotGainPercent,
       params.dotShape,
       params.samplingMode,
-      params.subsampleEnabled,
+      params.placementMode,
+      params.jitterPercent,
+      params.angles,
+      params.gcrAmount,
+      params.whiteUnderbase,
+      params.underbaseChokeMm,
+      params.trapChokeMm,
+      params.meshCount,
+      params.printWidthIn,
+      params.minDotPolicy,
     ]
   );
 
@@ -156,46 +173,82 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     geometryParams,
   });
 
-  // Fast-tier repaint: reuses cached Float32Array geometry with zero re-sampling
+  // Fast-tier repaint reusing cached Float32Array geometry
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result) return;
 
     if (viewMode === 'composite') {
-      if (!layerPoolRef.current) {
-        layerPoolRef.current = {
-          r: document.createElement('canvas'),
-          g: document.createElement('canvas'),
-          b: document.createElement('canvas'),
-        };
-      }
       renderCompositeToCanvas(canvas, result, {
+        blendMode: params.blendMode,
+        substrateHex: params.substrateHex,
+        inkColors: params.inkColors,
+        inkThickness: params.inkThickness,
         alphaEnabled: params.alphaEnabled,
         opacityPercent: params.opacityPercent,
-        blendMode: params.blendMode,
         layerPool: layerPoolRef.current,
       });
     } else if (viewMode === 'plates') {
       renderPlatesContactSheetToCanvas(canvas, result, platePolarity);
     } else {
-      renderSingleChannelToCanvas(canvas, result, viewMode);
+      renderSingleChannelToCanvas(
+        canvas,
+        result,
+        viewMode,
+        params.inkColors[viewMode],
+        params.substrateHex
+      );
     }
     setHasOutput(true);
-  }, [result, viewMode, platePolarity, params.alphaEnabled, params.opacityPercent, params.blendMode]);
+  }, [
+    result,
+    viewMode,
+    platePolarity,
+    params.blendMode,
+    params.substrateHex,
+    params.inkColors,
+    params.inkThickness,
+    params.alphaEnabled,
+    params.opacityPercent,
+  ]);
 
-  // Escape exits fullscreen when export dialog isn't open
+  // Keyboard shortcuts matching Quantization Studio (V, Z, +, -, 0, Esc)
   useEffect(() => {
-    if (!isFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !isExportOpen) {
+      if (isExportOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (e.key === 'Escape' && isFullscreen) {
         setIsFullscreen(false);
+      } else if (e.key === 'v' || e.key === 'V') {
+        setActiveRailTool('pan');
+      } else if (e.key === 'z' || e.key === 'Z') {
+        setActiveRailTool('zoom');
+      } else if (e.key === '+' || e.key === '=') {
+        e.preventDefault();
+        viewportApiRef.current?.zoomIn();
+      } else if (e.key === '-') {
+        e.preventDefault();
+        viewportApiRef.current?.zoomOut();
+      } else if (e.key === '0') {
+        e.preventDefault();
+        viewportApiRef.current?.resetZoom();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, isExportOpen]);
 
-  const handleParamsChange = useCallback((patch: Partial<RgbDotMatrixParams>) => {
+  const handleParamsChange = useCallback((patch: Partial<HalftoneParams>) => {
     setParams((prev) => {
       const next = { ...prev, ...patch };
       const clamped = clampRadiusParams(
@@ -213,9 +266,10 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   }, []);
 
   const handleReset = useCallback(() => {
-    setParams(DEFAULT_RGB_DOT_MATRIX_PARAMS);
+    setParams(DEFAULT_HALFTONE_PARAMS);
     setPlatePolarity('positive');
-    setLiveAnnouncement('Reset dot matrix parameters to defaults.');
+    setIsMirrored(false);
+    setLiveAnnouncement('Reset halftone parameters to defaults.');
   }, []);
 
   const handleResolveExportResult = useCallback(
@@ -256,19 +310,27 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     setIsDraggingSplit(false);
   };
 
-  // Match viewport fitted aspect ratio to the active output (contact sheet is ~3x wide)
-  const viewportWidth =
-    viewMode === 'plates' && result ? result.width * 3 + Math.max(12, Math.round(result.width * 0.03)) * 4 : image.workingSize.width;
-  const viewportHeight =
-    viewMode === 'plates' && result
-      ? result.height + Math.max(24, Math.round(result.height * 0.07)) + Math.max(12, Math.round(result.width * 0.03)) * 2
-      : image.workingSize.height;
+  const isDefault = JSON.stringify(params) === JSON.stringify(DEFAULT_HALFTONE_PARAMS) && platePolarity === 'positive';
+
+  // Match viewport fitted box to contact sheet dimensions when in Plates view
+  let viewportWidth = image.workingSize.width;
+  let viewportHeight = image.workingSize.height;
+  if (viewMode === 'plates' && result) {
+    const count = result.channelOrder.length;
+    const cols = count === 4 ? 2 : count;
+    const rows = Math.ceil(count / cols);
+    const gap = Math.max(12, Math.round(result.width * 0.03));
+    const headerH = Math.max(24, Math.round(result.height * 0.07));
+    viewportWidth = result.width * cols + gap * (cols + 1);
+    viewportHeight = (result.height + headerH) * rows + gap * (rows + 1);
+  }
 
   const isSourceVisible =
     compareMode === 'source' || (compareMode === 'split' && viewMode !== 'plates');
   const isOutputVisible = compareMode === 'output' || (compareMode === 'split' && viewMode !== 'plates');
   const isSplitActive = compareMode === 'split' && viewMode !== 'plates' && hasOutput;
-  const imageRendering = isPixelatedZoom && viewportZoom >= 1.5 ? ('pixelated' as const) : ('auto' as const);
+  const imageRendering =
+    isPixelatedZoom && viewportZoom >= PIXELATED_THRESHOLD ? ('pixelated' as const) : ('auto' as const);
 
   return (
     <Toast.Provider swipeDirection="right" duration={5000}>
@@ -293,7 +355,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
 
         <DotMatrixHeader
           isProcessing={isProcessing}
-          isDefaultParams={areParamsDefault(params) && platePolarity === 'positive'}
+          isDefaultParams={isDefault}
           isFullscreen={isFullscreen}
           isExportOpen={isExportOpen}
           fullscreenButtonRef={fullscreenButtonRef}
@@ -309,6 +371,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           params={params}
           platePolarity={platePolarity}
           onPlatePolarityChange={setPlatePolarity}
+          onPrintWidthInChange={(printWidthIn) => handleParamsChange({ printWidthIn })}
           result={result}
           nativeSize={image.nativeSize}
           isDownscaled={image.isDownscaled}
@@ -316,21 +379,31 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           onNotify={notify}
         />
 
+        {/* Main Workspace: Tool Rail + Canvas Stage + Inspector (BottomSheet when compact) */}
         <div className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
-          {/* Canvas Stage */}
+          <DotMatrixToolRail
+            orientation="vertical"
+            activeTool={activeRailTool}
+            onSelectTool={setActiveRailTool}
+            className="hidden @2xl/studio:flex"
+          />
+
           <section
-            aria-label="RGB dot matrix canvas"
+            aria-label="Halftone canvas stage"
             className={`relative flex flex-col flex-1 min-w-0 min-h-[200px] h-full bg-paper-border/20 dark:bg-carbon-border/25 overflow-hidden ${
               isCompact ? 'pb-[56px]' : ''
             }`}
           >
             <DotMatrixViewBar
+              channelOrder={channelOrder}
               viewMode={viewMode}
               compareMode={compareMode}
+              isMirrored={isMirrored}
               isPixelatedZoom={isPixelatedZoom}
               zoom={viewportZoom}
               onViewModeChange={setViewMode}
               onCompareModeChange={setCompareMode}
+              onMirroredChange={setIsMirrored}
               onPixelatedZoomChange={setIsPixelatedZoom}
               onZoomIn={() => viewportApiRef.current?.zoomIn()}
               onZoomOut={() => viewportApiRef.current?.zoomOut()}
@@ -341,26 +414,26 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
               <CanvasViewport
                 imageWidth={viewportWidth}
                 imageHeight={viewportHeight}
-                isMirrored={false}
+                isMirrored={isMirrored}
                 isToolInteractive={false}
+                isZoomToolActive={activeRailTool === 'zoom'}
                 fitToStage
                 hideHeader
                 pixelatedZoom={isPixelatedZoom}
+                pixelatedThreshold={PIXELATED_THRESHOLD}
                 apiRef={viewportApiRef}
                 onZoomChange={setViewportZoom}
               >
                 <div ref={innerStageRef} className="relative w-full h-full flex items-center justify-center">
-                  {/* Source canvas (always kept mounted for pixel sampling) */}
                   <canvas
                     ref={sourceCanvasRef}
                     style={{ imageRendering }}
                     aria-label="Source image"
                     className={`w-full h-full rounded-md shadow-sm ${
-                      isSourceVisible ? 'block' : 'hidden'
-                    }`}
+                      isMirrored ? '-scale-x-100' : ''
+                    } ${isSourceVisible ? 'block' : 'hidden'}`}
                   />
 
-                  {/* Output canvas */}
                   <div
                     className={
                       isSplitActive
@@ -378,19 +451,20 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
                     <canvas
                       ref={outputCanvasRef}
                       style={{ imageRendering }}
-                      aria-label={`RGB Dot Matrix output — ${viewMode} view`}
-                      className={`w-full h-full rounded-md shadow-sm ${hasOutput ? 'block' : 'hidden'}`}
+                      aria-label={`Halftone output — ${viewMode} view`}
+                      className={`w-full h-full rounded-md shadow-sm ${
+                        isMirrored ? '-scale-x-100' : ''
+                      } ${hasOutput ? 'block' : 'hidden'}`}
                     />
                   </div>
 
-                  {/* Split divider */}
                   {isSplitActive && (
                     <>
                       <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
                         Source
                       </span>
                       <span className="absolute bottom-2 right-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
-                        {viewMode === 'composite' ? 'Dot Matrix' : `${viewMode.toUpperCase()} Channel`}
+                        {viewMode === 'composite' ? params.colorModel.toUpperCase() : viewMode.toUpperCase()}
                       </span>
                       <div
                         role="slider"
@@ -428,16 +502,17 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
                         className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin"
                         aria-hidden="true"
                       />
-                      <span>Generating dot matrix…</span>
+                      <span>Separating halftone plates…</span>
                     </div>
                   )}
                 </div>
               </CanvasViewport>
 
-              {/* Subtle bottom-left metrics pill */}
               {result && (
                 <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                  {result.width}×{result.height} · {result.cellCount.toLocaleString()} cells ·{' '}
+                  {params.colorModel.toUpperCase()}
+                  {params.whiteUnderbase && params.colorModel === 'rgb' ? '+W' : ''} ·{' '}
+                  {result.preflight.effectiveLpi.toFixed(0)} LPI ·{' '}
                   {result.activeDotCount.toLocaleString()} dots
                 </div>
               )}
@@ -449,10 +524,12 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
             params={params}
             platePolarity={platePolarity}
             selectedPreset={image.selectedPreset}
+            selectedPresetLabel={image.selectedPresetLabel}
             maxDimension={maxDimension}
             nativeSize={image.nativeSize}
             workingSize={image.workingSize}
-            cellCount={result?.cellCount ?? 0}
+            channelOrder={channelOrder}
+            preflight={result?.preflight ?? null}
             activeDotCount={result?.activeDotCount ?? 0}
             onParamsChange={handleParamsChange}
             onPlatePolarityChange={setPlatePolarity}
@@ -462,7 +539,14 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           />
         </div>
 
-        {/* Floating Radix Toasts */}
+        {/* Mobile / Narrow Bottom Tool Bar */}
+        <DotMatrixToolRail
+          orientation="horizontal"
+          activeTool={activeRailTool}
+          onSelectTool={setActiveRailTool}
+          className="flex @2xl/studio:hidden"
+        />
+
         {notices.map((notice) => (
           <Toast.Root
             key={notice.id}
