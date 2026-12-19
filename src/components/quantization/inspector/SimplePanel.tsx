@@ -14,7 +14,7 @@ import { HelpTip } from '../HelpTip';
 import { IconCheck, IconExport } from '../layout/StudioIcons';
 
 export const SimplePanel: FC = () => {
-  const { snapshot, history, passes, image, worker, io } = useStudio();
+  const { snapshot, history, passes, ui, image, worker, io } = useStudio();
   const { settings, setPaletteSize, handleApplyRecipe } = snapshot;
   const { swatches, overprintPlan, hasOutput, isProcessing } = worker;
   const presetSelectId = useId();
@@ -144,7 +144,7 @@ export const SimplePanel: FC = () => {
       </section>
 
       {/* 5. Export Shortcut */}
-      <div className="pt-4 border-t border-paper-border/60 dark:border-carbon-border/60">
+      <div className="pt-4 border-t border-paper-border/60 dark:border-carbon-border/60 space-y-2">
         <button
           type="button"
           onClick={() => void io.handleSaveImage()}
@@ -162,6 +162,13 @@ export const SimplePanel: FC = () => {
               <span>Download Pass PNG</span>
             </>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={() => ui.setIsExportOpen(true)}
+          className="w-full min-h-[32px] text-[11px] font-semibold text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:underline cursor-pointer"
+        >
+          More export options (palette, script, settings)…
         </button>
       </div>
     </div>

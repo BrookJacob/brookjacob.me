@@ -173,3 +173,17 @@ export const IconSliders: FC<IconProps> = ({ className }) => (
     <circle cx="10" cy="18" r="2" fill="var(--color-bg)" />
   </svg>
 );
+
+export const IconClose: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M18 6 6 18M6 6l12 12" />
+  </svg>
+);
+
+export const IconUpload: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="17 8 12 3 7 8" />
+    <line x1="12" y1="3" x2="12" y2="15" />
+  </svg>
+);

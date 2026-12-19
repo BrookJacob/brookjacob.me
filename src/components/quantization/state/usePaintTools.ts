@@ -26,8 +26,7 @@ import {
 } from '../../../lib/labels';
 import { createEditDiff, finalizeStrokeDiff, type EditDiff } from '../../../lib/history';
 import type { ImageCoord } from '../../../lib/viewport';
-import type { PaintTool } from '../BrushToolbar';
-import type { QuantizationWorkerApi } from './types';
+import type { PaintTool, QuantizationWorkerApi } from './types';
 
 export interface UsePaintToolsParams {
   worker: Pick<

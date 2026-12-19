@@ -72,6 +72,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [studioMode, setStudioModeState] = useState<StudioMode>('simple');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('adjust');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
+  const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
   const [isZoomToolActive, setIsZoomToolActive] = useState<boolean>(false);
   const [viewportZoom, setViewportZoom] = useState<number>(1);
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
@@ -515,6 +516,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const inkCount = worker.inks.length;
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isExportOpen) return;
+
       if (e.key === 'Escape') {
         if (cancelActiveStroke()) return;
         if (isEyedropperActive) {
@@ -597,6 +600,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     handleUnifiedUndo,
     inkCount,
     isEyedropperActive,
+    isExportOpen,
     isFullscreen,
     selectRailTool,
     setActiveInkIndex,
@@ -686,6 +690,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       isFullscreen,
       setIsFullscreen,
       toggleFullscreen,
+      isExportOpen,
+      setIsExportOpen,
       activeRailTool,
       selectRailTool,
       editingStripInkId,
