@@ -66,6 +66,9 @@ export const ExportDialog: FC = () => {
               <Tabs.Trigger value="palette" className={TAB_TRIGGER_CLS}>
                 Palette
               </Tabs.Trigger>
+              <Tabs.Trigger value="project" className={TAB_TRIGGER_CLS}>
+                Project (.zip)
+              </Tabs.Trigger>
               <Tabs.Trigger value="script" className={TAB_TRIGGER_CLS}>
                 Carving script
               </Tabs.Trigger>
@@ -197,7 +200,49 @@ export const ExportDialog: FC = () => {
               </div>
             </Tabs.Content>
 
-            {/* 3. Carving script */}
+            {/* 3. Project Bundle (.zip) for Reduction Proof Comparator */}
+            <Tabs.Content value="project" className="p-5 space-y-4 overflow-y-auto focus:outline-none">
+              <p className="text-xs text-paper-muted dark:text-carbon-muted m-0">
+                Packages this entire edition plan as a{' '}
+                <code className="font-mono text-[11px]">linocut-project-v1</code> ZIP archive for
+                the <strong>Reduction Proof Comparator</strong> and{' '}
+                <strong>Ink Calibrator</strong> per-project mode.
+              </p>
+
+              <ul className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted space-y-1 pl-4 m-0 list-disc">
+                <li>
+                  <span className="text-paper-text dark:text-carbon-text">project.json</span> — paper
+                  ({(overprintPlan?.paper.hex ?? settings.paperHex).toUpperCase()}), {modeLabel},
+                  pass order &amp; target/solved hexes
+                </li>
+                <li>
+                  <span className="text-paper-text dark:text-carbon-text">reference.png</span> —
+                  source artwork ({imageSize.width}×{imageSize.height}px)
+                </li>
+                <li>
+                  <span className="text-paper-text dark:text-carbon-text">labels.png</span> —
+                  lossless pass ownership map
+                </li>
+                <li>
+                  <span className="text-paper-text dark:text-carbon-text">masks/pass-01…</span> —{' '}
+                  {swatches.length} 1-bit cumulative reduction masks
+                </li>
+              </ul>
+
+              <button
+                type="button"
+                disabled={!hasOutput || isProcessing || io.bundleExporting}
+                onClick={() => void io.handleExportProjectBundle()}
+                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <IconExport className="w-4 h-4" />
+                <span>
+                  {io.bundleExporting ? 'Building ZIP bundle…' : 'Download Project Bundle (.zip)'}
+                </span>
+              </button>
+            </Tabs.Content>
+
+            {/* 4. Carving script */}
             <Tabs.Content value="script" className="p-5 space-y-3 overflow-y-auto focus:outline-none">
               <pre className="p-3 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/20 text-[11px] font-mono leading-relaxed whitespace-pre-wrap break-words max-h-56 overflow-y-auto m-0">
                 {scriptPreview || 'No inks generated yet.'}
