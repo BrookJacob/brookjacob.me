@@ -12,6 +12,7 @@ import { SliderField } from '../SliderField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
 import { IconCheck, IconExport } from '../layout/StudioIcons';
+import { PassTransport } from '../layout/PassTransport';
 
 export const SimplePanel: FC = () => {
   const { snapshot, history, passes, ui, image, worker, io } = useStudio();
@@ -92,7 +93,7 @@ export const SimplePanel: FC = () => {
         />
       </section>
 
-      {/* 4. Passes Scrubber with Swatches */}
+      {/* 4. Passes Scrubber with Playback & Swatches */}
       <section
         aria-label="Reduction passes"
         className="pt-4 border-t border-paper-border/60 dark:border-carbon-border/60 space-y-2.5"
@@ -103,8 +104,27 @@ export const SimplePanel: FC = () => {
           min={1}
           max={Math.max(1, passes.totalPasses)}
           valueDisplay={`${passes.currentStep} / ${passes.totalPasses}`}
-          onChange={passes.setCurrentStep}
+          onChange={(step) => {
+            passes.stopPlayPasses();
+            passes.setCurrentStep(step);
+          }}
         />
+
+        <div className="flex items-center justify-between gap-2">
+          <PassTransport showLabel />
+          {passes.currentStep < passes.totalPasses && (
+            <button
+              type="button"
+              onClick={() => {
+                passes.stopPlayPasses();
+                passes.setCurrentStep(passes.totalPasses);
+              }}
+              className="text-[11px] font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
+            >
+              Show all
+            </button>
+          )}
+        </div>
 
         {swatches.length > 0 && (
           <div
@@ -121,7 +141,10 @@ export const SimplePanel: FC = () => {
                 <button
                   key={`${swatch.inkPass}-${swatch.hex}`}
                   type="button"
-                  onClick={() => passes.setCurrentStep(passNum)}
+                  onClick={() => {
+                    passes.stopPlayPasses();
+                    passes.setCurrentStep(passNum);
+                  }}
                   aria-label={`Jump to pass ${passNum} (${hex.toUpperCase()})`}
                   aria-pressed={isCurrent}
                   title={`Pass ${passNum}: ${hex.toUpperCase()}`}

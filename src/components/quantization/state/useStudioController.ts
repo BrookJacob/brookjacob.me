@@ -76,6 +76,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [isZoomToolActive, setIsZoomToolActive] = useState<boolean>(false);
   const [viewportZoom, setViewportZoom] = useState<number>(1);
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
+  const [isPlayingPasses, setIsPlayingPasses] = useState<boolean>(false);
   const [customTargetSeed, setCustomTargetSeed] = useState<string>('#3b82f6');
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
   const [showChangedOverlay, setShowChangedOverlay] = useState<boolean>(false);
@@ -379,6 +380,34 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     }
   }, [settings.paletteSize]);
 
+  // Step through reduction passes automatically while playback is active
+  const passCountForPlayback = worker.swatches.length || settings.paletteSize;
+  useEffect(() => {
+    if (!isPlayingPasses || passCountForPlayback <= 1) {
+      setIsPlayingPasses(false);
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      setCurrentStep((prev) => (prev >= passCountForPlayback ? 1 : prev + 1));
+    }, 850);
+
+    return () => window.clearInterval(timer);
+  }, [isPlayingPasses, passCountForPlayback]);
+
+  // Stop pass playback when a new image loads
+  useEffect(() => {
+    setIsPlayingPasses(false);
+  }, [image.imageVersion]);
+
+  const togglePlayPasses = useCallback(() => {
+    setIsPlayingPasses((prev) => !prev);
+  }, []);
+
+  const stopPlayPasses = useCallback(() => {
+    setIsPlayingPasses(false);
+  }, []);
+
   // ---------------------------------------------------------------------------
   // Eyedropper
   // ---------------------------------------------------------------------------
@@ -665,6 +694,9 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       currentStep,
       setCurrentStep,
       totalPasses,
+      isPlayingPasses,
+      togglePlayPasses,
+      stopPlayPasses,
       hiddenInkIds,
       soloInkId,
       toggleInkHidden,
