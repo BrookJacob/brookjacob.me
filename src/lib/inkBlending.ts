@@ -53,7 +53,7 @@ const D65 = [
 ];
 
 // D65-weighted observer functions normalized so white (R=1) produces XYZ = [0.95047, 1.00000, 1.08883]
-const { OBS_X, OBS_Y, OBS_Z } = (() => {
+export const { OBS_X, OBS_Y, OBS_Z } = (() => {
   const ox = new Float32Array(SPECTRUM_BANDS);
   const oy = new Float32Array(SPECTRUM_BANDS);
   const oz = new Float32Array(SPECTRUM_BANDS);
@@ -76,6 +76,12 @@ const { OBS_X, OBS_Y, OBS_Z } = (() => {
   }
   return { OBS_X: ox, OBS_Y: oy, OBS_Z: oz };
 })();
+
+/** Wavelength centers (nm) corresponding to each of the 16 spectral bands. */
+export const SPECTRUM_WAVELENGTHS_NM: ReadonlyArray<number> = [
+  400, 420, 440, 460, 480, 500, 520, 540,
+  560, 580, 600, 620, 640, 660, 680, 700,
+];
 
 // Smooth, physically plausible Smits (1999) pigment reflectance basis curves over 400..700 nm.
 // Notice yellow retains strong green (~520–560 nm) and blue retains cyan/green (~480–520 nm),
@@ -105,6 +111,17 @@ const BASIS_BLUE = new Float32Array([
   0.94, 0.98, 0.97, 0.91, 0.72, 0.42, 0.16, 0.05,
   0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02, 0.02,
 ]);
+
+/** Read-only Smits (1999) 16-band basis reflectance curves reused by spectral fitting. */
+export const SMITS_BASES = {
+  white: BASIS_WHITE,
+  cyan: BASIS_CYAN,
+  magenta: BASIS_MAGENTA,
+  yellow: BASIS_YELLOW,
+  red: BASIS_RED,
+  green: BASIS_GREEN,
+  blue: BASIS_BLUE,
+} as const;
 
 function clamp01(v: number): number {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -162,8 +179,8 @@ export function hexToSpectrum(hex: string): Spectrum {
   return linearRgbToSpectrum(srgbToLinear(r / 255), srgbToLinear(g / 255), srgbToLinear(b / 255));
 }
 
-/** Convert a 16-band reflectance spectrum back to linear sRGB [r, g, b] using CIE 1931 D65. */
-export function spectrumToLinearRgb(spec: Spectrum): [number, number, number] {
+/** Convert a 16-band reflectance spectrum to CIE 1931 2° D65 tristimulus XYZ. */
+export function spectrumToXyz(spec: Spectrum | ReadonlyArray<number>): [number, number, number] {
   let X = 0;
   let Y = 0;
   let Z = 0;
@@ -173,6 +190,22 @@ export function spectrumToLinearRgb(spec: Spectrum): [number, number, number] {
     Y += refl * OBS_Y[i];
     Z += refl * OBS_Z[i];
   }
+  return [X, Y, Z];
+}
+
+/** Convert a 16-band reflectance spectrum directly to CIELAB [L*, a*, b*] (D65 2°). */
+export function spectrumToLab(spec: Spectrum | ReadonlyArray<number>): [number, number, number] {
+  const [X, Y, Z] = spectrumToXyz(spec);
+  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const fx = f(X / 0.95047);
+  const fy = f(Y / 1.0);
+  const fz = f(Z / 1.08883);
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+/** Convert a 16-band reflectance spectrum back to linear sRGB [r, g, b] using CIE 1931 D65. */
+export function spectrumToLinearRgb(spec: Spectrum): [number, number, number] {
+  const [X, Y, Z] = spectrumToXyz(spec);
   const r = clamp01(3.2406 * X - 1.5372 * Y - 0.4986 * Z);
   const g = clamp01(-0.9689 * X + 1.8758 * Y + 0.0415 * Z);
   const b = clamp01(0.0557 * X - 0.2040 * Y + 1.0570 * Z);
@@ -262,6 +295,212 @@ export function mixPigmentsKubelkaMunk(specA: Spectrum, specB: Spectrum, t: numb
     out[i] = clampRefl(1 + ks - Math.sqrt(ks * ks + 2 * ks));
   }
   return out;
+}
+
+/**
+ * Infinite-thickness Kubelka-Munk reflectance R_inf from scalar K and S.
+ * Handles transparent (S -> 0) and non-absorbing (K -> 0) limits smoothly.
+ */
+export function kmInfiniteReflectance(k: number, s: number): number {
+  const kk = k > 0 ? k : 0;
+  const ss = s > 0 ? s : 0;
+  if (ss <= 1e-7) {
+    return kk <= 1e-7 ? MAX_REFLECTANCE : MIN_REFLECTANCE;
+  }
+  if (kk <= 1e-7) {
+    return MAX_REFLECTANCE;
+  }
+  const ks = kk / ss;
+  return clampRefl(1 + ks - Math.sqrt(ks * ks + 2 * ks));
+}
+
+/**
+ * Single-band exact two-flux Kubelka-Munk reflectance of a film with absorption K,
+ * scattering S, and thickness X over substrate reflectance Rg.
+ *
+ * Smoothly evaluates limiting cases:
+ * - X -> 0: returns Rg
+ * - S -> 0: Beer-Lambert two-pass glaze Rg * exp(-2 K X)
+ * - K -> 0: pure scattering veil (Rg + SX(1 - Rg)) / (1 + SX(1 - Rg))
+ */
+export function kmReflectanceFromKS(
+  k: number,
+  s: number,
+  rg: number,
+  thickness = 1.0
+): number {
+  const sub = clampRefl(rg);
+  const x = thickness > 0 ? thickness : 0;
+  if (x <= 1e-6) return sub;
+
+  const kk = k > 0 ? k : 0;
+  const ss = s > 0 ? s : 0;
+
+  if (kk <= 1e-7 && ss <= 1e-7) return sub;
+
+  // Transparent limit (pure Beer-Lambert glaze)
+  if (ss <= 1e-7) {
+    return clampRefl(sub * Math.exp(-2 * kk * x));
+  }
+
+  const sx = ss * x;
+
+  // Non-absorbing pure-scattering limit (e.g. extender white)
+  if (kk <= 1e-7) {
+    return clampRefl((sub + sx * (1 - sub)) / (1 + sx * (1 - sub)));
+  }
+
+  const ks = kk / ss;
+  const a = 1 + ks;
+  const b = Math.sqrt(ks * ks + 2 * ks);
+  const bSX = b * sx;
+
+  let bCoth: number;
+  if (bSX < 1e-4) {
+    const bSX2 = bSX * bSX;
+    bCoth = (1 / sx) * (1 + bSX2 / 3 - (bSX2 * bSX2) / 45);
+  } else if (bSX > 18) {
+    bCoth = b;
+  } else {
+    const exp2 = Math.exp(2 * bSX);
+    bCoth = b * ((exp2 + 1) / (exp2 - 1));
+  }
+
+  const denom = a - sub + bCoth;
+  if (denom <= 1e-10) {
+    return kmInfiniteReflectance(kk, ss);
+  }
+  return clampRefl((1 - sub * (a - bCoth)) / denom);
+}
+
+/**
+ * Evaluate a 16-band Kubelka-Munk ink layer specified by explicit per-band K and S
+ * spectra over a substrate reflectance spectrum `under`.
+ */
+export function blendKubelkaMunkKS(
+  under: Spectrum | ReadonlyArray<number>,
+  kSpec: Spectrum | ReadonlyArray<number>,
+  sSpec: Spectrum | ReadonlyArray<number>,
+  thickness = 1.0,
+  coverage = 1.0,
+  out: Spectrum = new Float32Array(SPECTRUM_BANDS)
+): Spectrum {
+  const cov = clamp01(coverage);
+  if (cov <= 1e-6 || thickness <= 1e-6) {
+    for (let i = 0; i < SPECTRUM_BANDS; i++) out[i] = under[i];
+    return out;
+  }
+  for (let i = 0; i < SPECTRUM_BANDS; i++) {
+    const rg = under[i];
+    const rLayer = kmReflectanceFromKS(kSpec[i], sSpec[i], rg, thickness);
+    out[i] = clampRefl(rg * (1 - cov) + rLayer * cov);
+  }
+  return out;
+}
+
+/**
+ * Combine multiple Kubelka-Munk ink formulations by linear K and S weighting
+ * (Saunderson-free additive two-flux pigment mixing). Weights are normalized
+ * to sum to 1 when `normalize` is true (default).
+ */
+export function mixKubelkaMunkKS(
+  components: ReadonlyArray<{
+    k: Spectrum | ReadonlyArray<number>;
+    s: Spectrum | ReadonlyArray<number>;
+    weight: number;
+  }>,
+  normalize = true
+): { k: Spectrum; s: Spectrum } {
+  const outK = new Float32Array(SPECTRUM_BANDS);
+  const outS = new Float32Array(SPECTRUM_BANDS);
+  if (components.length === 0) return { k: outK, s: outS };
+
+  let totalWeight = 0;
+  if (normalize) {
+    for (const c of components) {
+      if (c.weight > 0) totalWeight += c.weight;
+    }
+    if (totalWeight <= 1e-12) return { k: outK, s: outS };
+  } else {
+    totalWeight = 1;
+  }
+
+  for (const c of components) {
+    if (c.weight <= 0) continue;
+    const w = c.weight / totalWeight;
+    for (let i = 0; i < SPECTRUM_BANDS; i++) {
+      outK[i] += Math.max(0, c.k[i]) * w;
+      outS[i] += Math.max(0, c.s[i]) * w;
+    }
+  }
+  return { k: outK, s: outS };
+}
+
+/**
+ * Estimate ASTM D2805-style hiding power / opacity (0..1 contrast ratio)
+ * by comparing CIE luminance Y over dark substrate (Rg=0.02) vs bright substrate (Rg=0.90).
+ */
+export function computeOpacityEstimate(
+  kSpec: Spectrum | ReadonlyArray<number>,
+  sSpec: Spectrum | ReadonlyArray<number>,
+  thickness = 1.0
+): number {
+  let yBlack = 0;
+  let yWhite = 0;
+  for (let i = 0; i < SPECTRUM_BANDS; i++) {
+    yBlack += kmReflectanceFromKS(kSpec[i], sSpec[i], 0.02, thickness) * OBS_Y[i];
+    yWhite += kmReflectanceFromKS(kSpec[i], sSpec[i], 0.90, thickness) * OBS_Y[i];
+  }
+  if (yWhite <= 1e-6) return 1;
+  return clamp01(yBlack / yWhite);
+}
+
+/**
+ * Derive explicit 16-band K and S spectra from a reflectance spectrum, opacity factor,
+ * and optics mode so uncalibrated nominal inks participate seamlessly in K/S mixing.
+ */
+export function inferKSFromSpectrum(
+  spec: Spectrum | ReadonlyArray<number>,
+  opacity = 1.0,
+  optics: 'transparent' | 'semi-transparent' | 'opaque' = 'semi-transparent'
+): { k: Spectrum; s: Spectrum } {
+  const k = new Float32Array(SPECTRUM_BANDS);
+  const s = new Float32Array(SPECTRUM_BANDS);
+  const op = Math.max(0.05, opacity);
+
+  if (optics === 'transparent') {
+    // Matches Beer-Lambert R_sub * R_ink^op via exp(-2*K*X) = R_ink^op
+    const sVal = 0.03 * op;
+    for (let i = 0; i < SPECTRUM_BANDS; i++) {
+      const r = clampRefl(spec[i]);
+      k[i] = -Math.log(r) * 0.5 * op;
+      s[i] = sVal;
+    }
+    return { k, s };
+  }
+
+  const sx = optics === 'opaque' ? Math.max(0.2, op * 2.4) : Math.max(0.1, op * 0.95);
+  for (let i = 0; i < SPECTRUM_BANDS; i++) {
+    const r = clampRefl(spec[i]);
+    const ks = ((1 - r) * (1 - r)) / (2 * r);
+    s[i] = sx;
+    k[i] = sx * ks;
+  }
+  return { k, s };
+}
+
+/**
+ * Compute masstone sRGB hex of a K/S ink over a substrate spectrum (defaults to warm rag paper).
+ */
+export function previewKSOnSubstrate(
+  kSpec: Spectrum | ReadonlyArray<number>,
+  sSpec: Spectrum | ReadonlyArray<number>,
+  substrateHex = '#faf8f5',
+  thickness = 1.0
+): [number, number, number] {
+  const under = hexToSpectrum(substrateHex);
+  const result = blendKubelkaMunkKS(under, kSpec, sSpec, thickness);
+  return spectrumToSrgbBytes(result);
 }
 
 function packRgba(r: number, g: number, b: number): number {
