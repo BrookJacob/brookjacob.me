@@ -35,8 +35,8 @@ export const STUDIOS: StudioMeta[] = [
     title: 'RGB Dot Matrix Studio',
     shortTitle: 'RGB Dot Matrix',
     tagline:
-      'Generate sub-pixel halftone RGB dot grids with integral-image averaging, quadrant placement, additive preview, and press-ready screen-printing plates.',
-    outputSummary: 'DPI-tagged composite & inverted plate PNGs (8-bit or 1-bit), vector SVGs & registration marks',
-    techTags: ['Integral Image', 'Web Worker', 'SVG', '1-bit PNG'],
+      'Convert images into CMYK or RGB (+ White Underbase) halftone plates using 16-band Kubelka-Munk spectral ink blending, rotated screen angles, mesh preflight, and press-ready films.',
+    outputSummary: 'DPI PNG (8-bit or 1-bit), vector SVG, sheet presets (Letter/Tabloid/13×19"), mirror exposure, step wedge & registration marks',
+    techTags: ['Kubelka-Munk', 'CMYK / RGB+W', 'Web Worker', '1-bit PNG / SVG'],
   },
 ];

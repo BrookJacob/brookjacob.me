@@ -2,19 +2,21 @@
  * DotMatrixExportDialog
  *
  * Press-ready Radix Dialog supporting:
- * - Physical print dimensions (in / mm) with auto-locked aspect ratio
- * - DPI metadata (pHYs PNG chunk + SVG physical units)
- * - Registration marks & spec footer (default ON for film plates)
+ * - Physical print dimensions (in / mm) synced with live studio LPI/preflight
+ * - Transparency sheet presets (Custom Fit / Letter 8.5×11 / Tabloid 11×17 / Super B 13×19)
+ * - Mirror for Film Exposure toggle (independent of preview)
+ * - Staggered plate labels (light-table stack readability)
+ * - 10%–100% exposure step wedge bar in margin
+ * - Embedded DPI metadata (pHYs PNG chunk + SVG physical units)
  * - True 1-bit B&W thresholded grayscale PNG option (with safe 8-bit fallback)
- * - Positive (black dots on white) & Negative plate polarity
- * - Raster megapixel safety guard (> 64 MP recommends Vector SVG)
- * - Optional native-resolution re-generation when preview is downscaled
+ * - Dynamic active plate export (3 RGB, 4 RGB+White Underbase, or 4 CMYK)
  */
 import { useEffect, useId, useMemo, useState, type FC } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
   CHANNEL_META,
+  SHEET_PRESETS,
   buildCompositeSvg,
   buildPlateSvg,
   computePrintLayout,
@@ -22,10 +24,11 @@ import {
   renderPlateToCanvas,
   type ChannelKey,
   type DotMatrixResult,
+  type HalftoneParams,
   type PhysicalUnit,
   type PlatePolarity,
   type PrintLayout,
-  type RgbDotMatrixParams,
+  type SheetPresetId,
 } from '../../lib/rgbDotMatrix';
 import {
   encode1BitGrayscalePng,
@@ -43,9 +46,10 @@ export interface DotMatrixExportDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   defaultBaseName: string;
-  params: RgbDotMatrixParams;
+  params: HalftoneParams;
   platePolarity: PlatePolarity;
   onPlatePolarityChange: (polarity: PlatePolarity) => void;
+  onPrintWidthInChange: (widthIn: number) => void;
   result: DotMatrixResult | null;
   nativeSize: { width: number; height: number };
   isDownscaled: boolean;
@@ -81,6 +85,7 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
   params,
   platePolarity,
   onPlatePolarityChange,
+  onPrintWidthInChange,
   result,
   nativeSize,
   isDownscaled,
@@ -90,11 +95,14 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
   const [baseName, setBaseName] = useState<string>(defaultBaseName);
   const [useNativeRes, setUseNativeRes] = useState<boolean>(false);
   const [unit, setUnit] = useState<PhysicalUnit>('in');
-  const [physicalWidth, setPhysicalWidth] = useState<number>(8);
+  const [sheetPreset, setSheetPreset] = useState<SheetPresetId>('custom');
   const [dpi, setDpi] = useState<number>(300);
   const [plateMarks, setPlateMarks] = useState<boolean>(true);
   const [compositeMarks, setCompositeMarks] = useState<boolean>(false);
   const [marginValue, setMarginValue] = useState<number>(0.5);
+  const [mirrorForExposure, setMirrorForExposure] = useState<boolean>(false);
+  const [staggeredLabels, setStaggeredLabels] = useState<boolean>(true);
+  const [exposureStepWedge, setExposureStepWedge] = useState<boolean>(true);
   const [pngBitDepth, setPngBitDepth] = useState<'8bit' | '1bit'>('8bit');
   const [threshold, setThreshold] = useState<number>(128);
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -102,30 +110,58 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
   const baseNameId = useId();
   const widthId = useId();
   const dpiId = useId();
+  const sheetId = useId();
   const marginId = useId();
   const nativeId = useId();
   const plateMarksId = useId();
   const compositeMarksId = useId();
+  const mirrorId = useId();
+  const staggerId = useId();
+  const wedgeId = useId();
   const thresholdId = useId();
 
   useEffect(() => {
     setBaseName(defaultBaseName);
   }, [defaultBaseName]);
 
-  const refSize = useNativeRes && isDownscaled ? nativeSize : result ? { width: result.width, height: result.height } : nativeSize;
+  const physicalWidthDisplay =
+    unit === 'mm' ? Number((params.printWidthIn * 25.4).toFixed(1)) : params.printWidthIn;
+
+  const refSize =
+    useNativeRes && isDownscaled
+      ? nativeSize
+      : result
+      ? { width: result.width, height: result.height }
+      : nativeSize;
 
   const plateLayout = useMemo(
     () =>
       computePrintLayout({
         srcWidth: refSize.width,
         srcHeight: refSize.height,
-        physicalWidth,
+        physicalWidth: physicalWidthDisplay,
         unit,
         dpi,
         registrationMarks: plateMarks,
         marginValue,
+        sheetPreset,
+        mirrorForExposure,
+        staggeredLabels,
+        exposureStepWedge,
       }),
-    [refSize.width, refSize.height, physicalWidth, unit, dpi, plateMarks, marginValue]
+    [
+      refSize.width,
+      refSize.height,
+      physicalWidthDisplay,
+      unit,
+      dpi,
+      plateMarks,
+      marginValue,
+      sheetPreset,
+      mirrorForExposure,
+      staggeredLabels,
+      exposureStepWedge,
+    ]
   );
 
   const compositeLayout = useMemo(
@@ -133,43 +169,60 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
       computePrintLayout({
         srcWidth: refSize.width,
         srcHeight: refSize.height,
-        physicalWidth,
+        physicalWidth: physicalWidthDisplay,
         unit,
         dpi,
         registrationMarks: compositeMarks,
         marginValue,
+        sheetPreset,
+        mirrorForExposure,
+        staggeredLabels: false,
+        exposureStepWedge,
       }),
-    [refSize.width, refSize.height, physicalWidth, unit, dpi, compositeMarks, marginValue]
+    [
+      refSize.width,
+      refSize.height,
+      physicalWidthDisplay,
+      unit,
+      dpi,
+      compositeMarks,
+      marginValue,
+      sheetPreset,
+      mirrorForExposure,
+      exposureStepWedge,
+    ]
   );
 
+  const activePlates = result?.channelOrder ?? (params.colorModel === 'cmyk' ? ['y', 'm', 'c', 'k'] : params.whiteUnderbase ? ['w', 'r', 'g', 'b'] : ['r', 'g', 'b']);
   const plateMP = (plateLayout.canvasWidthPx * plateLayout.canvasHeightPx) / 1_000_000;
   const compMP = (compositeLayout.canvasWidthPx * compositeLayout.canvasHeightPx) / 1_000_000;
   const plateTooLarge = plateMP > MAX_SAFE_RASTER_MP;
   const compTooLarge = compMP > MAX_SAFE_RASTER_MP;
-
   const cleanStem = (baseName.trim() || defaultBaseName || 'artwork').replace(/[^a-zA-Z0-9_-]+/g, '-');
 
   const handleUnitChange = (nextUnit: PhysicalUnit) => {
     if (nextUnit === unit) return;
-    if (nextUnit === 'mm') {
-      setPhysicalWidth(Number((physicalWidth * 25.4).toFixed(1)));
-      setMarginValue(Number((marginValue * 25.4).toFixed(1)));
-    } else {
-      setPhysicalWidth(Number((physicalWidth / 25.4).toFixed(2)));
-      setMarginValue(Number((marginValue / 25.4).toFixed(2)));
-    }
+    setMarginValue(
+      nextUnit === 'mm'
+        ? Number((marginValue * 25.4).toFixed(1))
+        : Number((marginValue / 25.4).toFixed(2))
+    );
     setUnit(nextUnit);
   };
 
   const buildSinglePlatePngBlob = async (
     exportRes: DotMatrixResult,
     channel: ChannelKey,
-    layout: PrintLayout
+    layout: PrintLayout,
+    plateIndex: number,
+    plateCount: number
   ): Promise<Blob> => {
     const canvas = document.createElement('canvas');
     renderPlateToCanvas(canvas, exportRes, channel, {
       polarity: platePolarity,
       layout,
+      plateIndex,
+      plateCount,
     });
 
     if (pngBitDepth === '1bit') {
@@ -183,7 +236,6 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
         copy.set(png1Bit);
         return new Blob([copy], { type: 'image/png' });
       } catch {
-        // Fallback: crisp pure 0/255 8-bit PNG with pHYs DPI metadata
         const binRgba = grayToRgba(gray);
         ctx.putImageData(new ImageData(new Uint8ClampedArray(binRgba), canvas.width, canvas.height), 0, 0);
         return canvasToDpiPngBlob(canvas, layout.dpi);
@@ -210,60 +262,77 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
   const exportCompositePng = () =>
     runExport(async () => {
       const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
-      if (!exportRes) throw new Error('No dot matrix ready to export.');
+      if (!exportRes) throw new Error('No halftone ready to export.');
       const canvas = document.createElement('canvas');
       renderCompositeToCanvas(canvas, exportRes, {
+        blendMode: params.blendMode,
+        substrateHex: params.substrateHex,
+        inkColors: params.inkColors,
+        inkThickness: params.inkThickness,
         alphaEnabled: params.alphaEnabled,
         opacityPercent: params.opacityPercent,
-        blendMode: params.blendMode,
         layout: compositeLayout,
       });
       const blob = await canvasToDpiPngBlob(canvas, compositeLayout.dpi);
-      downloadBlob(blob, `${cleanStem}_dotmatrix.png`);
-    }, `Exported ${cleanStem}_dotmatrix.png (${compositeLayout.dpi} DPI)`);
+      downloadBlob(blob, `${cleanStem}_${params.colorModel}_composite.png`);
+    }, `Exported ${cleanStem}_${params.colorModel}_composite.png (${compositeLayout.dpi} DPI)`);
 
   const exportCompositeSvg = () =>
     runExport(async () => {
       const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
-      if (!exportRes) throw new Error('No dot matrix ready to export.');
+      if (!exportRes) throw new Error('No halftone ready to export.');
       const svg = buildCompositeSvg(exportRes, {
+        blendMode: params.blendMode,
+        substrateHex: params.substrateHex,
+        inkColors: params.inkColors,
+        inkThickness: params.inkThickness,
         alphaEnabled: params.alphaEnabled,
         opacityPercent: params.opacityPercent,
-        blendMode: params.blendMode,
         layout: compositeLayout,
       });
-      downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${cleanStem}_dotmatrix.svg`);
-    }, `Exported ${cleanStem}_dotmatrix.svg`);
+      downloadBlob(
+        new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+        `${cleanStem}_${params.colorModel}_composite.svg`
+      );
+    }, `Exported ${cleanStem}_${params.colorModel}_composite.svg`);
 
   const exportPlatesPng = (channels: ChannelKey[]) =>
     runExport(async () => {
       const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
-      if (!exportRes) throw new Error('No dot matrix ready to export.');
+      if (!exportRes) throw new Error('No halftone ready to export.');
+      const order = exportRes.channelOrder;
       for (let i = 0; i < channels.length; i++) {
         const ch = channels[i];
-        const blob = await buildSinglePlatePngBlob(exportRes, ch, plateLayout);
-        downloadBlob(blob, `${cleanStem}_SCREEN_${CHANNEL_META[ch].plateName}.png`);
+        const idx = Math.max(0, order.indexOf(ch));
+        const blob = await buildSinglePlatePngBlob(exportRes, ch, plateLayout, idx, order.length);
+        const name = CHANNEL_META[ch].plateName.replace(/\s+/g, '_');
+        downloadBlob(blob, `${cleanStem}_SCREEN_${name}.png`);
         if (i < channels.length - 1) await sleep(260);
       }
-    }, channels.length === 3 ? `Exported 3 plate PNGs (${plateLayout.dpi} DPI, ${pngBitDepth === '1bit' ? '1-bit' : '8-bit'})` : `Exported ${CHANNEL_META[channels[0]].plateName} plate PNG`);
+    }, channels.length > 1 ? `Exported ${channels.length} plate PNGs (${plateLayout.dpi} DPI, ${pngBitDepth === '1bit' ? '1-bit' : '8-bit'})` : `Exported ${CHANNEL_META[channels[0]].plateName} plate PNG`);
 
   const exportPlatesSvg = (channels: ChannelKey[]) =>
     runExport(async () => {
       const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
-      if (!exportRes) throw new Error('No dot matrix ready to export.');
+      if (!exportRes) throw new Error('No halftone ready to export.');
+      const order = exportRes.channelOrder;
       for (let i = 0; i < channels.length; i++) {
         const ch = channels[i];
+        const idx = Math.max(0, order.indexOf(ch));
         const svg = buildPlateSvg(exportRes, ch, {
           polarity: platePolarity,
           layout: plateLayout,
+          plateIndex: idx,
+          plateCount: order.length,
         });
+        const name = CHANNEL_META[ch].plateName.replace(/\s+/g, '_');
         downloadBlob(
           new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
-          `${cleanStem}_SCREEN_${CHANNEL_META[ch].plateName}.svg`
+          `${cleanStem}_SCREEN_${name}.svg`
         );
         if (i < channels.length - 1) await sleep(260);
       }
-    }, channels.length === 3 ? 'Exported 3 vector plate SVGs' : `Exported ${CHANNEL_META[channels[0]].plateName} plate SVG`);
+    }, channels.length > 1 ? `Exported ${channels.length} vector plate SVGs` : `Exported ${CHANNEL_META[channels[0]].plateName} plate SVG`);
 
   const artHeightDisplay = (
     plateLayout.physicalHeightIn * (unit === 'mm' ? 25.4 : 1)
@@ -273,22 +342,23 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
-        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] max-w-xl max-h-[90dvh] flex flex-col rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xl overflow-hidden focus:outline-none">
+        <Dialog.Content className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] max-w-2xl max-h-[90dvh] flex flex-col rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xl overflow-hidden focus:outline-none">
           {/* Header */}
           <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-paper-border dark:border-carbon-border shrink-0">
             <div>
               <Dialog.Title className="font-serif text-lg font-bold m-0">
-                Export Artwork &amp; Screen-Printing Plates
+                Export Artwork &amp; Screen-Printing Films
               </Dialog.Title>
               <Dialog.Description className="text-xs text-paper-muted dark:text-carbon-muted mt-0.5 m-0">
-                Physical size, embedded DPI metadata, registration marks, 1-bit B&amp;W PNG, and vector SVG.
+                {activePlates.length} active plate(s) ({params.colorModel.toUpperCase()}
+                {params.whiteUnderbase ? ' + White Underbase' : ''}) · DPI metadata, sheet presets, mirror exposure, wedge &amp; 1-bit PNG / SVG.
               </Dialog.Description>
             </div>
             <Dialog.Close asChild>
               <button
                 type="button"
                 aria-label="Close export dialog"
-                className="p-1.5 rounded-lg text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/30 dark:hover:bg-carbon-border/30 cursor-pointer"
+                className="p-1.5 rounded-lg text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/30 cursor-pointer"
               >
                 <IconClose className="w-4 h-4" />
               </button>
@@ -296,9 +366,8 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
           </div>
 
           {/* Scrollable Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-5 text-xs">
-            {/* Filename + Source res */}
-            <div className="space-y-2.5">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
+            <div className="space-y-2">
               <label htmlFor={baseNameId} className="block font-semibold">
                 Filename base
               </label>
@@ -307,14 +376,10 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                 type="text"
                 value={baseName}
                 onChange={(e) => setBaseName(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent"
+                className="w-full px-3 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
               />
-
               {isDownscaled && (
-                <label
-                  htmlFor={nativeId}
-                  className="flex items-center gap-2 text-xs text-paper-text dark:text-carbon-text cursor-pointer pt-1"
-                >
+                <label htmlFor={nativeId} className="flex items-center gap-2 cursor-pointer pt-0.5">
                   <input
                     id={nativeId}
                     type="checkbox"
@@ -323,17 +388,17 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                     className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
                   />
                   <span>
-                    Generate dot matrix from full original resolution ({nativeSize.width}×{nativeSize.height})
+                    Re-generate from full native image ({nativeSize.width}×{nativeSize.height})
                   </span>
                 </label>
               )}
             </div>
 
-            {/* Print Dimensions & DPI */}
+            {/* Print Dimensions, Sheet Preset & DPI */}
             <div className="p-3.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-mono text-[10px] uppercase tracking-widest font-semibold text-paper-muted dark:text-carbon-muted">
-                  Print Dimensions &amp; DPI
+                  Sheet Size, Dimensions &amp; DPI
                 </span>
                 <ToggleGroup.Root
                   type="single"
@@ -353,68 +418,93 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                 </ToggleGroup.Root>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <label htmlFor={sheetId} className="space-y-1 sm:col-span-2">
+                  <span className="font-medium block">Transparency sheet</span>
+                  <select
+                    id={sheetId}
+                    value={sheetPreset}
+                    onChange={(e) => setSheetPreset(e.target.value as SheetPresetId)}
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs"
+                  >
+                    {Object.values(SHEET_PRESETS).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
                 <label htmlFor={widthId} className="space-y-1">
                   <span className="font-medium block">Art width ({unit})</span>
                   <input
                     id={widthId}
                     type="number"
-                    min={unit === 'mm' ? 10 : 0.5}
+                    min={unit === 'mm' ? 12 : 0.5}
                     max={unit === 'mm' ? 1500 : 60}
                     step={unit === 'mm' ? 1 : 0.25}
-                    value={physicalWidth}
+                    value={physicalWidthDisplay}
                     onChange={(e) => {
                       const val = parseFloat(e.target.value);
-                      if (Number.isFinite(val) && val > 0) setPhysicalWidth(val);
+                      if (Number.isFinite(val) && val > 0) {
+                        onPrintWidthInChange(unit === 'mm' ? val / 25.4 : val);
+                      }
                     }}
                     className="w-full px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
                   />
                 </label>
 
                 <div className="space-y-1">
-                  <span className="font-medium block">Art height (locked)</span>
+                  <span className="font-medium block">Art height</span>
                   <div className="px-2.5 py-1.5 rounded-lg border border-paper-border/60 dark:border-carbon-border/60 bg-paper-border/20 dark:bg-carbon-border/20 font-mono text-paper-muted dark:text-carbon-muted">
                     {artHeightDisplay} {unit}
                   </div>
                 </div>
+              </div>
 
-                <label htmlFor={dpiId} className="space-y-1">
-                  <span className="font-medium block">DPI</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor={dpiId} className="inline-flex items-center gap-1.5">
+                  <span className="font-medium">DPI:</span>
                   <input
                     id={dpiId}
                     type="number"
                     min={72}
                     max={2400}
-                    step={1}
                     value={dpi}
                     onChange={(e) => {
                       const val = parseInt(e.target.value, 10);
                       if (Number.isFinite(val) && val >= 36 && val <= 2400) setDpi(val);
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
+                    className="w-20 px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
                   />
                 </label>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
                 {DPI_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
                     onClick={() => setDpi(preset)}
-                    className={`px-2 py-0.5 rounded-md font-mono text-[11px] border cursor-pointer transition-colors ${
+                    className={`px-2 py-0.5 rounded-md font-mono text-[11px] border cursor-pointer ${
                       dpi === preset
                         ? 'border-paper-accent dark:border-carbon-accent bg-paper-accent/10 dark:bg-carbon-accent/15 text-paper-accent dark:text-carbon-accent font-semibold'
-                        : 'border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                        : 'border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted'
                     }`}
                   >
-                    {preset} DPI
+                    {preset}
                   </button>
                 ))}
                 <span className="ml-auto font-mono text-[11px] text-paper-muted dark:text-carbon-muted">
-                  Plates: {plateLayout.canvasWidthPx}×{plateLayout.canvasHeightPx} px ({plateMP.toFixed(1)} MP)
+                  Sheet: {plateLayout.canvasWidthPx}×{plateLayout.canvasHeightPx} px ({plateMP.toFixed(1)} MP)
                 </span>
               </div>
+
+              {sheetPreset !== 'custom' && !plateLayout.fitsOnSheet && (
+                <div className="flex items-start gap-2 px-3 py-2 rounded-lg border border-amber-500/45 bg-amber-500/10 text-amber-900 dark:text-amber-200 leading-snug">
+                  <IconWarn className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    Artwork + registration margin exceeds {SHEET_PRESETS[sheetPreset].label}; canvas was expanded to fit marks cleanly. Reduce art width/margin or pick a larger sheet.
+                  </span>
+                </div>
+              )}
 
               {(plateTooLarge || compTooLarge) && (
                 <div
@@ -423,48 +513,82 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                 >
                   <IconWarn className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>
-                    Output exceeds {MAX_SAFE_RASTER_MP} MP — raster PNG export is disabled to avoid browser memory errors. Lower DPI/width or use <strong>Vector SVG</strong> for lossless full-size films.
+                    Exceeds {MAX_SAFE_RASTER_MP} MP — raster PNG disabled to avoid browser memory errors. Lower DPI or export <strong>Vector SVG</strong>.
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Plate Options */}
+            {/* Exposure, Registration & Film Options */}
             <div className="p-3.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 space-y-3">
               <span className="font-mono text-[10px] uppercase tracking-widest font-semibold text-paper-muted dark:text-carbon-muted block">
-                Registration &amp; Film Options
+                Exposure &amp; Registration Marks
               </span>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-2">
-                  <label htmlFor={plateMarksId} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      id={plateMarksId}
-                      type="checkbox"
-                      checked={plateMarks}
-                      onChange={(e) => setPlateMarks(e.target.checked)}
-                      className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
-                    />
-                    <span>Registration marks on film plates</span>
-                  </label>
-                  <label htmlFor={compositeMarksId} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      id={compositeMarksId}
-                      type="checkbox"
-                      checked={compositeMarks}
-                      onChange={(e) => setCompositeMarks(e.target.checked)}
-                      className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
-                    />
-                    <span>Registration marks on composite</span>
-                  </label>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <label htmlFor={plateMarksId} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    id={plateMarksId}
+                    type="checkbox"
+                    checked={plateMarks}
+                    onChange={(e) => setPlateMarks(e.target.checked)}
+                    className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                  />
+                  <span>Registration marks on film plates</span>
+                </label>
 
-                <label htmlFor={marginId} className="space-y-1">
-                  <span className="font-medium block">Margin ({unit})</span>
+                <label htmlFor={mirrorId} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    id={mirrorId}
+                    type="checkbox"
+                    checked={mirrorForExposure}
+                    onChange={(e) => setMirrorForExposure(e.target.checked)}
+                    className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                  />
+                  <span>Mirror for emulsion contact exposure</span>
+                </label>
+
+                <label htmlFor={staggerId} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    id={staggerId}
+                    type="checkbox"
+                    checked={staggeredLabels}
+                    onChange={(e) => setStaggeredLabels(e.target.checked)}
+                    disabled={!plateMarks}
+                    className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                  />
+                  <span>Staggered labels (light-table stacking)</span>
+                </label>
+
+                <label htmlFor={wedgeId} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    id={wedgeId}
+                    type="checkbox"
+                    checked={exposureStepWedge}
+                    onChange={(e) => setExposureStepWedge(e.target.checked)}
+                    disabled={!plateMarks}
+                    className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                  />
+                  <span>10–100% exposure step wedge</span>
+                </label>
+
+                <label htmlFor={compositeMarksId} className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    id={compositeMarksId}
+                    type="checkbox"
+                    checked={compositeMarks}
+                    onChange={(e) => setCompositeMarks(e.target.checked)}
+                    className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                  />
+                  <span>Marks on composite preview</span>
+                </label>
+
+                <label htmlFor={marginId} className="flex items-center gap-2">
+                  <span className="font-medium shrink-0">Margin ({unit})</span>
                   <input
                     id={marginId}
                     type="number"
-                    min={unit === 'mm' ? 4 : 0.15}
+                    min={unit === 'mm' ? 5 : 0.2}
                     max={unit === 'mm' ? 60 : 2.5}
                     step={unit === 'mm' ? 1 : 0.1}
                     disabled={!plateMarks && !compositeMarks}
@@ -473,7 +597,7 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                       const val = parseFloat(e.target.value);
                       if (Number.isFinite(val) && val > 0) setMarginValue(val);
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono disabled:opacity-50"
+                    className="w-20 px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono disabled:opacity-50"
                   />
                 </label>
               </div>
@@ -539,14 +663,13 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
 
             {/* Download Actions */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              {/* Composite */}
               <div className="p-3.5 rounded-xl border border-paper-border dark:border-carbon-border space-y-2.5">
-                <h3 className="font-serif font-bold text-sm m-0">Composite Preview</h3>
+                <h3 className="font-serif font-bold text-sm m-0">Composite Proof</h3>
                 <button
                   type="button"
                   disabled={!result || isExporting || compTooLarge}
                   onClick={exportCompositePng}
-                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer hover:opacity-90 transition-opacity"
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold disabled:opacity-40 cursor-pointer hover:opacity-90"
                 >
                   <IconExport className="w-3.5 h-3.5" />
                   Composite PNG
@@ -555,79 +678,69 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                   type="button"
                   disabled={!result || isExporting}
                   onClick={exportCompositeSvg}
-                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors"
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border font-semibold disabled:opacity-40 cursor-pointer hover:bg-paper-border/25"
                 >
                   <IconExport className="w-3.5 h-3.5" />
                   Composite SVG
                 </button>
               </div>
 
-              {/* Screen-Printing Plates */}
               <div className="p-3.5 rounded-xl border border-paper-border dark:border-carbon-border space-y-2.5">
-                <h3 className="font-serif font-bold text-sm m-0">Screen-Printing Plates</h3>
+                <h3 className="font-serif font-bold text-sm m-0">
+                  Film Plates ({activePlates.length})
+                </h3>
                 <button
                   type="button"
                   disabled={!result || isExporting || plateTooLarge}
-                  onClick={() => exportPlatesPng(['r', 'g', 'b'])}
-                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer hover:opacity-90 transition-opacity"
+                  onClick={() => exportPlatesPng(activePlates)}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg font-semibold disabled:opacity-40 cursor-pointer hover:opacity-90"
                 >
                   <IconExport className="w-3.5 h-3.5" />
-                  All 3 Plate PNGs
+                  All {activePlates.length} Plate PNGs
                 </button>
                 <button
                   type="button"
                   disabled={!result || isExporting}
-                  onClick={() => exportPlatesSvg(['r', 'g', 'b'])}
-                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-accent/50 dark:border-carbon-accent/50 text-paper-accent dark:text-carbon-accent font-semibold disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer hover:bg-paper-accent/10 dark:hover:bg-carbon-accent/10 transition-colors"
+                  onClick={() => exportPlatesSvg(activePlates)}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-accent/50 dark:border-carbon-accent/50 text-paper-accent dark:text-carbon-accent font-semibold disabled:opacity-40 cursor-pointer hover:bg-paper-accent/10"
                 >
                   <IconExport className="w-3.5 h-3.5" />
-                  All 3 Plate SVGs
+                  All {activePlates.length} Plate SVGs
                 </button>
 
-                <div className="flex items-center justify-between gap-1 pt-1 text-[11px] font-mono">
-                  <span className="text-paper-muted dark:text-carbon-muted">Single:</span>
-                  <div className="flex items-center gap-1">
-                    {(['r', 'g', 'b'] as ChannelKey[]).map((ch) => (
-                      <button
-                        key={`png-${ch}`}
-                        type="button"
-                        disabled={!result || isExporting || plateTooLarge}
-                        onClick={() => exportPlatesPng([ch])}
-                        title={`Download ${CHANNEL_META[ch].label} PNG`}
-                        className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border hover:bg-paper-border/30 disabled:opacity-40 cursor-pointer"
-                      >
-                        {ch.toUpperCase()} PNG
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="flex items-center justify-between gap-1 text-[11px] font-mono">
-                  <span className="text-paper-muted dark:text-carbon-muted">Vector:</span>
-                  <div className="flex items-center gap-1">
-                    {(['r', 'g', 'b'] as ChannelKey[]).map((ch) => (
-                      <button
-                        key={`svg-${ch}`}
-                        type="button"
-                        disabled={!result || isExporting}
-                        onClick={() => exportPlatesSvg([ch])}
-                        title={`Download ${CHANNEL_META[ch].label} SVG`}
-                        className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border hover:bg-paper-border/30 disabled:opacity-40 cursor-pointer"
-                      >
-                        {ch.toUpperCase()} SVG
-                      </button>
-                    ))}
-                  </div>
+                <div className="flex flex-wrap items-center gap-1 pt-1 text-[10px] font-mono">
+                  {activePlates.map((ch) => (
+                    <button
+                      key={`png-${ch}`}
+                      type="button"
+                      disabled={!result || isExporting || plateTooLarge}
+                      onClick={() => exportPlatesPng([ch])}
+                      className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border hover:bg-paper-border/30 disabled:opacity-40 cursor-pointer"
+                    >
+                      {CHANNEL_META[ch].shortLabel} PNG
+                    </button>
+                  ))}
+                  {activePlates.map((ch) => (
+                    <button
+                      key={`svg-${ch}`}
+                      type="button"
+                      disabled={!result || isExporting}
+                      onClick={() => exportPlatesSvg([ch])}
+                      className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border hover:bg-paper-border/30 disabled:opacity-40 cursor-pointer"
+                    >
+                      {CHANNEL_META[ch].shortLabel} SVG
+                    </button>
+                  ))}
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Footer status */}
           <div className="px-5 py-3 border-t border-paper-border dark:border-carbon-border flex items-center justify-between gap-3 text-[11px] text-paper-muted dark:text-carbon-muted shrink-0">
             <span>
               {isExporting
-                ? 'Preparing download…'
-                : '3-plate exports trigger staggered downloads to prevent browser blocking.'}
+                ? 'Preparing downloads…'
+                : `Trap/Choke: ${params.trapChokeMm >= 0 ? '+' : ''}${params.trapChokeMm.toFixed(2)} mm${params.whiteUnderbase && params.colorModel === 'rgb' ? ` · Underbase choke: ${params.underbaseChokeMm.toFixed(2)} mm` : ''}`}
             </span>
             <Dialog.Close asChild>
               <button
