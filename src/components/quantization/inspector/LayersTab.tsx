@@ -26,6 +26,7 @@ import { SliderField } from '../SliderField';
 import { HelpTip } from '../HelpTip';
 import { LayerRow } from './LayerRow';
 import { IconMore, IconSliders } from '../layout/StudioIcons';
+import { PassTransport } from '../layout/PassTransport';
 
 export interface LayersTabProps {
   isCompact?: boolean;
@@ -287,29 +288,37 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
           </div>
         </div>
 
-        {/* Active Pass Status + Show All / Reset Visibility */}
-        <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-          <span>
-            Pass {passes.currentStep} of {passes.totalPasses} · last pass on top
-          </span>
-          <div className="flex items-center gap-2 shrink-0">
-            {passes.currentStep < passes.totalPasses && (
-              <button
-                type="button"
-                onClick={() => passes.setCurrentStep(passes.totalPasses)}
-                className="font-sans font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
-              >
-                Show all
-              </button>
-            )}
-            {hasVisibilityOverrides && (
-              <button
-                type="button"
-                onClick={passes.resetLayerVisibility}
-                className="font-sans font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
-              >
-                Unhide all
-              </button>
+        {/* Pass Playback + Status + Show All / Reset Visibility */}
+        <div className="flex items-center justify-between gap-2">
+          <PassTransport />
+          <div className="flex flex-col items-end gap-0.5 min-w-0 text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+            <span className="whitespace-nowrap">
+              Pass {passes.currentStep}/{passes.totalPasses} · top = last
+            </span>
+            {(passes.currentStep < passes.totalPasses || hasVisibilityOverrides) && (
+              <div className="flex items-center gap-2 shrink-0">
+                {passes.currentStep < passes.totalPasses && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      passes.stopPlayPasses();
+                      passes.setCurrentStep(passes.totalPasses);
+                    }}
+                    className="font-sans font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
+                  >
+                    Show all
+                  </button>
+                )}
+                {hasVisibilityOverrides && (
+                  <button
+                    type="button"
+                    onClick={passes.resetLayerVisibility}
+                    className="font-sans font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
+                  >
+                    Unhide all
+                  </button>
+                )}
+              </div>
             )}
           </div>
         </div>
@@ -371,6 +380,7 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
                 isPopoverOpen={ui.editingStripInkId === ink.id}
                 onPopoverOpenChange={(open) => ui.setEditingStripInkId(open ? ink.id : null)}
                 onSelect={() => {
+                  passes.stopPlayPasses();
                   paint.setActiveInkIndex(idx);
                   passes.setCurrentStep(idx + 1);
                 }}

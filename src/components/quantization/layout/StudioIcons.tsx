@@ -187,3 +187,30 @@ export const IconUpload: FC<IconProps> = ({ className }) => (
     <line x1="12" y1="3" x2="12" y2="15" />
   </svg>
 );
+
+export const IconPlay: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <polygon points="6 4 20 12 6 20 6 4" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconPause: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+    <rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconStepBack: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="5" y="5" width="2" height="14" rx="0.5" fill="currentColor" stroke="none" />
+    <polygon points="18 5 9 12 18 19 18 5" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconStepForward: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <polygon points="6 5 15 12 6 19 6 5" fill="currentColor" stroke="none" />
+    <rect x="17" y="5" width="2" height="14" rx="0.5" fill="currentColor" stroke="none" />
+  </svg>
+);
