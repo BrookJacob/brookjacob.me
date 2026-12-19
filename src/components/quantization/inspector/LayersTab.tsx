@@ -27,7 +27,11 @@ import { HelpTip } from '../HelpTip';
 import { LayerRow } from './LayerRow';
 import { IconMore, IconSliders } from '../layout/StudioIcons';
 
-export const LayersTab: FC = () => {
+export interface LayersTabProps {
+  isCompact?: boolean;
+}
+
+export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
   const { refs, snapshot, history, passes, view, ui, worker, paint, io } = useStudio();
   const {
     settings,
@@ -118,8 +122,8 @@ export const LayersTab: FC = () => {
               </Popover.Trigger>
               <Popover.Portal>
                 <Popover.Content
-                  side="left"
-                  align="start"
+                  side={isCompact ? 'bottom' : 'left'}
+                  align={isCompact ? 'end' : 'start'}
                   sideOffset={10}
                   collisionPadding={12}
                   className="z-[100] w-64 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-3 space-y-3 text-xs"
@@ -353,6 +357,7 @@ export const LayersTab: FC = () => {
                 ink={ink}
                 index={idx}
                 totalCount={inks.length}
+                isCompact={isCompact}
                 displayHex={displayHex}
                 inkHex={inkHex}
                 coveragePct={coveragePct}

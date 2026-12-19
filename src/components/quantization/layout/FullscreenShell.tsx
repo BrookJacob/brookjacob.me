@@ -12,15 +12,22 @@ import { useEffect, useRef, type FC, type ReactNode, type RefObject } from 'reac
 export interface FullscreenShellProps {
   isFullscreen: boolean;
   returnFocusRef?: RefObject<HTMLButtonElement | null>;
+  onElementChange?: (el: HTMLDivElement | null) => void;
   children: ReactNode;
 }
 
 export const FullscreenShell: FC<FullscreenShellProps> = ({
   isFullscreen,
   returnFocusRef,
+  onElementChange,
   children,
 }) => {
   const shellRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onElementChange?.(shellRef.current);
+    return () => onElementChange?.(null);
+  }, [onElementChange]);
   const savedScrollRef = useRef<number | null>(null);
   const wasFullscreenRef = useRef<boolean>(false);
 

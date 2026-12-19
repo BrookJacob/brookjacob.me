@@ -17,6 +17,7 @@ export interface LayerRowProps {
   ink: Ink;
   index: number;
   totalCount: number;
+  isCompact?: boolean;
   displayHex: string;
   inkHex: string;
   coveragePct: number;
@@ -41,6 +42,7 @@ export interface LayerRowProps {
 export const LayerRow: FC<LayerRowProps> = ({
   ink,
   index,
+  isCompact = false,
   displayHex,
   inkHex,
   coveragePct,
@@ -125,7 +127,7 @@ export const LayerRow: FC<LayerRowProps> = ({
         </Popover.Trigger>
         <Popover.Portal>
           <Popover.Content
-            side="left"
+            side={isCompact ? 'bottom' : 'left'}
             align="center"
             sideOffset={10}
             collisionPadding={12}
