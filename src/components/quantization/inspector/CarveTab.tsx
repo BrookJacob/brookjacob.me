@@ -19,7 +19,7 @@ export const CarveTab: FC = () => {
   const { inks, swatches, overprintPlan } = worker;
 
   return (
-    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-5">
       {/* Deterministic Printmaker Insights */}
       <InsightsPanel
         insights={analysis.insights}
@@ -28,40 +28,42 @@ export const CarveTab: FC = () => {
       />
 
       {/* Adjacency Contrast Check */}
-      <ContrastPanel
-        result={analysis.contrastResult}
-        showContrastOverlay={analysis.showContrastOverlay}
-        onToggleContrastOverlay={() => {
-          analysis.setShowContrastOverlay((v) => !v);
-          analysis.setHighlightedPairKey(null);
-        }}
-        highlightedPairKey={analysis.highlightedPairKey}
-        onHighlightPair={(pair: AdjacentContrastPair | null) => {
-          if (!pair) {
+      <div className="pt-4 border-t border-paper-border/70 dark:border-carbon-border/70">
+        <ContrastPanel
+          result={analysis.contrastResult}
+          showContrastOverlay={analysis.showContrastOverlay}
+          onToggleContrastOverlay={() => {
+            analysis.setShowContrastOverlay((v) => !v);
             analysis.setHighlightedPairKey(null);
-          } else {
-            analysis.setHighlightedPairKey(getPairKey(pair.inkA, pair.inkB));
-            analysis.setShowContrastOverlay(true);
-          }
-        }}
-        onMergeBIntoA={(inkA, inkB) => paint.handleReplaceInk(inkB, inkA)}
-        onRecolorInk={(inkIdx) => {
-          const targetInk = inks[inkIdx];
-          if (targetInk) {
-            ui.setEditingStripInkId(targetInk.id);
-            ui.setInspectorTab('layers');
-          }
-        }}
-        helpSlot={<HelpTip topic="contrastCheck" />}
-      />
+          }}
+          highlightedPairKey={analysis.highlightedPairKey}
+          onHighlightPair={(pair: AdjacentContrastPair | null) => {
+            if (!pair) {
+              analysis.setHighlightedPairKey(null);
+            } else {
+              analysis.setHighlightedPairKey(getPairKey(pair.inkA, pair.inkB));
+              analysis.setShowContrastOverlay(true);
+            }
+          }}
+          onMergeBIntoA={(inkA, inkB) => paint.handleReplaceInk(inkB, inkA)}
+          onRecolorInk={(inkIdx) => {
+            const targetInk = inks[inkIdx];
+            if (targetInk) {
+              ui.setEditingStripInkId(targetInk.id);
+              ui.setInspectorTab('layers');
+            }
+          }}
+          helpSlot={<HelpTip topic="contrastCheck" />}
+        />
+      </div>
 
       {/* Step-by-step Reduction Carving Script */}
       <section
         aria-label="Reduction carving guide"
-        className="pt-3 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-2.5"
+        className="pt-4 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-2.5"
       >
         <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold text-paper-text dark:text-carbon-text m-0">
+          <h3 className="text-[11px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
             Carving Script
           </h3>
           <button

@@ -181,7 +181,7 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
   return (
     <aside
       aria-label="Studio inspector"
-      className="flex flex-col shrink-0 min-h-0 min-w-0 h-full w-[272px] @3xl/studio:w-[296px] @5xl/studio:w-[320px] border-l border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden"
+      className="flex flex-col shrink-0 min-h-0 min-w-0 h-full w-[280px] @3xl/studio:w-[304px] @5xl/studio:w-[344px] border-l border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden"
     >
       {panelBody}
     </aside>
