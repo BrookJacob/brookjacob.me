@@ -1,12 +1,11 @@
 /**
- * Two-tier React hook wrapping the RGB Dot Matrix Web Worker.
+ * Two-tier React hook wrapping the Halftone Web Worker.
  *
  * - Heavy tier (worker, debounced): regenerates Float32Array dot geometry when
- *   source image or geometry params change.
+ *   source image or geometry/separation/angle/mesh params change.
  * - Fast tier (instant main thread): caller repaints from cached `result` when
- *   only viewMode, blendMode, alphaEnabled, opacityPercent, or polarity change.
- * - Export helper: `generateForExport()` runs on the worker without mutating
- *   live preview state so native-resolution exports never stall the UI.
+ *   only viewMode, blendMode, substrate/ink swatches, opacity, or polarity change.
+ * - Export helper: `generateForExport()` runs on the worker without mutating live preview state.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import {
@@ -80,19 +79,11 @@ export const useRgbDotMatrixWorker = ({
     };
   }, []);
 
-  const {
-    gridSpacing,
-    scaleFactor,
-    minRadius,
-    maxRadius,
-    allowOverlap,
-    gamma,
-    dotShape,
-    samplingMode,
-    subsampleEnabled,
-  } = geometryParams;
+  // Stable serialized key covering nested `angles` object cleanly
+  const paramsKey = JSON.stringify(geometryParams);
+  const latestParamsRef = useRef<DotGeometryParams>(geometryParams);
+  latestParamsRef.current = geometryParams;
 
-  // Dispatch debounced geometry generation whenever source or geometry params change
   useEffect(() => {
     if (imageVersion === 0) return;
 
@@ -106,17 +97,7 @@ export const useRgbDotMatrixWorker = ({
       const height = canvas.height;
       const imgData = ctx.getImageData(0, 0, width, height);
       const pixels = new Uint8ClampedArray(imgData.data);
-      const params: DotGeometryParams = {
-        gridSpacing,
-        scaleFactor,
-        minRadius,
-        maxRadius,
-        allowOverlap,
-        gamma,
-        dotShape,
-        samplingMode,
-        subsampleEnabled,
-      };
+      const params = latestParamsRef.current;
 
       const worker = workerRef.current;
       if (worker) {
@@ -141,21 +122,8 @@ export const useRgbDotMatrixWorker = ({
     }, 35);
 
     return () => window.clearTimeout(timer);
-  }, [
-    sourceCanvasRef,
-    imageVersion,
-    gridSpacing,
-    scaleFactor,
-    minRadius,
-    maxRadius,
-    allowOverlap,
-    gamma,
-    dotShape,
-    samplingMode,
-    subsampleEnabled,
-  ]);
+  }, [sourceCanvasRef, imageVersion, paramsKey]);
 
-  /** Compute dot geometry for an arbitrary RGBA buffer without mutating preview state. */
   const generateForExport = useCallback(
     (
       pixels: Uint8ClampedArray,

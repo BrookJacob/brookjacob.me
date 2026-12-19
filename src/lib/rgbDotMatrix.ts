@@ -1,71 +1,206 @@
 /**
- * Pure RGB Dot Matrix Engine
+ * Pure Halftone & Screen-Printing Engine
  *
- * Clean TypeScript port of `RGB Dot Matrix/main.py` with zero mutable
- * module-level globals. Fixes the legacy script's core bottlenecks and quirks:
+ * Zero mutable module-level globals. Powers both RGB (with optional choked
+ * White Underbase plate) and CMYK (with GCR black generation) workflows:
  *   1. O(1) cell/quadrant averaging via Float64Array 2D summed-area tables.
- *   2. Per-cell average sampling by default (with optional center-pixel toggle).
- *   3. Sub-pixel Float32Array positions and radii (no ceil/round quantization).
- *   4. Default minRadius = 0 so pure black regions produce zero dots.
- *   5. Spacing-aware overlap clamping + intra-cell separation math.
- *   6. Optimal 24-permutation distinct-quadrant sub-sample assignment that
- *      consistently honors scaleFactor (never piling onto the cell center).
- *   7. Geometry-driven plate rendering (never reading R/G/B color channels),
- *      physical DPI print layout, registration marks, and vector SVG export.
+ *   2. Sub-pixel Float32Array positions, radii, and screen-angle rotations.
+ *   3. Area-linear halftone sizing (r ∝ sqrt(tone)) + dot-gain compensation.
+ *   4. Placement modes: Triangle, 24-permutation Sub-sample, & Angled Grid.
+ *   5. Dot shapes: Circle, Ellipse (rotated along screen angle), & Square + deterministic jitter.
+ *   6. Mesh-count preflight (effective LPI, min printable dot diameter, Keep/Drop/Clamp).
+ *   7. Physically-based 16-band Spectral Kubelka-Munk ink compositing, plus Multiply / Source-Over / Additive.
+ *   8. Press-ready film export: sheet presets (Letter/Tabloid/13×19"), mirror for exposure,
+ *      staggered plate labels, 10–100% exposure step wedge, trap/spread & underbase choke.
  */
+import {
+  compositeSpectralLayersToRgba,
+  type InkOpticsMode,
+  type SpectralInkSpec,
+} from './inkBlending';
 
-export type DotShape = 'circle' | 'square';
-export type DotBlendMode = 'source-over' | 'additive';
+export type ColorModel = 'rgb' | 'cmyk';
+export type DotShape = 'circle' | 'ellipse' | 'square';
+export type DotBlendMode = 'spectral-km' | 'multiply' | 'source-over' | 'additive';
 export type DotSamplingMode = 'cell-average' | 'center-pixel';
-export type DotViewMode = 'composite' | 'r' | 'g' | 'b' | 'plates';
+export type DotPlacementMode = 'triangle' | 'subsample' | 'angled-grid';
+export type HalftoneCurve = 'area-linear' | 'radius-linear';
+export type MinDotPolicy = 'keep' | 'drop' | 'clamp';
 export type PlatePolarity = 'positive' | 'negative';
 export type PhysicalUnit = 'in' | 'mm';
-export type ChannelKey = 'r' | 'g' | 'b';
+export type SheetPresetId = 'custom' | 'letter' | 'tabloid' | 'super-b';
+export type MeshCount = 110 | 156 | 200 | 230 | 305 | 355;
 
-export interface RgbDotMatrixParams {
+export type ChannelKey = 'r' | 'g' | 'b' | 'w' | 'c' | 'm' | 'y' | 'k';
+export type DotViewMode = 'composite' | 'plates' | ChannelKey;
+
+export interface MeshPresetInfo {
+  mesh: MeshCount;
+  label: string;
+  minDotMm: number;
+  recommendedMaxLpi: number;
+  useCase: string;
+}
+
+export const MESH_PRESETS: Record<MeshCount, MeshPresetInfo> = {
+  110: { mesh: 110, label: '110 mesh', minDotMm: 0.55, recommendedMaxLpi: 35, useCase: 'Heavy opaque / coarse textile' },
+  156: { mesh: 156, label: '156 mesh', minDotMm: 0.38, recommendedMaxLpi: 45, useCase: 'Standard textile / bold poster' },
+  200: { mesh: 200, label: '200 mesh', minDotMm: 0.30, recommendedMaxLpi: 55, useCase: 'Fine textile / mid-detail art' },
+  230: { mesh: 230, label: '230 mesh', minDotMm: 0.25, recommendedMaxLpi: 65, useCase: 'Detailed poster / halftone' },
+  305: { mesh: 305, label: '305 mesh', minDotMm: 0.18, recommendedMaxLpi: 85, useCase: 'Fine halftone / cotton rag' },
+  355: { mesh: 355, label: '355 mesh', minDotMm: 0.14, recommendedMaxLpi: 100, useCase: 'Ultra-fine detail / UV film' },
+};
+
+export const MESH_OPTIONS: MeshCount[] = [110, 156, 200, 230, 305, 355];
+
+export interface SheetPresetInfo {
+  id: SheetPresetId;
+  label: string;
+  widthIn: number | null;
+  heightIn: number | null;
+}
+
+export const SHEET_PRESETS: Record<SheetPresetId, SheetPresetInfo> = {
+  custom: { id: 'custom', label: 'Custom Fit', widthIn: null, heightIn: null },
+  letter: { id: 'letter', label: 'Letter (8.5 × 11 in)', widthIn: 8.5, heightIn: 11 },
+  tabloid: { id: 'tabloid', label: 'Tabloid (11 × 17 in)', widthIn: 11, heightIn: 17 },
+  'super-b': { id: 'super-b', label: 'Super B (13 × 19 in)', widthIn: 13, heightIn: 19 },
+};
+
+export const ELLIPSE_MAJOR_RATIO = 1.32;
+export const ELLIPSE_MINOR_RATIO = 1 / ELLIPSE_MAJOR_RATIO; // area-preserving vs circle
+
+export const CHANNEL_META: Record<
+  ChannelKey,
+  { label: string; plateName: string; shortLabel: string; defaultColor: string }
+> = {
+  r: { label: 'Red', plateName: 'RED', shortLabel: 'R', defaultColor: '#e62e2e' },
+  g: { label: 'Green', plateName: 'GREEN', shortLabel: 'G', defaultColor: '#1ca64c' },
+  b: { label: 'Blue', plateName: 'BLUE', shortLabel: 'B', defaultColor: '#1e50d9' },
+  w: { label: 'White Base', plateName: 'WHITE BASE', shortLabel: 'W', defaultColor: '#f7f5f0' },
+  c: { label: 'Cyan', plateName: 'CYAN', shortLabel: 'C', defaultColor: '#00a6e6' },
+  m: { label: 'Magenta', plateName: 'MAGENTA', shortLabel: 'M', defaultColor: '#e6007e' },
+  y: { label: 'Yellow', plateName: 'YELLOW', shortLabel: 'Y', defaultColor: '#ffdd00' },
+  k: { label: 'Black (K)', plateName: 'BLACK', shortLabel: 'K', defaultColor: '#1c1b1a' },
+};
+
+export const CLASSIC_ANGLES_RGB: Record<'r' | 'g' | 'b' | 'w', number> = {
+  r: 15,
+  g: 75,
+  b: 45,
+  w: 0,
+};
+
+export const CLASSIC_ANGLES_CMYK: Record<'c' | 'm' | 'y' | 'k', number> = {
+  c: 15,
+  m: 75,
+  y: 0,
+  k: 45,
+};
+
+export const DEFAULT_INK_COLORS: Record<ChannelKey, string> = {
+  r: CHANNEL_META.r.defaultColor,
+  g: CHANNEL_META.g.defaultColor,
+  b: CHANNEL_META.b.defaultColor,
+  w: CHANNEL_META.w.defaultColor,
+  c: CHANNEL_META.c.defaultColor,
+  m: CHANNEL_META.m.defaultColor,
+  y: CHANNEL_META.y.defaultColor,
+  k: CHANNEL_META.k.defaultColor,
+};
+
+export const DEFAULT_SUBSTRATE_RGB = '#141413';
+export const DEFAULT_SUBSTRATE_CMYK = '#faf8f5';
+
+export interface HalftoneParams {
+  colorModel: ColorModel;
   gridSpacing: number;
   scaleFactor: number;
   minRadius: number;
   maxRadius: number;
   allowOverlap: boolean;
   gamma: number;
+  halftoneCurve: HalftoneCurve;
+  dotGainPercent: number; // 0..35 (midtone pre-press pullback)
   dotShape: DotShape;
   samplingMode: DotSamplingMode;
-  subsampleEnabled: boolean;
-  alphaEnabled: boolean;
-  opacityPercent: number;
+  placementMode: DotPlacementMode;
+  jitterPercent: number; // 0..100 deterministic stochastic offset
+  angles: Record<ChannelKey, number>; // degrees 0..180
+  gcrAmount: number; // 0..1 for CMYK black generation
+  whiteUnderbase: boolean; // RGB dark-stock 4th plate
+  underbaseChokeMm: number; // 0..0.8 mm inward choke for W plate
+  trapChokeMm: number; // -0.5..+0.5 mm plate spread (+) or choke (-)
+  meshCount: MeshCount;
+  printWidthIn: number; // shared with export physical width for live LPI & preflight
+  minDotPolicy: MinDotPolicy;
+  inkColors: Record<ChannelKey, string>;
+  substrateHex: string;
   blendMode: DotBlendMode;
+  alphaEnabled: boolean;
+  opacityPercent: number; // 0..100
+  inkThickness: number; // 0.2..2.5 for spectral Kubelka-Munk optics
 }
 
 export type DotGeometryParams = Pick<
-  RgbDotMatrixParams,
+  HalftoneParams,
+  | 'colorModel'
   | 'gridSpacing'
   | 'scaleFactor'
   | 'minRadius'
   | 'maxRadius'
   | 'allowOverlap'
   | 'gamma'
+  | 'halftoneCurve'
+  | 'dotGainPercent'
   | 'dotShape'
   | 'samplingMode'
-  | 'subsampleEnabled'
+  | 'placementMode'
+  | 'jitterPercent'
+  | 'angles'
+  | 'gcrAmount'
+  | 'whiteUnderbase'
+  | 'underbaseChokeMm'
+  | 'trapChokeMm'
+  | 'meshCount'
+  | 'printWidthIn'
+  | 'minDotPolicy'
 >;
 
-export const DEFAULT_RGB_DOT_MATRIX_PARAMS: RgbDotMatrixParams = {
-  gridSpacing: 20,
+export const DEFAULT_HALFTONE_PARAMS: HalftoneParams = {
+  colorModel: 'cmyk',
+  gridSpacing: 16,
   scaleFactor: 0.8,
   minRadius: 0,
-  maxRadius: 4,
+  maxRadius: 6,
   allowOverlap: false,
-  gamma: 1.8,
+  gamma: 1.0,
+  halftoneCurve: 'area-linear',
+  dotGainPercent: 12,
   dotShape: 'circle',
   samplingMode: 'cell-average',
-  subsampleEnabled: false,
+  placementMode: 'angled-grid',
+  jitterPercent: 0,
+  angles: {
+    ...CLASSIC_ANGLES_RGB,
+    ...CLASSIC_ANGLES_CMYK,
+  },
+  gcrAmount: 0.7,
+  whiteUnderbase: false,
+  underbaseChokeMm: 0.2,
+  trapChokeMm: 0,
+  meshCount: 230,
+  printWidthIn: 8,
+  minDotPolicy: 'keep',
+  inkColors: { ...DEFAULT_INK_COLORS },
+  substrateHex: DEFAULT_SUBSTRATE_CMYK,
+  blendMode: 'spectral-km',
   alphaEnabled: false,
-  opacityPercent: 80,
-  blendMode: 'source-over',
+  opacityPercent: 85,
+  inkThickness: 1.0,
 };
 
-export const RGB_DOT_MATRIX_LIMITS = {
+export const HALFTONE_LIMITS = {
   gridSpacingMin: 5,
   gridSpacingMax: 100,
   scaleFactorMin: 0.01,
@@ -75,26 +210,53 @@ export const RGB_DOT_MATRIX_LIMITS = {
   maxRadiusHardMax: 50,
   gammaMin: 0.1,
   gammaMax: 5.0,
+  dotGainMin: 0,
+  dotGainMax: 35,
+  jitterMin: 0,
+  jitterMax: 100,
   opacityMin: 0,
   opacityMax: 100,
+  thicknessMin: 0.2,
+  thicknessMax: 2.5,
+  gcrMin: 0,
+  gcrMax: 1,
+  chokeMin: 0,
+  chokeMax: 0.8,
+  trapMin: -0.5,
+  trapMax: 0.5,
 } as const;
 
 export interface DotChannelGeometry {
+  key: ChannelKey;
+  angleDeg: number;
   x: Float32Array;
   y: Float32Array;
-  radius: Float32Array;
+  radius: Float32Array; // <= 0 means skipped
+}
+
+export interface PreflightStats {
+  meshCount: MeshCount;
+  effectiveLpi: number;
+  minPrintableDiameterMm: number;
+  minPrintableRadiusPx: number;
+  subPrintableCount: number; // before drop/clamp (so warnings remain accurate)
+  droppedCount: number;
+  clampedCount: number;
+  peakInkCoveragePct: number; // max channel sum % (especially useful for CMYK)
+  minDotDiameterMm: number;
 }
 
 export interface DotMatrixResult {
   width: number;
   height: number;
-  cellCount: number;
-  activeDotCount: number;
+  colorModel: ColorModel;
   gridSpacing: number;
   dotShape: DotShape;
-  r: DotChannelGeometry;
-  g: DotChannelGeometry;
-  b: DotChannelGeometry;
+  channelOrder: ChannelKey[]; // composite draw order (e.g. ['w','r','g','b'] or ['c','m','y','k'])
+  channels: Partial<Record<ChannelKey, DotChannelGeometry>>;
+  cellCount: number;
+  activeDotCount: number;
+  preflight: PreflightStats;
 }
 
 export interface IntegralRgb {
@@ -113,7 +275,11 @@ export interface PrintLayoutSpec {
   unit: PhysicalUnit;
   dpi: number;
   registrationMarks: boolean;
-  marginValue: number; // in `unit` (e.g., 0.5 in or 12 mm)
+  marginValue: number;
+  sheetPreset: SheetPresetId;
+  mirrorForExposure: boolean;
+  staggeredLabels: boolean;
+  exposureStepWedge: boolean;
 }
 
 export interface RegistrationMarkPoint {
@@ -125,6 +291,7 @@ export interface RegistrationMarkPoint {
 export interface PrintLayout {
   unit: PhysicalUnit;
   dpi: number;
+  sheetPreset: SheetPresetId;
   physicalWidthIn: number;
   physicalHeightIn: number;
   totalWidthIn: number;
@@ -143,38 +310,36 @@ export interface PrintLayout {
   markRadiusPx: number;
   fontSizePx: number;
   registrationMarks: boolean;
+  mirrorForExposure: boolean;
+  staggeredLabels: boolean;
+  exposureStepWedge: boolean;
+  fitsOnSheet: boolean;
   marks: RegistrationMarkPoint[];
   footerY: number;
+  wedgeRect: { x: number; y: number; width: number; height: number } | null;
 }
 
 export interface CompositeRenderOptions {
+  blendMode: DotBlendMode;
+  substrateHex: string;
+  inkColors: Record<ChannelKey, string>;
+  inkThickness: number;
   alphaEnabled: boolean;
   opacityPercent: number;
-  blendMode: DotBlendMode;
-  /** Optional reusable per-channel canvas pool scoped to the caller instance. */
-  layerPool?: {
-    r: HTMLCanvasElement;
-    g: HTMLCanvasElement;
-    b: HTMLCanvasElement;
-  };
+  layerPool?: Partial<Record<ChannelKey, HTMLCanvasElement>>;
   layout?: PrintLayout;
 }
 
 export interface PlateRenderOptions {
   polarity: PlatePolarity;
   layout?: PrintLayout;
+  plateIndex?: number;
+  plateCount?: number;
   channelLabel?: string;
 }
 
-export const CHANNEL_META: Record<ChannelKey, { label: string; plateName: string; color: string }> = {
-  r: { label: 'Red', plateName: 'RED', color: '#ff0000' },
-  g: { label: 'Green', plateName: 'GREEN', color: '#00ff00' },
-  b: { label: 'Blue', plateName: 'BLUE', color: '#0000ff' },
-};
+const QUADRANT_ORDER = [0, 1, 2, 3] as const;
 
-const QUADRANT_ORDER = [0, 1, 2, 3] as const; // tl, tr, bl, br
-
-// Precompute all 4 * 3 * 2 = 24 distinct (qR, qG, qB) permutations deterministically.
 const DISTINCT_QUADRANT_PERMUTATIONS: ReadonlyArray<readonly [number, number, number]> = (() => {
   const perms: Array<[number, number, number]> = [];
   for (const r of QUADRANT_ORDER) {
@@ -189,7 +354,13 @@ const DISTINCT_QUADRANT_PERMUTATIONS: ReadonlyArray<readonly [number, number, nu
   return perms;
 })();
 
-/** Round-half-to-even (Python 3 `round()` parity) for deterministic sub-box boundaries. */
+/** Active channels in physical composite print order (bottom layer first). */
+export function getChannelOrder(colorModel: ColorModel, whiteUnderbase: boolean): ChannelKey[] {
+  if (colorModel === 'cmyk') return ['y', 'm', 'c', 'k'];
+  return whiteUnderbase ? ['w', 'r', 'g', 'b'] : ['r', 'g', 'b'];
+}
+
+/** Round-half-to-even (Python 3 `round()` parity). */
 export function pyRound(value: number): number {
   const floor = Math.floor(value);
   const frac = value - floor;
@@ -198,10 +369,18 @@ export function pyRound(value: number): number {
   return floor % 2 === 0 ? floor : floor + 1;
 }
 
+/** Deterministic integer hash -> float in [-1, 1] for flicker-free stochastic jitter. */
+function hashToSignedUnit(ix: number, iy: number, seed: number): number {
+  let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 2147483647)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return (h / 4294967295) * 2 - 1;
+}
+
 /** Compute the safe max dot radius cap when overlap guarding is active. */
 export function getMaxRadiusCap(gridSpacing: number, allowOverlap: boolean): number {
-  if (allowOverlap) return RGB_DOT_MATRIX_LIMITS.maxRadiusHardMax;
-  return Math.max(RGB_DOT_MATRIX_LIMITS.maxRadiusMin, gridSpacing / 2);
+  if (allowOverlap) return HALFTONE_LIMITS.maxRadiusHardMax;
+  return Math.max(HALFTONE_LIMITS.maxRadiusMin, gridSpacing / 2);
 }
 
 /** Clamp min/max dot radii consistently relative to gridSpacing and allowOverlap. */
@@ -212,48 +391,101 @@ export function clampRadiusParams(
   allowOverlap: boolean
 ): { minRadius: number; maxRadius: number; maxCap: number } {
   const safeSpacing = Math.max(
-    RGB_DOT_MATRIX_LIMITS.gridSpacingMin,
-    Math.min(RGB_DOT_MATRIX_LIMITS.gridSpacingMax, Math.round(gridSpacing))
+    HALFTONE_LIMITS.gridSpacingMin,
+    Math.min(HALFTONE_LIMITS.gridSpacingMax, Math.round(gridSpacing))
   );
   const maxCap = getMaxRadiusCap(safeSpacing, allowOverlap);
-  const clampedMax = Math.max(RGB_DOT_MATRIX_LIMITS.maxRadiusMin, Math.min(maxCap, maxRadius));
-  const clampedMin = Math.max(RGB_DOT_MATRIX_LIMITS.minRadiusMin, Math.min(clampedMax, minRadius));
+  const clampedMax = Math.max(HALFTONE_LIMITS.maxRadiusMin, Math.min(maxCap, maxRadius));
+  const clampedMin = Math.max(HALFTONE_LIMITS.minRadiusMin, Math.min(clampedMax, minRadius));
   return { minRadius: clampedMin, maxRadius: clampedMax, maxCap };
 }
 
-/** Minimum center-to-center distance between any two channels inside a cell. */
+/** Minimum center-to-center distance between adjacent channels inside a cell. */
 export function getMinIntraCellSeparation(
   gridSpacing: number,
   scaleFactor: number,
-  subsampleEnabled: boolean
+  placementMode: DotPlacementMode
 ): number {
-  const baseDistance = subsampleEnabled ? gridSpacing * 0.5 : gridSpacing;
+  if (placementMode === 'angled-grid') return gridSpacing;
+  const baseDistance = placementMode === 'subsample' ? gridSpacing * 0.5 : gridSpacing;
   return baseDistance * Math.max(0, scaleFactor);
 }
 
-/** Sub-pixel gamma-mapped dot radius; returns exact 0 when minRadius === 0 and channel === 0. */
+/** Apply parabolic pre-press dot-gain compensation pulling midtones down before film output. */
+export function applyDotGainCompensation(tone01: number, dotGainPercent: number): number {
+  const t = Math.max(0, Math.min(1, tone01));
+  if (dotGainPercent <= 0 || t <= 0 || t >= 1) return t;
+  const gain = Math.max(0, Math.min(0.4, dotGainPercent / 100));
+  return Math.max(0, Math.min(1, t - gain * 4 * t * (1 - t)));
+}
+
+/**
+ * Compute sub-pixel dot radius from normalized tone (0..1).
+ * - 'area-linear': radius ∝ sqrt(tone^gamma) so printed ink AREA scales linearly with tone.
+ * - 'radius-linear': radius ∝ tone^gamma (legacy `main.py` behavior).
+ */
+export function calculateDotRadiusFromTone(
+  tone01: number,
+  minRadius: number,
+  maxRadius: number,
+  gamma: number,
+  curve: HalftoneCurve = 'area-linear',
+  dotGainPercent = 0
+): number {
+  if (maxRadius <= 0) return 0;
+  if (maxRadius <= minRadius) return Math.max(0, minRadius);
+
+  const compensated = applyDotGainCompensation(tone01, dotGainPercent);
+  if (compensated <= 0) return Math.max(0, minRadius);
+
+  const safeGamma = Number.isFinite(gamma) && gamma > 0 ? gamma : 1;
+  const gammaApplied = safeGamma === 1 ? compensated : Math.pow(compensated, safeGamma);
+  const radialFactor = curve === 'area-linear' ? Math.sqrt(gammaApplied) : gammaApplied;
+  return Math.max(0, minRadius + radialFactor * (maxRadius - minRadius));
+}
+
+/** Convenience wrapper accepting 0..255 channel intensity. */
 export function calculateDotRadius(
   channelValue: number,
   minRadius: number,
   maxRadius: number,
-  gamma: number
+  gamma: number,
+  curve: HalftoneCurve = 'area-linear',
+  dotGainPercent = 0
 ): number {
-  const clamped = Math.max(0, Math.min(255, channelValue));
-  if (maxRadius <= 0) return 0;
-  if (maxRadius <= minRadius) return Math.max(0, minRadius);
-
-  const normalized = clamped / 255;
-  if (normalized === 0) return Math.max(0, minRadius);
-
-  const safeGamma = Number.isFinite(gamma) && gamma > 0 ? gamma : 1;
-  const corrected = safeGamma === 1 ? normalized : Math.pow(normalized, safeGamma);
-  return Math.max(0, minRadius + corrected * (maxRadius - minRadius));
+  return calculateDotRadiusFromTone(channelValue / 255, minRadius, maxRadius, gamma, curve, dotGainPercent);
 }
 
-/**
- * Build an overflow-free Float64Array 2D summed-area table for RGBA pixels.
- * Enables O(1) exact mean RGB queries for any rectangular cell or quadrant.
- */
+/** Convert RGB (0..255) to CMYK (0..1) using configurable GCR black generation. */
+export function rgbToCmyk(
+  r: number,
+  g: number,
+  b: number,
+  gcrAmount = 0.7
+): [number, number, number, number] {
+  const rn = Math.max(0, Math.min(1, r / 255));
+  const gn = Math.max(0, Math.min(1, g / 255));
+  const bn = Math.max(0, Math.min(1, b / 255));
+
+  const c0 = 1 - rn;
+  const m0 = 1 - gn;
+  const y0 = 1 - bn;
+  const kMax = Math.min(c0, m0, y0);
+  const k = kMax * Math.max(0, Math.min(1, gcrAmount));
+
+  const denom = 1 - k;
+  if (denom <= 1e-6) {
+    return [0, 0, 0, 1];
+  }
+  return [
+    Math.max(0, Math.min(1, (c0 - k) / denom)),
+    Math.max(0, Math.min(1, (m0 - k) / denom)),
+    Math.max(0, Math.min(1, (y0 - k) / denom)),
+    k,
+  ];
+}
+
+/** Build an overflow-free Float64Array 2D summed-area table for RGBA pixels. */
 export function buildIntegralRgb(
   pixels: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -303,9 +535,7 @@ export function queryRectAverage(
   const x1 = Math.max(0, Math.min(integral.width, pyRound(right)));
   const y1 = Math.max(0, Math.min(integral.height, pyRound(bottom)));
 
-  if (x1 <= x0 || y1 <= y0) {
-    return [0, 0, 0];
-  }
+  if (x1 <= x0 || y1 <= y0) return [0, 0, 0];
 
   const area = (x1 - x0) * (y1 - y0);
   const s = integral.stride;
@@ -321,11 +551,7 @@ export function queryRectAverage(
   ];
 }
 
-/**
- * Optimal assignment of R, G, and B channels to 3 distinct quadrants among
- * [tl, tr, bl, br], maximizing total channel excess `c - 0.5 * (other1 + other2)`.
- * Deterministic tie-breaking follows fixed quadrant order.
- */
+/** Optimal 24-permutation distinct-quadrant assignment by channel excess. */
 export function assignOptimalQuadrants(
   quadAverages: readonly [
     readonly [number, number, number],
@@ -360,10 +586,156 @@ export function assignOptimalQuadrants(
   return [bestPerm[0], bestPerm[1], bestPerm[2]];
 }
 
-/**
- * Generate sub-pixel Float32Array dot geometry for all three RGB channels.
- * Pure, stateless, and safe to execute inside a Web Worker or Node tests.
- */
+function samplePointRgb(
+  pixels: Uint8ClampedArray | Uint8Array,
+  integral: IntegralRgb | null,
+  width: number,
+  height: number,
+  cx: number,
+  cy: number,
+  halfBox: number,
+  samplingMode: DotSamplingMode
+): [number, number, number] {
+  if (samplingMode === 'cell-average' && integral) {
+    return queryRectAverage(integral, cx - halfBox, cy - halfBox, cx + halfBox, cy + halfBox);
+  }
+  const xi = Math.max(0, Math.min(width - 1, Math.floor(cx)));
+  const yi = Math.max(0, Math.min(height - 1, Math.floor(cy)));
+  const off = (yi * width + xi) * 4;
+  return [pixels[off], pixels[off + 1], pixels[off + 2]];
+}
+
+/** Generate rotated halftone lattice for a single channel at `angleDeg`. */
+function generateRotatedChannel(
+  channelKey: ChannelKey,
+  angleDeg: number,
+  pixels: Uint8ClampedArray | Uint8Array,
+  integral: IntegralRgb | null,
+  width: number,
+  height: number,
+  params: DotGeometryParams,
+  minRadius: number,
+  maxRadius: number,
+  trapPx: number,
+  underbaseChokePx: number,
+  minPrintableRadiusPx: number,
+  seed: number,
+  peakInkTracker: { value: number }
+): {
+  geom: DotChannelGeometry;
+  subPrintable: number;
+  dropped: number;
+  clamped: number;
+  minDiaPx: number;
+} {
+  const step = params.gridSpacing;
+  const halfBox = step * 0.5;
+  const rad = (angleDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cxImg = width * 0.5;
+  const cyImg = height * 0.5;
+
+  // Bounding radius covering all 4 corners of the image from its center
+  const maxR = Math.hypot(cxImg, cyImg) + step;
+  const jitterAmp = step * 0.4 * (Math.max(0, Math.min(100, params.jitterPercent)) / 100);
+
+  const xs: number[] = [];
+  const ys: number[] = [];
+  const rs: number[] = [];
+
+  let subPrintable = 0;
+  let dropped = 0;
+  let clamped = 0;
+  let minDiaPx = Infinity;
+
+  for (let v = -maxR, iv = 0; v <= maxR; v += step, iv++) {
+    for (let u = -maxR, iu = 0; u <= maxR; u += step, iu++) {
+      let x = cxImg + u * cos - v * sin;
+      let y = cyImg + u * sin + v * cos;
+
+      if (jitterAmp > 0) {
+        x += hashToSignedUnit(iu, iv, seed) * jitterAmp;
+        y += hashToSignedUnit(iu, iv, seed + 17) * jitterAmp;
+      }
+
+      if (x < -halfBox || x > width + halfBox || y < -halfBox || y > height + halfBox) {
+        continue;
+      }
+
+      const [sr, sg, sb] = samplePointRgb(pixels, integral, width, height, x, y, halfBox, params.samplingMode);
+      let tone = 0;
+
+      if (params.colorModel === 'cmyk') {
+        const cmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
+        const totalPct = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
+        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
+        tone =
+          channelKey === 'c' ? cmyk[0] : channelKey === 'm' ? cmyk[1] : channelKey === 'y' ? cmyk[2] : cmyk[3];
+      } else {
+        const rn = sr / 255;
+        const gn = sg / 255;
+        const bn = sb / 255;
+        if (channelKey === 'w') {
+          tone = Math.max(rn, gn, bn);
+        } else {
+          const totalPct = (rn + gn + bn) * 100;
+          if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
+          tone = channelKey === 'r' ? rn : channelKey === 'g' ? gn : bn;
+        }
+      }
+
+      let r = calculateDotRadiusFromTone(
+        tone,
+        minRadius,
+        maxRadius,
+        params.gamma,
+        params.halftoneCurve,
+        params.dotGainPercent
+      );
+
+      if (r > 0) {
+        r += channelKey === 'w' ? -underbaseChokePx : trapPx;
+        if (r <= 0) r = 0;
+      }
+
+      if (r > 0 && r < minPrintableRadiusPx) {
+        subPrintable++;
+        if (params.minDotPolicy === 'drop') {
+          r = 0;
+          dropped++;
+        } else if (params.minDotPolicy === 'clamp') {
+          r = minPrintableRadiusPx;
+          clamped++;
+        }
+      }
+
+      if (r > 0 && r * 2 < minDiaPx) {
+        minDiaPx = r * 2;
+      }
+
+      xs.push(x);
+      ys.push(y);
+      rs.push(r);
+    }
+  }
+
+  return {
+    geom: {
+      key: channelKey,
+      angleDeg,
+      x: new Float32Array(xs),
+      y: new Float32Array(ys),
+      radius: new Float32Array(rs),
+    },
+    subPrintable,
+    dropped,
+    clamped,
+    minDiaPx,
+  };
+}
+
+/** Generate full multi-channel halftone geometry & mesh preflight statistics. */
 export function generateDotMatrix(
   pixels: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -373,12 +745,12 @@ export function generateDotMatrix(
   const safeW = Math.max(0, Math.floor(width));
   const safeH = Math.max(0, Math.floor(height));
   const gridSpacing = Math.max(
-    RGB_DOT_MATRIX_LIMITS.gridSpacingMin,
-    Math.min(RGB_DOT_MATRIX_LIMITS.gridSpacingMax, Math.round(params.gridSpacing))
+    HALFTONE_LIMITS.gridSpacingMin,
+    Math.min(HALFTONE_LIMITS.gridSpacingMax, Math.round(params.gridSpacing))
   );
   const scaleFactor = Math.max(
-    RGB_DOT_MATRIX_LIMITS.scaleFactorMin,
-    Math.min(RGB_DOT_MATRIX_LIMITS.scaleFactorMax, params.scaleFactor)
+    HALFTONE_LIMITS.scaleFactorMin,
+    Math.min(HALFTONE_LIMITS.scaleFactorMax, params.scaleFactor)
   );
   const { minRadius, maxRadius } = clampRadiusParams(
     gridSpacing,
@@ -387,52 +759,169 @@ export function generateDotMatrix(
     params.allowOverlap
   );
 
-  const cols = safeW > 0 ? Math.ceil(safeW / gridSpacing) : 0;
-  const rows = safeH > 0 ? Math.ceil(safeH / gridSpacing) : 0;
-  const cellCount = cols * rows;
+  const channelOrder = getChannelOrder(params.colorModel, params.whiteUnderbase);
+  const printWidthIn = Math.max(0.5, params.printWidthIn);
+  const pxPerIn = safeW > 0 ? safeW / printWidthIn : 100;
+  const pxPerMm = pxPerIn / 25.4;
+  const meshInfo = MESH_PRESETS[params.meshCount] ?? MESH_PRESETS[230];
+  const minPrintableRadiusPx = (meshInfo.minDotMm * 0.5) * pxPerMm;
+  const effectiveLpi = pxPerIn / gridSpacing;
+  const trapPx = params.trapChokeMm * pxPerMm;
+  const underbaseChokePx = Math.max(0, params.underbaseChokeMm) * pxPerMm;
 
-  const rx = new Float32Array(cellCount);
-  const ry = new Float32Array(cellCount);
-  const rr = new Float32Array(cellCount);
-  const gx = new Float32Array(cellCount);
-  const gy = new Float32Array(cellCount);
-  const gr = new Float32Array(cellCount);
-  const bx = new Float32Array(cellCount);
-  const by = new Float32Array(cellCount);
-  const br = new Float32Array(cellCount);
-
-  if (cellCount === 0) {
+  const emptyChannels: Partial<Record<ChannelKey, DotChannelGeometry>> = {};
+  if (safeW === 0 || safeH === 0) {
+    for (const ch of channelOrder) {
+      emptyChannels[ch] = {
+        key: ch,
+        angleDeg: params.angles[ch] ?? 0,
+        x: new Float32Array(0),
+        y: new Float32Array(0),
+        radius: new Float32Array(0),
+      };
+    }
     return {
       width: safeW,
       height: safeH,
-      cellCount: 0,
-      activeDotCount: 0,
+      colorModel: params.colorModel,
       gridSpacing,
       dotShape: params.dotShape,
-      r: { x: rx, y: ry, radius: rr },
-      g: { x: gx, y: gy, radius: gr },
-      b: { x: bx, y: by, radius: br },
+      channelOrder,
+      channels: emptyChannels,
+      cellCount: 0,
+      activeDotCount: 0,
+      preflight: {
+        meshCount: params.meshCount,
+        effectiveLpi,
+        minPrintableDiameterMm: meshInfo.minDotMm,
+        minPrintableRadiusPx,
+        subPrintableCount: 0,
+        droppedCount: 0,
+        clampedCount: 0,
+        peakInkCoveragePct: 0,
+        minDotDiameterMm: 0,
+      },
     };
   }
 
-  const needsIntegral = params.samplingMode === 'cell-average' || params.subsampleEnabled;
+  const normalizedParams: DotGeometryParams = { ...params, gridSpacing, scaleFactor, minRadius, maxRadius };
+  const needsIntegral = params.samplingMode === 'cell-average' || params.placementMode === 'subsample';
   const integral = needsIntegral ? buildIntegralRgb(pixels, safeW, safeH) : null;
-  let activeDotCount = 0;
-  let cellIdx = 0;
 
-  for (let y0 = 0; y0 < safeH; y0 += gridSpacing) {
+  const channels: Partial<Record<ChannelKey, DotChannelGeometry>> = {};
+  const peakInkTracker = { value: 0 };
+  let totalSubPrintable = 0;
+  let totalDropped = 0;
+  let totalClamped = 0;
+  let activeDotCount = 0;
+  let minDiaPx = Infinity;
+
+  // Angled halftone grid mode (works for BOTH RGB+W and CMYK!)
+  if (params.placementMode === 'angled-grid') {
+    channelOrder.forEach((ch, idx) => {
+      const res = generateRotatedChannel(
+        ch,
+        params.angles[ch] ?? 0,
+        pixels,
+        integral,
+        safeW,
+        safeH,
+        normalizedParams,
+        minRadius,
+        maxRadius,
+        trapPx,
+        underbaseChokePx,
+        minPrintableRadiusPx,
+        (idx + 1) * 101,
+        peakInkTracker
+      );
+      channels[ch] = res.geom;
+      totalSubPrintable += res.subPrintable;
+      totalDropped += res.dropped;
+      totalClamped += res.clamped;
+      if (res.minDiaPx < minDiaPx) minDiaPx = res.minDiaPx;
+      for (let i = 0; i < res.geom.radius.length; i++) {
+        if (res.geom.radius[i] > 0) activeDotCount++;
+      }
+    });
+
+    const cellCount = channels[channelOrder[0]]?.radius.length ?? 0;
+    return {
+      width: safeW,
+      height: safeH,
+      colorModel: params.colorModel,
+      gridSpacing,
+      dotShape: params.dotShape,
+      channelOrder,
+      channels,
+      cellCount,
+      activeDotCount,
+      preflight: {
+        meshCount: params.meshCount,
+        effectiveLpi,
+        minPrintableDiameterMm: meshInfo.minDotMm,
+        minPrintableRadiusPx,
+        subPrintableCount: totalSubPrintable,
+        droppedCount: totalDropped,
+        clampedCount: totalClamped,
+        peakInkCoveragePct: Math.round(peakInkTracker.value),
+        minDotDiameterMm: Number.isFinite(minDiaPx) ? minDiaPx / pxPerMm : 0,
+      },
+    };
+  }
+
+  // Axis-aligned Triangle / Sub-sample lattice
+  const cols = Math.ceil(safeW / gridSpacing);
+  const rows = Math.ceil(safeH / gridSpacing);
+  const cellCount = cols * rows;
+  const jitterAmp = gridSpacing * 0.4 * (Math.max(0, Math.min(100, params.jitterPercent)) / 100);
+
+  for (const ch of channelOrder) {
+    channels[ch] = {
+      key: ch,
+      angleDeg: params.angles[ch] ?? 0,
+      x: new Float32Array(cellCount),
+      y: new Float32Array(cellCount),
+      radius: new Float32Array(cellCount),
+    };
+  }
+
+  const applyPolicyAndTrack = (ch: ChannelKey, rawR: number): number => {
+    let r = rawR;
+    if (r > 0) {
+      r += ch === 'w' ? -underbaseChokePx : trapPx;
+      if (r <= 0) r = 0;
+    }
+    if (r > 0 && r < minPrintableRadiusPx) {
+      totalSubPrintable++;
+      if (params.minDotPolicy === 'drop') {
+        r = 0;
+        totalDropped++;
+      } else if (params.minDotPolicy === 'clamp') {
+        r = minPrintableRadiusPx;
+        totalClamped++;
+      }
+    }
+    if (r > 0) {
+      activeDotCount++;
+      if (r * 2 < minDiaPx) minDiaPx = r * 2;
+    }
+    return r;
+  };
+
+  let cellIdx = 0;
+  for (let y0 = 0, iy = 0; y0 < safeH; y0 += gridSpacing, iy++) {
     const y1 = Math.min(y0 + gridSpacing, safeH);
     const cy = (y0 + y1) * 0.5;
     const cyInt = Math.min(safeH - 1, Math.floor(cy));
 
-    for (let x0 = 0; x0 < safeW; x0 += gridSpacing) {
+    for (let x0 = 0, ix = 0; x0 < safeW; x0 += gridSpacing, ix++) {
       const x1 = Math.min(x0 + gridSpacing, safeW);
       const cx = (x0 + x1) * 0.5;
 
       let sampleR: number;
       let sampleG: number;
       let sampleB: number;
-
       if (params.samplingMode === 'cell-average' && integral) {
         [sampleR, sampleG, sampleB] = queryRectAverage(integral, x0, y0, x1, y1);
       } else {
@@ -443,28 +932,17 @@ export function generateDotMatrix(
         sampleB = pixels[pxOff + 2];
       }
 
-      const rRad = calculateDotRadius(sampleR, minRadius, maxRadius, params.gamma);
-      const gRad = calculateDotRadius(sampleG, minRadius, maxRadius, params.gamma);
-      const bRad = calculateDotRadius(sampleB, minRadius, maxRadius, params.gamma);
-
-      let posRX: number;
-      let posRY: number;
-      let posGX: number;
-      let posGY: number;
-      let posBX: number;
-      let posBY: number;
-
-      if (params.subsampleEnabled && integral) {
+      // Compute anchor coordinates (4 corners / quadrant centers)
+      let anchors: Array<[number, number]>;
+      if (params.placementMode === 'subsample' && integral) {
         const xm = (x0 + x1) * 0.5;
         const ym = (y0 + y1) * 0.5;
-
         const qCenters: ReadonlyArray<readonly [number, number]> = [
-          [(x0 + xm) * 0.5, (y0 + ym) * 0.5], // tl
-          [(xm + x1) * 0.5, (y0 + ym) * 0.5], // tr
-          [(x0 + xm) * 0.5, (ym + y1) * 0.5], // bl
-          [(xm + x1) * 0.5, (ym + y1) * 0.5], // br
+          [(x0 + xm) * 0.5, (y0 + ym) * 0.5],
+          [(xm + x1) * 0.5, (y0 + ym) * 0.5],
+          [(x0 + xm) * 0.5, (ym + y1) * 0.5],
+          [(xm + x1) * 0.5, (ym + y1) * 0.5],
         ];
-
         const qAvgs: [
           [number, number, number],
           [number, number, number],
@@ -476,38 +954,96 @@ export function generateDotMatrix(
           queryRectAverage(integral, x0, ym, xm, y1),
           queryRectAverage(integral, xm, ym, x1, y1),
         ];
-
-        const [qR, qG, qB] = assignOptimalQuadrants(qAvgs);
-
-        posRX = cx + scaleFactor * (qCenters[qR][0] - cx);
-        posRY = cy + scaleFactor * (qCenters[qR][1] - cy);
-        posGX = cx + scaleFactor * (qCenters[qG][0] - cx);
-        posGY = cy + scaleFactor * (qCenters[qG][1] - cy);
-        posBX = cx + scaleFactor * (qCenters[qB][0] - cx);
-        posBY = cy + scaleFactor * (qCenters[qB][1] - cy);
+        const [q0, q1, q2] = assignOptimalQuadrants(qAvgs);
+        const q3 = [0, 1, 2, 3].find((q) => q !== q0 && q !== q1 && q !== q2) ?? 3;
+        anchors = [q0, q1, q2, q3].map((q) => [
+          cx + scaleFactor * (qCenters[q][0] - cx),
+          cy + scaleFactor * (qCenters[q][1] - cy),
+        ]);
       } else {
-        // Right-triangle anchor layout: R=top-left, G=top-right, B=bottom-left
-        posRX = cx + scaleFactor * (x0 - cx);
-        posRY = cy + scaleFactor * (y0 - cy);
-        posGX = cx + scaleFactor * (x1 - cx);
-        posGY = cy + scaleFactor * (y0 - cy);
-        posBX = cx + scaleFactor * (x0 - cx);
-        posBY = cy + scaleFactor * (y1 - cy);
+        // Triangle anchors: tl, tr, bl, br (4th used for K in CMYK mode)
+        anchors = [
+          [cx + scaleFactor * (x0 - cx), cy + scaleFactor * (y0 - cy)],
+          [cx + scaleFactor * (x1 - cx), cy + scaleFactor * (y0 - cy)],
+          [cx + scaleFactor * (x0 - cx), cy + scaleFactor * (y1 - cy)],
+          [cx + scaleFactor * (x1 - cx), cy + scaleFactor * (y1 - cy)],
+        ];
       }
 
-      rx[cellIdx] = posRX;
-      ry[cellIdx] = posRY;
-      rr[cellIdx] = rRad;
-      gx[cellIdx] = posGX;
-      gy[cellIdx] = posGY;
-      gr[cellIdx] = gRad;
-      bx[cellIdx] = posBX;
-      by[cellIdx] = posBY;
-      br[cellIdx] = bRad;
+      if (params.colorModel === 'cmyk') {
+        const cmyk = rgbToCmyk(sampleR, sampleG, sampleB, params.gcrAmount);
+        const totalPct = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
+        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
 
-      if (rRad > 0) activeDotCount++;
-      if (gRad > 0) activeDotCount++;
-      if (bRad > 0) activeDotCount++;
+        const map: Array<[ChannelKey, number, number]> = [
+          ['c', cmyk[0], 0],
+          ['m', cmyk[1], 1],
+          ['y', cmyk[2], 2],
+          ['k', cmyk[3], 3],
+        ];
+        for (const [ch, tone, anchorIdx] of map) {
+          const g = channels[ch]!;
+          const jx = jitterAmp > 0 ? hashToSignedUnit(ix, iy, anchorIdx * 37 + 11) * jitterAmp : 0;
+          const jy = jitterAmp > 0 ? hashToSignedUnit(ix, iy, anchorIdx * 37 + 23) * jitterAmp : 0;
+          g.x[cellIdx] = anchors[anchorIdx][0] + jx;
+          g.y[cellIdx] = anchors[anchorIdx][1] + jy;
+          const rawR = calculateDotRadiusFromTone(
+            tone,
+            minRadius,
+            maxRadius,
+            params.gamma,
+            params.halftoneCurve,
+            params.dotGainPercent
+          );
+          g.radius[cellIdx] = applyPolicyAndTrack(ch, rawR);
+        }
+      } else {
+        const rn = sampleR / 255;
+        const gn = sampleG / 255;
+        const bn = sampleB / 255;
+        const totalPct = (rn + gn + bn) * 100;
+        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
+
+        const rgbMap: Array<[ChannelKey, number, number]> = [
+          ['r', rn, 0],
+          ['g', gn, 1],
+          ['b', bn, 2],
+        ];
+        let maxDotR = 0;
+        for (const [ch, tone, anchorIdx] of rgbMap) {
+          const g = channels[ch]!;
+          const jx = jitterAmp > 0 ? hashToSignedUnit(ix, iy, anchorIdx * 41 + 5) * jitterAmp : 0;
+          const jy = jitterAmp > 0 ? hashToSignedUnit(ix, iy, anchorIdx * 41 + 19) * jitterAmp : 0;
+          g.x[cellIdx] = anchors[anchorIdx][0] + jx;
+          g.y[cellIdx] = anchors[anchorIdx][1] + jy;
+          const rawR = calculateDotRadiusFromTone(
+            tone,
+            minRadius,
+            maxRadius,
+            params.gamma,
+            params.halftoneCurve,
+            params.dotGainPercent
+          );
+          const finalR = applyPolicyAndTrack(ch, rawR);
+          g.radius[cellIdx] = finalR;
+          if (finalR > maxDotR) maxDotR = finalR;
+        }
+
+        if (params.whiteUnderbase && channels.w) {
+          const gw = channels.w;
+          gw.x[cellIdx] = cx;
+          gw.y[cellIdx] = cy;
+          const baseRaw = calculateDotRadiusFromTone(
+            Math.max(rn, gn, bn),
+            minRadius,
+            maxRadius,
+            params.gamma,
+            params.halftoneCurve,
+            params.dotGainPercent
+          );
+          gw.radius[cellIdx] = applyPolicyAndTrack('w', baseRaw);
+        }
+      }
 
       cellIdx++;
     }
@@ -516,19 +1052,30 @@ export function generateDotMatrix(
   return {
     width: safeW,
     height: safeH,
-    cellCount,
-    activeDotCount,
+    colorModel: params.colorModel,
     gridSpacing,
     dotShape: params.dotShape,
-    r: { x: rx, y: ry, radius: rr },
-    g: { x: gx, y: gy, radius: gr },
-    b: { x: bx, y: by, radius: br },
+    channelOrder,
+    channels,
+    cellCount,
+    activeDotCount,
+    preflight: {
+      meshCount: params.meshCount,
+      effectiveLpi,
+      minPrintableDiameterMm: meshInfo.minDotMm,
+      minPrintableRadiusPx,
+      subPrintableCount: totalSubPrintable,
+      droppedCount: totalDropped,
+      clampedCount: totalClamped,
+      peakInkCoveragePct: Math.round(peakInkTracker.value),
+      minDotDiameterMm: Number.isFinite(minDiaPx) ? minDiaPx / pxPerMm : 0,
+    },
   };
 }
 
 /**
- * Compute physical print dimensions, pixel sizes, and shared registration mark
- * coordinates used identically by both Canvas PNG and vector SVG exporters.
+ * Compute physical print layout, optional transparency sheet centering
+ * (Letter / Tabloid / Super B), registration crosshairs, and exposure wedge rect.
  */
 export function computePrintLayout(spec: PrintLayoutSpec): PrintLayout {
   const safeSrcW = Math.max(1, spec.srcWidth);
@@ -544,37 +1091,62 @@ export function computePrintLayout(spec: PrintLayoutSpec): PrintLayout {
   const artHeightPx = Math.max(1, Math.round(physicalHeightIn * safeDpi));
   const scale = artWidthPx / safeSrcW;
 
-  const marginIn = spec.registrationMarks ? Math.max(0.15, spec.marginValue * unitFactor) : 0;
-  const marginPx = spec.registrationMarks ? Math.max(24, Math.round(marginIn * safeDpi)) : 0;
+  const minMarginIn = spec.registrationMarks ? Math.max(0.2, spec.marginValue * unitFactor) : 0;
+  const marginPx = spec.registrationMarks ? Math.max(30, Math.round(minMarginIn * safeDpi)) : 0;
 
-  const canvasWidthPx = artWidthPx + marginPx * 2;
-  const canvasHeightPx = artHeightPx + marginPx * 2;
-  const offsetX = marginPx;
-  const offsetY = marginPx;
+  const neededW = artWidthPx + marginPx * 2;
+  const neededH = artHeightPx + marginPx * 2;
 
-  // ~0.5pt hairline stroke at target DPI (minimum 1px for crisp raster output)
+  const sheet = SHEET_PRESETS[spec.sheetPreset] ?? SHEET_PRESETS.custom;
+  let canvasWidthPx = neededW;
+  let canvasHeightPx = neededH;
+  let fitsOnSheet = true;
+
+  if (sheet.widthIn !== null && sheet.heightIn !== null) {
+    // Auto-orient sheet (portrait vs landscape) to best match the artwork
+    const artLandscape = artWidthPx > artHeightPx;
+    const sheetWIn = artLandscape ? Math.max(sheet.widthIn, sheet.heightIn) : Math.min(sheet.widthIn, sheet.heightIn);
+    const sheetHIn = artLandscape ? Math.min(sheet.widthIn, sheet.heightIn) : Math.max(sheet.widthIn, sheet.heightIn);
+    const sheetWPx = Math.round(sheetWIn * safeDpi);
+    const sheetHPx = Math.round(sheetHIn * safeDpi);
+    fitsOnSheet = neededW <= sheetWPx && neededH <= sheetHPx;
+    canvasWidthPx = Math.max(sheetWPx, neededW);
+    canvasHeightPx = Math.max(sheetHPx, neededH);
+  }
+
+  const offsetX = Math.round((canvasWidthPx - artWidthPx) * 0.5);
+  const offsetY = Math.round((canvasHeightPx - artHeightPx) * 0.5);
+
   const strokeWidthPx = Math.max(1, safeDpi / 144);
-  const markRadiusPx = Math.max(6, Math.min(marginPx * 0.28, safeDpi * 0.1));
-  const fontSizePx = Math.max(9, Math.min(marginPx * 0.26, safeDpi * 0.085));
+  const markRadiusPx = Math.max(6, Math.min((marginPx || 40) * 0.24, safeDpi * 0.1));
+  const fontSizePx = Math.max(9, Math.min((marginPx || 36) * 0.24, safeDpi * 0.08));
 
   const marks: RegistrationMarkPoint[] = [];
   if (spec.registrationMarks) {
-    const cornerOffset = marginPx * 0.5;
-    // 4 corner crosshair registration targets
+    const cornerOff = Math.max(markRadiusPx * 2.0, marginPx * 0.48);
     marks.push(
-      { x: cornerOffset, y: cornerOffset, kind: 'corner' },
-      { x: canvasWidthPx - cornerOffset, y: cornerOffset, kind: 'corner' },
-      { x: cornerOffset, y: canvasHeightPx - cornerOffset, kind: 'corner' },
-      { x: canvasWidthPx - cornerOffset, y: canvasHeightPx - cornerOffset, kind: 'corner' }
+      { x: offsetX - cornerOff, y: offsetY - cornerOff, kind: 'corner' },
+      { x: offsetX + artWidthPx + cornerOff, y: offsetY - cornerOff, kind: 'corner' },
+      { x: offsetX - cornerOff, y: offsetY + artHeightPx + cornerOff, kind: 'corner' },
+      { x: offsetX + artWidthPx + cornerOff, y: offsetY + artHeightPx + cornerOff, kind: 'corner' }
     );
-    // Top / bottom / left / right center targets
     marks.push(
-      { x: canvasWidthPx * 0.5, y: cornerOffset, kind: 'edge' },
-      { x: canvasWidthPx * 0.5, y: canvasHeightPx - cornerOffset, kind: 'edge' },
-      { x: cornerOffset, y: canvasHeightPx * 0.5, kind: 'edge' },
-      { x: canvasWidthPx - cornerOffset, y: canvasHeightPx * 0.5, kind: 'edge' }
+      { x: offsetX + artWidthPx * 0.5, y: offsetY - cornerOff, kind: 'edge' },
+      { x: offsetX + artWidthPx * 0.5, y: offsetY + artHeightPx + cornerOff, kind: 'edge' },
+      { x: offsetX - cornerOff, y: offsetY + artHeightPx * 0.5, kind: 'edge' },
+      { x: offsetX + artWidthPx + cornerOff, y: offsetY + artHeightPx * 0.5, kind: 'edge' }
     );
   }
+
+  const wedgeRect =
+    spec.registrationMarks && spec.exposureStepWedge
+      ? {
+          x: offsetX,
+          y: Math.max(4, Math.round(offsetY - marginPx * 0.72)),
+          width: Math.min(Math.round(artWidthPx * 0.42), Math.round(safeDpi * 2.5)),
+          height: Math.max(8, Math.round(Math.min(marginPx * 0.24, safeDpi * 0.12))),
+        }
+      : null;
 
   const totalWidthIn = canvasWidthPx / safeDpi;
   const totalHeightIn = canvasHeightPx / safeDpi;
@@ -583,6 +1155,7 @@ export function computePrintLayout(spec: PrintLayoutSpec): PrintLayout {
   return {
     unit: spec.unit,
     dpi: safeDpi,
+    sheetPreset: spec.sheetPreset,
     physicalWidthIn,
     physicalHeightIn,
     totalWidthIn,
@@ -601,21 +1174,28 @@ export function computePrintLayout(spec: PrintLayoutSpec): PrintLayout {
     markRadiusPx,
     fontSizePx,
     registrationMarks: spec.registrationMarks,
+    mirrorForExposure: spec.mirrorForExposure,
+    staggeredLabels: spec.staggeredLabels,
+    exposureStepWedge: spec.exposureStepWedge,
+    fitsOnSheet,
     marks,
-    footerY: canvasHeightPx - Math.max(fontSizePx * 0.65, marginPx * 0.14),
+    footerY: Math.min(
+      canvasHeightPx - Math.max(fontSizePx * 0.5, 6),
+      offsetY + artHeightPx + Math.max(fontSizePx * 1.4, marginPx * 0.88)
+    ),
+    wedgeRect,
   };
 }
 
-function buildFooterLabel(layout: PrintLayout, channelLabel?: string): string {
-  const unitLabel = layout.unit;
+function buildPlateFooterText(layout: PrintLayout, label: string): string {
   const toUnit = layout.unit === 'mm' ? 25.4 : 1;
   const artW = (layout.physicalWidthIn * toUnit).toFixed(layout.unit === 'mm' ? 1 : 2);
   const artH = (layout.physicalHeightIn * toUnit).toFixed(layout.unit === 'mm' ? 1 : 2);
-  const prefix = channelLabel ? `${channelLabel} · ` : '';
-  return `${prefix}${artW} × ${artH} ${unitLabel} · ${layout.dpi} DPI`;
+  const mirrorTag = layout.mirrorForExposure ? ' · MIRRORED' : '';
+  return `${label} · ${artW}×${artH}${layout.unit} · ${layout.dpi}DPI${mirrorTag}`;
 }
 
-function drawDotsToContext(
+function drawChannelDots(
   ctx: CanvasRenderingContext2D,
   geom: DotChannelGeometry,
   color: string,
@@ -624,7 +1204,8 @@ function drawDotsToContext(
   offsetX = 0,
   offsetY = 0
 ): void {
-  const { x, y, radius } = geom;
+  const { x, y, radius, angleDeg } = geom;
+  const angleRad = (angleDeg * Math.PI) / 180;
   ctx.fillStyle = color;
 
   if (dotShape === 'circle') {
@@ -633,6 +1214,22 @@ function drawDotsToContext(
       if (r <= 0) continue;
       ctx.beginPath();
       ctx.arc(x[i] * scale + offsetX, y[i] * scale + offsetY, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  } else if (dotShape === 'ellipse') {
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale;
+      if (r <= 0) continue;
+      ctx.beginPath();
+      ctx.ellipse(
+        x[i] * scale + offsetX,
+        y[i] * scale + offsetY,
+        r * ELLIPSE_MAJOR_RATIO,
+        r * ELLIPSE_MINOR_RATIO,
+        angleRad,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
     }
   } else {
@@ -645,11 +1242,14 @@ function drawDotsToContext(
   }
 }
 
-function drawRegistrationMarks(
+function drawMarksAndWedge(
   ctx: CanvasRenderingContext2D,
   layout: PrintLayout,
   inkColor: string,
-  channelLabel?: string
+  bgColor: string,
+  channelLabel: string,
+  plateIndex = 0,
+  plateCount = 1
 ): void {
   if (!layout.registrationMarks) return;
 
@@ -660,7 +1260,7 @@ function drawRegistrationMarks(
   ctx.fillStyle = inkColor;
   ctx.lineWidth = layout.strokeWidthPx;
 
-  // Subtle crop/trim frame around artwork bounds
+  // Crop / artwork trim border
   ctx.strokeRect(
     layout.offsetX - layout.strokeWidthPx * 0.5,
     layout.offsetY - layout.strokeWidthPx * 0.5,
@@ -668,6 +1268,7 @@ function drawRegistrationMarks(
     layout.artHeightPx + layout.strokeWidthPx
   );
 
+  // Corner & edge bullseye crosshairs (identical absolute coords on all plates)
   for (const mark of layout.marks) {
     ctx.beginPath();
     ctx.arc(mark.x, mark.y, r, 0, Math.PI * 2);
@@ -681,29 +1282,85 @@ function drawRegistrationMarks(
     ctx.stroke();
   }
 
-  // Channel label + print specs footer (offset slightly from center bottom target)
-  const label = buildFooterLabel(layout, channelLabel);
-  ctx.font = `600 ${layout.fontSizePx.toFixed(1)}px "IBM Plex Mono", ui-monospace, monospace`;
+  // 10% -> 100% exposure step wedge bar in top margin
+  if (layout.wedgeRect) {
+    const { x, y, width, height } = layout.wedgeRect;
+    const steps = 10;
+    const stepW = width / steps;
+    ctx.strokeRect(x, y, width, height);
+    for (let s = 0; s < steps; s++) {
+      const cov = (s + 1) / steps;
+      ctx.save();
+      ctx.globalAlpha = cov;
+      ctx.fillStyle = inkColor;
+      ctx.fillRect(x + s * stepW, y, stepW, height);
+      ctx.restore();
+    }
+    ctx.fillStyle = inkColor;
+    ctx.font = `600 ${Math.max(7, Math.round(layout.fontSizePx * 0.72))}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'left';
+    ctx.fillText('10–100%', x + width + Math.max(4, layout.strokeWidthPx * 4), y + height * 0.5);
+  }
+
+  // Staggered plate label so stacked transparent films remain readable on a light table
+  const fullLabel = buildPlateFooterText(layout, channelLabel);
+  const slotW = layout.staggeredLabels && plateCount > 1 ? layout.artWidthPx / plateCount : 0;
+  const labelX = layout.offsetX + plateIndex * slotW;
+  const labelText =
+    layout.staggeredLabels && plateCount > 1 ? channelLabel : fullLabel;
+
+  ctx.font = `700 ${layout.fontSizePx.toFixed(1)}px "IBM Plex Mono", ui-monospace, monospace`;
+  const metrics = ctx.measureText(labelText);
+  const pad = Math.max(2, layout.fontSizePx * 0.2);
+
+  // Subtle knockout halo behind label so it stays crisp
+  ctx.fillStyle = bgColor;
+  ctx.fillRect(labelX - pad, layout.footerY - layout.fontSizePx, metrics.width + pad * 2, layout.fontSizePx * 1.25);
+
+  ctx.fillStyle = inkColor;
   ctx.textBaseline = 'alphabetic';
   ctx.textAlign = 'left';
-  ctx.fillText(label, layout.offsetX, layout.footerY);
+  ctx.fillText(labelText, labelX, layout.footerY);
+
+  // Always place shared specs right-aligned on bottom margin when using staggered short labels
+  if (layout.staggeredLabels && plateCount > 1) {
+    ctx.font = `500 ${Math.max(8, layout.fontSizePx * 0.8).toFixed(1)}px "IBM Plex Mono", ui-monospace, monospace`;
+    ctx.textAlign = 'right';
+    ctx.fillText(
+      buildPlateFooterText(layout, ''),
+      layout.offsetX + layout.artWidthPx,
+      layout.footerY
+    );
+  }
 
   ctx.restore();
 }
 
-function createTempLayerCanvas(width: number, height: number, existing?: HTMLCanvasElement): HTMLCanvasElement {
-  const c = existing ?? document.createElement('canvas');
+function getPoolCanvas(
+  key: ChannelKey,
+  width: number,
+  height: number,
+  pool?: Partial<Record<ChannelKey, HTMLCanvasElement>>
+): HTMLCanvasElement {
+  let c = pool?.[key];
+  if (!c) {
+    c = document.createElement('canvas');
+    if (pool) pool[key] = c;
+  }
   if (c.width !== width) c.width = width;
   if (c.height !== height) c.height = height;
-  const ctx = c.getContext('2d');
+  const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx?.clearRect(0, 0, width, height);
   return c;
 }
 
 /**
- * Render the RGB composite onto `canvas`.
- * Draws each channel onto its own opaque layer canvas before compositing so
- * same-channel overlapping dots never double-darken when alpha blending is on.
+ * Composite active channels over substrate using the selected blend model:
+ * - 'spectral-km': physically realistic 16-band Kubelka-Munk / Beer-Lambert ink optics
+ * - 'multiply'   : subtractive RGB multiply
+ * - 'source-over': painter's order (legacy `main.py` behavior)
+ * - 'additive'   : digital light mixing (`lighter`)
  */
 export function renderCompositeToCanvas(
   canvas: HTMLCanvasElement,
@@ -719,61 +1376,136 @@ export function renderCompositeToCanvas(
 
   if (canvas.width !== targetW) canvas.width = targetW;
   if (canvas.height !== targetH) canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return;
 
-  ctx.save();
-  ctx.globalCompositeOperation = 'source-over';
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, targetW, targetH);
+  const drawContent = (targetCtx: CanvasRenderingContext2D) => {
+    targetCtx.save();
+    if (layout?.mirrorForExposure) {
+      targetCtx.translate(targetW, 0);
+      targetCtx.scale(-1, 1);
+    }
 
-  const alpha = options.alphaEnabled ? Math.max(0, Math.min(1, options.opacityPercent / 100)) : 1;
-  const compositeOp: GlobalCompositeOperation =
-    options.blendMode === 'additive' ? 'lighter' : 'source-over';
+    if (options.blendMode === 'spectral-km') {
+      // Render pure grayscale coverage alpha per channel, then run exact 16-band spectral KM
+      const alphaMasks: Uint8Array[] = [];
+      const inkSpecs: SpectralInkSpec[] = [];
+      const optics: InkOpticsMode = result.colorModel === 'cmyk' ? 'transparent' : 'opaque-km';
+      const thickness = options.alphaEnabled
+        ? options.inkThickness * (options.opacityPercent / 100)
+        : options.inkThickness;
 
-  const channels: ChannelKey[] = ['r', 'g', 'b'];
-  for (const ch of channels) {
-    const layer = createTempLayerCanvas(targetW, targetH, options.layerPool?.[ch]);
-    const lctx = layer.getContext('2d');
-    if (!lctx) continue;
-    drawDotsToContext(lctx, result[ch], CHANNEL_META[ch].color, result.dotShape, scale, offsetX, offsetY);
+      for (const ch of result.channelOrder) {
+        const geom = result.channels[ch];
+        if (!geom) continue;
+        const layerCanvas = getPoolCanvas(ch, targetW, targetH, options.layerPool);
+        const lctx = layerCanvas.getContext('2d', { willReadFrequently: true });
+        if (!lctx) continue;
+        drawChannelDots(lctx, geom, '#000000', result.dotShape, scale, offsetX, offsetY);
 
-    ctx.globalAlpha = alpha;
-    ctx.globalCompositeOperation = compositeOp;
-    ctx.drawImage(layer, 0, 0);
-  }
+        const data = lctx.getImageData(0, 0, targetW, targetH).data;
+        const mask = new Uint8Array(targetW * targetH);
+        for (let p = 0, i = 3; p < mask.length; p++, i += 4) {
+          mask[p] = data[i];
+        }
+        alphaMasks.push(mask);
+        inkSpecs.push({
+          hex: options.inkColors[ch] ?? DEFAULT_INK_COLORS[ch],
+          opacity: ch === 'w' ? Math.max(1.5, thickness * 1.6) : thickness,
+          optics: ch === 'w' ? 'opaque-km' : optics,
+        });
+      }
 
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = 'source-over';
+      const rgba = compositeSpectralLayersToRgba(
+        options.substrateHex,
+        inkSpecs,
+        alphaMasks,
+        targetW * targetH
+      );
+      const imgData = new ImageData(new Uint8ClampedArray(rgba), targetW, targetH);
+      targetCtx.putImageData(imgData, 0, 0);
+    } else {
+      targetCtx.globalCompositeOperation = 'source-over';
+      targetCtx.globalAlpha = 1;
+      targetCtx.fillStyle = options.blendMode === 'additive' ? '#000000' : options.substrateHex;
+      targetCtx.fillRect(0, 0, targetW, targetH);
 
+      const alpha = options.alphaEnabled
+        ? Math.max(0, Math.min(1, options.opacityPercent / 100))
+        : 1;
+      const op: GlobalCompositeOperation =
+        options.blendMode === 'additive'
+          ? 'lighter'
+          : options.blendMode === 'multiply'
+          ? 'multiply'
+          : 'source-over';
+
+      for (const ch of result.channelOrder) {
+        const geom = result.channels[ch];
+        if (!geom) continue;
+        const layerCanvas = getPoolCanvas(ch, targetW, targetH, options.layerPool);
+        const lctx = layerCanvas.getContext('2d');
+        if (!lctx) continue;
+        drawChannelDots(
+          lctx,
+          geom,
+          options.inkColors[ch] ?? DEFAULT_INK_COLORS[ch],
+          result.dotShape,
+          scale,
+          offsetX,
+          offsetY
+        );
+        targetCtx.globalAlpha = alpha;
+        targetCtx.globalCompositeOperation = op;
+        targetCtx.drawImage(layerCanvas, 0, 0);
+      }
+      targetCtx.globalAlpha = 1;
+      targetCtx.globalCompositeOperation = 'source-over';
+    }
+
+    targetCtx.restore();
+  };
+
+  drawContent(ctx);
+
+  // Registration marks stay right-reading outside the artwork trim
   if (layout?.registrationMarks) {
-    drawRegistrationMarks(ctx, layout, '#e5e7eb', 'RGB COMPOSITE');
+    const isDarkSub = options.blendMode === 'additive' || options.substrateHex.toLowerCase() < '#808080';
+    drawMarksAndWedge(
+      ctx,
+      layout,
+      isDarkSub ? '#e5e7eb' : '#1c1b1a',
+      isDarkSub ? '#000000' : options.substrateHex,
+      result.colorModel === 'cmyk' ? 'CMYK COMPOSITE' : 'RGB COMPOSITE',
+      0,
+      1
+    );
   }
-
-  ctx.restore();
 }
 
-/** Render a single pure R, G, or B channel preview on black background. */
+/** Render a single channel preview over dark or light substrate depending on ink brightness. */
 export function renderSingleChannelToCanvas(
   canvas: HTMLCanvasElement,
   result: DotMatrixResult,
-  channel: ChannelKey
+  channel: ChannelKey,
+  inkColor: string,
+  substrateHex: string
 ): void {
+  const geom = result.channels[channel];
   if (canvas.width !== result.width) canvas.width = result.width;
   if (canvas.height !== result.height) canvas.height = result.height;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  ctx.fillStyle = '#000000';
+  const bg = channel === 'w' ? '#141413' : result.colorModel === 'cmyk' ? substrateHex : '#000000';
+  ctx.fillStyle = bg;
   ctx.fillRect(0, 0, result.width, result.height);
-  drawDotsToContext(ctx, result[channel], CHANNEL_META[channel].color, result.dotShape);
+  if (geom) {
+    drawChannelDots(ctx, geom, inkColor, result.dotShape);
+  }
 }
 
-/**
- * Render a press-ready screen-printing plate directly from pure channel geometry
- * (never extracts RGB channels from a composite). Always renders at full opacity.
- */
+/** Render a press-ready screen-printing plate directly from pure channel geometry. */
 export function renderPlateToCanvas(
   canvas: HTMLCanvasElement,
   result: DotMatrixResult,
@@ -798,29 +1530,45 @@ export function renderPlateToCanvas(
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, targetW, targetH);
-  drawDotsToContext(ctx, result[channel], fg, result.dotShape, scale, offsetX, offsetY);
+
+  const geom = result.channels[channel];
+  if (geom) {
+    ctx.save();
+    if (layout?.mirrorForExposure) {
+      ctx.translate(targetW, 0);
+      ctx.scale(-1, 1);
+    }
+    drawChannelDots(ctx, geom, fg, result.dotShape, scale, offsetX, offsetY);
+    ctx.restore();
+  }
 
   if (layout?.registrationMarks) {
-    drawRegistrationMarks(
+    drawMarksAndWedge(
       ctx,
       layout,
       fg,
-      options.channelLabel ?? `${CHANNEL_META[channel].plateName} PLATE`
+      bg,
+      options.channelLabel ?? `${CHANNEL_META[channel].plateName} (${geom?.angleDeg ?? 0}°)`,
+      options.plateIndex ?? 0,
+      options.plateCount ?? result.channelOrder.length
     );
   }
 }
 
-/** Render a 3-up side-by-side contact sheet preview of Red, Green, and Blue plates. */
+/** Render a side-by-side contact sheet preview of all active plates. */
 export function renderPlatesContactSheetToCanvas(
   canvas: HTMLCanvasElement,
   result: DotMatrixResult,
   polarity: PlatePolarity
 ): void {
+  const count = result.channelOrder.length;
+  const cols = count === 4 ? 2 : count;
+  const rows = Math.ceil(count / cols);
   const gap = Math.max(12, Math.round(result.width * 0.03));
   const headerH = Math.max(24, Math.round(result.height * 0.07));
   const pad = gap;
-  const sheetW = result.width * 3 + gap * 2 + pad * 2;
-  const sheetH = result.height + headerH + pad * 2;
+  const sheetW = result.width * cols + gap * (cols - 1) + pad * 2;
+  const sheetH = (result.height + headerH) * rows + gap * (rows - 1) + pad * 2;
 
   if (canvas.width !== sheetW) canvas.width = sheetW;
   if (canvas.height !== sheetH) canvas.height = sheetH;
@@ -841,13 +1589,19 @@ export function renderPlatesContactSheetToCanvas(
   ctx.textBaseline = 'middle';
   ctx.textAlign = 'left';
 
-  const channels: ChannelKey[] = ['r', 'g', 'b'];
-  channels.forEach((ch, idx) => {
-    const ox = pad + idx * (result.width + gap);
-    const oy = pad + headerH;
+  result.channelOrder.forEach((ch, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const ox = pad + col * (result.width + gap);
+    const oy = pad + row * (result.height + headerH + gap) + headerH;
+    const geom = result.channels[ch];
 
     ctx.fillStyle = labelColor;
-    ctx.fillText(`${CHANNEL_META[ch].plateName} PLATE`, ox, pad + headerH * 0.45);
+    ctx.fillText(
+      `${CHANNEL_META[ch].plateName} (${geom?.angleDeg ?? 0}°)`,
+      ox,
+      oy - headerH * 0.55
+    );
 
     ctx.fillStyle = plateBg;
     ctx.fillRect(ox, oy, result.width, result.height);
@@ -855,12 +1609,14 @@ export function renderPlatesContactSheetToCanvas(
     ctx.lineWidth = Math.max(1, result.width / 400);
     ctx.strokeRect(ox, oy, result.width, result.height);
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(ox, oy, result.width, result.height);
-    ctx.clip();
-    drawDotsToContext(ctx, result[ch], fg, result.dotShape, 1, ox, oy);
-    ctx.restore();
+    if (geom) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox, oy, result.width, result.height);
+      ctx.clip();
+      drawChannelDots(ctx, geom, fg, result.dotShape, 1, ox, oy);
+      ctx.restore();
+    }
   });
 }
 
@@ -883,7 +1639,7 @@ function serializeDotElements(
   offsetX: number,
   offsetY: number
 ): string {
-  const { x, y, radius } = geom;
+  const { x, y, radius, angleDeg } = geom;
   const parts: string[] = [];
 
   if (dotShape === 'circle') {
@@ -893,6 +1649,17 @@ function serializeDotElements(
       parts.push(
         `<circle cx="${fmt(x[i] * scale + offsetX)}" cy="${fmt(y[i] * scale + offsetY)}" r="${fmt(r)}"/>`
       );
+    }
+  } else if (dotShape === 'ellipse') {
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale;
+      if (r <= 0) continue;
+      const cx = fmt(x[i] * scale + offsetX);
+      const cy = fmt(y[i] * scale + offsetY);
+      const rx = fmt(r * ELLIPSE_MAJOR_RATIO);
+      const ry = fmt(r * ELLIPSE_MINOR_RATIO);
+      const rot = angleDeg !== 0 ? ` transform="rotate(${fmt(angleDeg)} ${cx} ${cy})"` : '';
+      parts.push(`<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"${rot}/>`);
     }
   } else {
     for (let i = 0; i < radius.length; i++) {
@@ -908,10 +1675,13 @@ function serializeDotElements(
   return parts.join('');
 }
 
-function serializeRegistrationMarksSvg(
+function serializeMarksAndWedgeSvg(
   layout: PrintLayout,
   strokeColor: string,
-  channelLabel?: string
+  bgColor: string,
+  channelLabel: string,
+  plateIndex = 0,
+  plateCount = 1
 ): string {
   if (!layout.registrationMarks) return '';
   const r = layout.markRadiusPx;
@@ -931,15 +1701,44 @@ function serializeRegistrationMarksSvg(
   }
   parts.push('</g>');
 
-  const label = escapeXml(buildFooterLabel(layout, channelLabel));
-  parts.push(
-    `<text x="${fmt(layout.offsetX)}" y="${fmt(layout.footerY)}" fill="${strokeColor}" font-family="IBM Plex Mono, ui-monospace, monospace" font-weight="600" font-size="${fmt(layout.fontSizePx)}">${label}</text>`
+  if (layout.wedgeRect) {
+    const { x, y, width, height } = layout.wedgeRect;
+    const steps = 10;
+    const stepW = width / steps;
+    parts.push(`<g id="exposure-step-wedge">`);
+    parts.push(`<rect x="${fmt(x)}" y="${fmt(y)}" width="${fmt(width)}" height="${fmt(height)}" fill="none" stroke="${strokeColor}" stroke-width="${sw}"/>`);
+    for (let s = 0; s < steps; s++) {
+      parts.push(
+        `<rect x="${fmt(x + s * stepW)}" y="${fmt(y)}" width="${fmt(stepW)}" height="${fmt(height)}" fill="${strokeColor}" opacity="${fmt((s + 1) / steps)}"/>`
+      );
+    }
+    parts.push(
+      `<text x="${fmt(x + width + Math.max(4, layout.strokeWidthPx * 4))}" y="${fmt(y + height * 0.72)}" fill="${strokeColor}" font-family="IBM Plex Mono, ui-monospace, monospace" font-weight="600" font-size="${fmt(Math.max(7, layout.fontSizePx * 0.72))}">10–100%</text>`
+    );
+    parts.push('</g>');
+  }
+
+  const slotW = layout.staggeredLabels && plateCount > 1 ? layout.artWidthPx / plateCount : 0;
+  const labelX = layout.offsetX + plateIndex * slotW;
+  const labelText = escapeXml(
+    layout.staggeredLabels && plateCount > 1 ? channelLabel : buildPlateFooterText(layout, channelLabel)
   );
+  parts.push(
+    `<g id="plate-label">`,
+    `<text x="${fmt(labelX)}" y="${fmt(layout.footerY)}" fill="${strokeColor}" stroke="${bgColor}" stroke-width="${fmt(layout.strokeWidthPx * 2)}" paint-order="stroke fill" font-family="IBM Plex Mono, ui-monospace, monospace" font-weight="700" font-size="${fmt(layout.fontSizePx)}">${labelText}</text>`
+  );
+
+  if (layout.staggeredLabels && plateCount > 1) {
+    parts.push(
+      `<text x="${fmt(layout.offsetX + layout.artWidthPx)}" y="${fmt(layout.footerY)}" text-anchor="end" fill="${strokeColor}" font-family="IBM Plex Mono, ui-monospace, monospace" font-weight="500" font-size="${fmt(Math.max(8, layout.fontSizePx * 0.8))}">${escapeXml(buildPlateFooterText(layout, ''))}</text>`
+    );
+  }
+  parts.push('</g>');
 
   return parts.join('');
 }
 
-/** Generate a vector composite SVG matching the live preview and optional physical print layout. */
+/** Generate vector composite SVG (note: SVG viewers approximate Kubelka-Munk via multiply/screen). */
 export function buildCompositeSvg(
   result: DotMatrixResult,
   options: Omit<CompositeRenderOptions, 'layerPool'>
@@ -953,28 +1752,46 @@ export function buildCompositeSvg(
 
   const widthAttr = layout ? `${fmt(layout.totalWidthUnit)}${layout.unit}` : String(w);
   const heightAttr = layout ? `${fmt(layout.totalHeightUnit)}${layout.unit}` : String(h);
+  const bg = options.blendMode === 'additive' ? '#000000' : options.substrateHex;
   const alpha = options.alphaEnabled ? Math.max(0, Math.min(1, options.opacityPercent / 100)) : 1;
   const opacityAttr = alpha < 1 ? ` opacity="${fmt(alpha)}"` : '';
-  // `screen` is mathematically equivalent to additive for disjoint pure R/G/B layers over black
-  // and enjoys broad support across browsers, Illustrator, and Inkscape.
-  const blendStyle = options.blendMode === 'additive' ? ' style="mix-blend-mode:screen"' : '';
+  const blendCss =
+    options.blendMode === 'additive'
+      ? ' style="mix-blend-mode:screen"'
+      : options.blendMode === 'multiply' ||
+        (options.blendMode === 'spectral-km' && result.colorModel === 'cmyk')
+      ? ' style="mix-blend-mode:multiply"'
+      : '';
 
-  const layers = (['r', 'g', 'b'] as ChannelKey[])
+  const mirrorOpen = layout?.mirrorForExposure ? `<g transform="translate(${w} 0) scale(-1 1)">` : '';
+  const mirrorClose = layout?.mirrorForExposure ? '</g>' : '';
+
+  const layers = result.channelOrder
     .map((ch) => {
-      const elements = serializeDotElements(result[ch], result.dotShape, scale, offsetX, offsetY);
-      return `<g id="layer-${ch}" fill="${CHANNEL_META[ch].color}"${opacityAttr}${blendStyle}>${elements}</g>`;
+      const geom = result.channels[ch];
+      if (!geom) return '';
+      const elements = serializeDotElements(geom, result.dotShape, scale, offsetX, offsetY);
+      return `<g id="layer-${ch}" fill="${options.inkColors[ch] ?? DEFAULT_INK_COLORS[ch]}"${opacityAttr}${blendCss}>${elements}</g>`;
     })
     .join('');
 
+  const isDarkSub = options.blendMode === 'additive' || bg.toLowerCase() < '#808080';
   const marks = layout?.registrationMarks
-    ? serializeRegistrationMarksSvg(layout, '#e5e7eb', 'RGB COMPOSITE')
+    ? serializeMarksAndWedgeSvg(
+        layout,
+        isDarkSub ? '#e5e7eb' : '#1c1b1a',
+        bg,
+        result.colorModel === 'cmyk' ? 'CMYK COMPOSITE' : 'RGB COMPOSITE',
+        0,
+        1
+      )
     : '';
   const dpiAttr = layout ? ` data-dpi="${layout.dpi}"` : '';
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 ${w} ${h}"${dpiAttr}>`,
-    `<rect width="${w}" height="${h}" fill="#000000"/>`,
-    `<g style="isolation:isolate">${layers}</g>`,
+    `<rect width="${w}" height="${h}" fill="${bg}"/>`,
+    `${mirrorOpen}<g style="isolation:isolate">${layers}</g>${mirrorClose}`,
     marks,
     '</svg>',
   ].join('');
@@ -998,18 +1815,29 @@ export function buildPlateSvg(
   const isPositive = options.polarity === 'positive';
   const bg = isPositive ? '#ffffff' : '#000000';
   const fg = isPositive ? '#000000' : '#ffffff';
+  const geom = result.channels[channel];
   const plateName = CHANNEL_META[channel].plateName;
   const dpiAttr = layout ? ` data-dpi="${layout.dpi}"` : '';
+  const mirrorAttr = layout?.mirrorForExposure ? ' data-mirrored="true"' : '';
+  const mirrorOpen = layout?.mirrorForExposure ? `<g transform="translate(${w} 0) scale(-1 1)">` : '';
+  const mirrorClose = layout?.mirrorForExposure ? '</g>' : '';
 
-  const elements = serializeDotElements(result[channel], result.dotShape, scale, offsetX, offsetY);
+  const elements = geom ? serializeDotElements(geom, result.dotShape, scale, offsetX, offsetY) : '';
   const marks = layout?.registrationMarks
-    ? serializeRegistrationMarksSvg(layout, fg, options.channelLabel ?? `${plateName} PLATE`)
+    ? serializeMarksAndWedgeSvg(
+        layout,
+        fg,
+        bg,
+        options.channelLabel ?? `${plateName} (${geom?.angleDeg ?? 0}°)`,
+        options.plateIndex ?? 0,
+        options.plateCount ?? result.channelOrder.length
+      )
     : '';
 
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 ${w} ${h}" data-plate="${plateName}" data-polarity="${options.polarity}"${dpiAttr}>`,
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${widthAttr}" height="${heightAttr}" viewBox="0 0 ${w} ${h}" data-plate="${plateName}" data-polarity="${options.polarity}"${dpiAttr}${mirrorAttr}>`,
     `<rect width="${w}" height="${h}" fill="${bg}"/>`,
-    `<g id="plate-${channel}" fill="${fg}">${elements}</g>`,
+    `${mirrorOpen}<g id="plate-${channel}" fill="${fg}">${elements}</g>${mirrorClose}`,
     marks,
     '</svg>',
   ].join('');
