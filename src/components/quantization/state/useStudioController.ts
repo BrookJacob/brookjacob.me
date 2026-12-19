@@ -516,9 +516,15 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const inkCount = worker.inks.length;
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isExportOpen) return;
+      if (isExportOpen || e.defaultPrevented) return;
+
+      const target = e.target as HTMLElement | null;
+      const inMenuOrListbox = Boolean(
+        target?.closest('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper]')
+      );
 
       if (e.key === 'Escape') {
+        if (inMenuOrListbox) return;
         if (cancelActiveStroke()) return;
         if (isEyedropperActive) {
           setIsEyedropperActive(false);
@@ -528,7 +534,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
         return;
       }
 
-      const target = e.target as HTMLElement | null;
+      if (inMenuOrListbox) return;
+
       const isFormField =
         target &&
         (target.tagName === 'TEXTAREA' ||

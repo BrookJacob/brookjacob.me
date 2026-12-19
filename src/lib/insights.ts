@@ -49,7 +49,7 @@ export const computeInsights = (
       title: `Last change reassigned ${lastChangeMovedPercent.toFixed(1)}% of pixels`,
       body:
         lastChangeMovedPercent > 25
-          ? 'That adjustment reshaped a large share of your ink regions—check the Carving Guide and weak boundaries before cutting.'
+          ? 'That adjustment reshaped a large share of your ink regions—check the Carve tab and weak boundaries before cutting.'
           : 'Most shapes stayed stable while refining local color boundaries.',
     });
   }

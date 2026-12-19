@@ -12,7 +12,7 @@
  * @component
  */
 
-import type { FC } from 'react';
+import { useState, type FC } from 'react';
 import { StudioProvider } from './quantization/state/StudioProvider';
 import { useStudio } from './quantization/state/useStudio';
 import { FullscreenShell } from './quantization/layout/FullscreenShell';
@@ -20,8 +20,10 @@ import { StudioHeader } from './quantization/layout/StudioHeader';
 import { ToolRail } from './quantization/layout/ToolRail';
 import { CanvasStage } from './quantization/layout/CanvasStage';
 import { Inspector } from './quantization/layout/Inspector';
+import { useContainerCompact } from './quantization/layout/useContainerCompact';
 import { ToastHost } from './quantization/overlays/ToastHost';
 import { ExportDialog } from './quantization/overlays/ExportDialog';
+import { CoachMarks } from './quantization/overlays/CoachMarks';
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
@@ -29,11 +31,14 @@ export interface QuantizationStudioProps {
 
 const QuantizationStudioShell: FC = () => {
   const { refs, ui, io } = useStudio();
+  const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
+  const isCompact = useContainerCompact(shellEl);
 
   return (
     <FullscreenShell
       isFullscreen={ui.isFullscreen}
       returnFocusRef={refs.fullscreenButtonRef}
+      onElementChange={setShellEl}
     >
       {/* Hidden file inputs for import actions */}
       <input
@@ -64,14 +69,17 @@ const QuantizationStudioShell: FC = () => {
       {/* Floating Radix Toasts (auto-dismiss notices, persistent errors, Undo action) */}
       <ToastHost />
 
+      {/* One-time dismissible 3-step quick start guide */}
+      <CoachMarks isCompact={isCompact} />
+
       {/* Unified Export & Import Radix Dialog */}
       <ExportDialog />
 
-      {/* Main Workspace: Tool Rail + Canvas Stage + Inspector */}
-      <div className="flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
+      {/* Main Workspace: Tool Rail + Canvas Stage + Inspector (BottomSheet when compact) */}
+      <div className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
         <ToolRail orientation="vertical" className="hidden @2xl/studio:flex" />
-        <CanvasStage />
-        <Inspector />
+        <CanvasStage isCompact={isCompact} />
+        <Inspector isCompact={isCompact} />
       </div>
 
       {/* Mobile / Narrow Bottom Tool Bar */}
