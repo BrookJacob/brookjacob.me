@@ -118,3 +118,58 @@ export const IconFit: FC<IconProps> = ({ className }) => (
     <path d="M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3" />
   </svg>
 );
+
+export const IconEye: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+export const IconEyeOff: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" />
+    <path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" />
+    <path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" />
+    <path d="m2 2 20 20" />
+  </svg>
+);
+
+export const IconMore: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <circle cx="12" cy="5" r="1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="19" r="1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconCopy: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect width="14" height="14" x="8" y="8" rx="2" ry="2" />
+    <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
+  </svg>
+);
+
+export const IconCheck: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M20 6 9 17l-5-5" />
+  </svg>
+);
+
+export const IconWarn: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" />
+    <path d="M12 9v4M12 17h.01" />
+  </svg>
+);
+
+export const IconSliders: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <line x1="4" x2="20" y1="6" y2="6" />
+    <circle cx="9" cy="6" r="2" fill="var(--color-bg)" />
+    <line x1="4" x2="20" y1="12" y2="12" />
+    <circle cx="15" cy="12" r="2" fill="var(--color-bg)" />
+    <line x1="4" x2="20" y1="18" y2="18" />
+    <circle cx="10" cy="18" r="2" fill="var(--color-bg)" />
+  </svg>
+);

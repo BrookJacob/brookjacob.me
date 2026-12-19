@@ -1,0 +1,163 @@
+/**
+ * CarveTab
+ *
+ * Pro inspector Carve tab combining printmaker review warnings
+ * (InsightsPanel + ContrastPanel) at the top with the step-by-step carving
+ * script below (including a one-click Copy button).
+ */
+import type { FC } from 'react';
+import type { AdjacentContrastPair } from '../../../lib/labels';
+import { REACH_ERROR_WARNING_DELTA_E } from '../../../lib/overprint';
+import { useStudio } from '../state/useStudio';
+import { InsightsPanel } from '../InsightsPanel';
+import { ContrastPanel, getPairKey } from '../ContrastPanel';
+import { HelpTip } from '../HelpTip';
+import { IconCheck, IconCopy } from '../layout/StudioIcons';
+
+export const CarveTab: FC = () => {
+  const { ui, worker, paint, analysis, io } = useStudio();
+  const { inks, swatches, overprintPlan } = worker;
+
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-4">
+      {/* Deterministic Printmaker Insights */}
+      <InsightsPanel
+        insights={analysis.insights}
+        onAction={ui.handleInsightAction}
+        showSpeckOverlay={analysis.showSpeckOverlay}
+      />
+
+      {/* Adjacency Contrast Check */}
+      <ContrastPanel
+        result={analysis.contrastResult}
+        showContrastOverlay={analysis.showContrastOverlay}
+        onToggleContrastOverlay={() => {
+          analysis.setShowContrastOverlay((v) => !v);
+          analysis.setHighlightedPairKey(null);
+        }}
+        highlightedPairKey={analysis.highlightedPairKey}
+        onHighlightPair={(pair: AdjacentContrastPair | null) => {
+          if (!pair) {
+            analysis.setHighlightedPairKey(null);
+          } else {
+            analysis.setHighlightedPairKey(getPairKey(pair.inkA, pair.inkB));
+            analysis.setShowContrastOverlay(true);
+          }
+        }}
+        onMergeBIntoA={(inkA, inkB) => paint.handleReplaceInk(inkB, inkA)}
+        onRecolorInk={(inkIdx) => {
+          const targetInk = inks[inkIdx];
+          if (targetInk) {
+            ui.setEditingStripInkId(targetInk.id);
+            ui.setInspectorTab('layers');
+          }
+        }}
+        helpSlot={<HelpTip topic="contrastCheck" />}
+      />
+
+      {/* Step-by-step Reduction Carving Script */}
+      <section
+        aria-label="Reduction carving guide"
+        className="pt-3 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-2.5"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold text-paper-text dark:text-carbon-text m-0">
+            Carving Script
+          </h3>
+          <button
+            type="button"
+            disabled={swatches.length === 0}
+            onClick={() => void io.handleCopyCarvingScript()}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 cursor-pointer"
+          >
+            {io.scriptCopyFeedback ? (
+              <>
+                <IconCheck className="w-3 h-3 text-green-600 dark:text-green-400" />
+                <span>Copied</span>
+              </>
+            ) : (
+              <>
+                <IconCopy className="w-3 h-3" />
+                <span>Copy</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        <div className="p-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
+          <strong className="font-mono">Step 0 · Highlight carve</strong>
+          <br />
+          Carve away unprinted paper areas (
+          <span className="font-mono">
+            {(overprintPlan?.paper.hex ?? '#FAF8F5').toUpperCase()}
+          </span>
+          ) before rolling Pass 1.
+        </div>
+
+        <ol className="space-y-2 list-none p-0 m-0">
+          {swatches.map((swatch, idx) => {
+            const inkHex = (
+              overprintPlan?.inks[idx]?.hex ??
+              swatch.inkHex ??
+              swatch.hex
+            ).toUpperCase();
+            const simHex = (overprintPlan?.stack[idx]?.hex ?? swatch.hex).toUpperCase();
+            const targetHex = swatch.hex.toUpperCase();
+            const reachErr = overprintPlan?.reachError[idx] ?? 0;
+            const isOverprintAdjusted = inkHex !== targetHex;
+
+            return (
+              <li
+                key={`${swatch.inkPass}-${swatch.hex}`}
+                className="p-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg flex items-start justify-between gap-2 text-[11px] leading-snug"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <strong className="font-mono text-paper-text dark:text-carbon-text">
+                      Pass {swatch.inkPass} · {inkHex}
+                    </strong>
+                    {swatch.isPinned && (
+                      <span className="text-[9px] font-mono uppercase px-1 rounded bg-paper-border/40 dark:bg-carbon-border/40 text-paper-muted dark:text-carbon-muted">
+                        Pin
+                      </span>
+                    )}
+                    {reachErr >= REACH_ERROR_WARNING_DELTA_E && (
+                      <span className="text-[10px] font-semibold px-1 rounded bg-red-600/15 text-red-700 dark:text-red-300">
+                        ΔE {reachErr.toFixed(1)}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-paper-muted dark:text-carbon-muted m-0">
+                    {idx < swatches.length - 1
+                      ? `Print ${inkHex}, then carve areas that stay ${simHex}.`
+                      : `Final pass (${inkHex}). Lock in outlines and detail cuts.`}
+                  </p>
+                  {isOverprintAdjusted && (
+                    <p className="text-[10px] font-mono text-paper-muted/85 dark:text-carbon-muted/85 m-0">
+                      Target {targetHex} → Mixed {simHex}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                  <span
+                    className="w-5 h-5 rounded border border-black/20"
+                    style={{ backgroundColor: inkHex }}
+                    title={`Mix ink: ${inkHex}`}
+                  />
+                  {isOverprintAdjusted && (
+                    <span
+                      className="w-5 h-5 rounded border border-black/20"
+                      style={{ backgroundColor: simHex }}
+                      title={`Overprint appearance: ${simHex}`}
+                    />
+                  )}
+                </div>
+              </li>
+            );
+          })}
+        </ol>
+      </section>
+    </div>
+  );
+};

@@ -11,7 +11,7 @@ import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import * as Toggle from '@radix-ui/react-toggle';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useStudio } from '../state/useStudio';
-import type { CanvasViewMode, SplitCompareBase } from '../CanvasViewTab';
+import type { CanvasViewMode, SplitCompareBase } from '../state/types';
 import { IconFit, IconMirror } from './StudioIcons';
 
 export const ViewHeader: FC = () => {
