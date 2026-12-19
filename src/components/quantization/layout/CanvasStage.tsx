@@ -9,12 +9,11 @@ import { useRef, useState, type FC, type PointerEvent as ReactPointerEvent } fro
 import type { ImageCoord } from '../../../lib/viewport';
 import { useStudio } from '../state/useStudio';
 import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from '../CanvasViewport';
-import { BrushToolbar } from '../BrushToolbar';
-import { HelpTip } from '../HelpTip';
 import { ViewHeader } from './ViewHeader';
+import { ToolOptionsBar } from './ToolOptionsBar';
 
 export const CanvasStage: FC = () => {
-  const { refs, snapshot, history, passes, view, ui, worker, paint } = useStudio();
+  const { refs, snapshot, passes, view, worker, paint } = useStudio();
   const { isMirrored } = snapshot;
   const { hasOutput, imageSize } = worker;
   const viewMode = view.canvasViewMode;
@@ -103,25 +102,8 @@ export const CanvasStage: FC = () => {
       {/* Floating View Header Bar */}
       <ViewHeader />
 
-      {/* Temporary slotted BrushToolbar while painting in Pro mode (replaced by ToolOptionsBar in Phase 4) */}
-      {ui.studioMode === 'pro' && (paint.paintTool !== 'none' || history.editedPixelCount > 0) && (
-        <div className="px-2.5 shrink-0">
-          <BrushToolbar
-            activeTool={paint.paintTool}
-            onSelectTool={paint.handleSelectPaintTool}
-            brushSize={paint.brushSize}
-            onBrushSizeChange={paint.setBrushSize}
-            edgeAware={paint.edgeAware}
-            onEdgeAwareChange={paint.setEdgeAware}
-            showEditedOverlay={view.showEditedOverlay}
-            onToggleEditedOverlay={() => view.setShowEditedOverlay((v) => !v)}
-            editedPixelCount={history.editedPixelCount}
-            onClearAllEdits={paint.handleClearAllEdits}
-            brushHelpSlot={<HelpTip topic="brush" />}
-            fillHelpSlot={<HelpTip topic="regionFill" />}
-          />
-        </div>
-      )}
+      {/* Contextual Paint Tool Options Bar (Pro mode only) */}
+      <ToolOptionsBar />
 
       {/* Stage Area */}
       <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">

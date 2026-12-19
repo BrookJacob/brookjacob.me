@@ -3,20 +3,18 @@
  *
  * Single top chrome row replacing the legacy Title + Toolbar + StatusStrip:
  * short title, Simple | Pro mode toggle (Radix ToggleGroup), Undo/Redo,
- * Full screen toggle (Radix Toggle), and Export menu (upgraded to a Radix
- * Dialog in Phase 4).
+ * Full screen toggle (Radix Toggle), and Export button opening ExportDialog.
  */
 import type { FC } from 'react';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import * as Toggle from '@radix-ui/react-toggle';
-import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useStudio } from '../state/useStudio';
 import type { StudioMode } from '../state/types';
 import { IconCollapse, IconExpand, IconExport, IconRedo, IconUndo } from './StudioIcons';
 
 export const StudioHeader: FC = () => {
-  const { refs, history, ui, worker, io } = useStudio();
-  const { hasOutput, isProcessing } = worker;
+  const { refs, history, ui, worker } = useStudio();
+  const { isProcessing } = worker;
 
   return (
     <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shrink-0 min-w-0">
@@ -116,90 +114,17 @@ export const StudioHeader: FC = () => {
           </span>
         </Toggle.Root>
 
-        {/* Export Menu (temporary DropdownMenu; upgraded to Radix Dialog in Phase 4) */}
-        <DropdownMenu.Root modal={false}>
-          <DropdownMenu.Trigger asChild>
-            <button
-              type="button"
-              className="min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
-            >
-              <IconExport className="w-3.5 h-3.5" />
-              <span className="hidden @sm/studio:inline">Export</span>
-            </button>
-          </DropdownMenu.Trigger>
-
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content
-              align="end"
-              sideOffset={6}
-              collisionPadding={12}
-              aria-label="Export and Import Actions"
-              className="z-[100] w-60 max-w-[90vw] rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-1.5 flex flex-col gap-0.5 text-xs"
-            >
-              <DropdownMenu.Item
-                disabled={!hasOutput || isProcessing}
-                onSelect={() => void io.handleSaveImage()}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>{io.saveFeedback ? '✓ Saved PNG!' : 'Save Current Pass (PNG)'}</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.png</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Item
-                disabled={!hasOutput}
-                onSelect={() => io.handleDownloadPalette('json')}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>Download Palette (JSON)</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Item
-                disabled={!hasOutput}
-                onSelect={() => io.handleDownloadPalette('gpl')}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>Download Palette (GIMP)</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.gpl</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Item
-                onSelect={() => refs.paletteImportInputRef.current?.click()}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>Upload Palette</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json/.gpl</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Separator className="my-1 h-px bg-paper-border/50 dark:bg-carbon-border/50" />
-
-              <DropdownMenu.Item
-                onSelect={io.handleExportSettingsJson}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>Export Settings (JSON)</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Item
-                onSelect={() => refs.settingsImportInputRef.current?.click()}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>{io.importFeedback ? '✓ Settings Imported!' : 'Import Settings (JSON)'}</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">.json</span>
-              </DropdownMenu.Item>
-
-              <DropdownMenu.Item
-                disabled={!hasOutput}
-                onSelect={() => void io.handleCopyCarvingScript()}
-                className="w-full text-left px-3 py-2 rounded-lg font-medium text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none cursor-pointer flex items-center justify-between gap-2"
-              >
-                <span>{io.scriptCopyFeedback ? '✓ Script Copied!' : 'Copy Carving Script'}</span>
-                <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">txt</span>
-              </DropdownMenu.Item>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
+        {/* Export button (opens unified Radix ExportDialog) */}
+        <button
+          type="button"
+          onClick={() => ui.setIsExportOpen(true)}
+          aria-haspopup="dialog"
+          aria-expanded={ui.isExportOpen}
+          className="min-h-[32px] inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 active:scale-[0.98] transition-all cursor-pointer shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+        >
+          <IconExport className="w-3.5 h-3.5" />
+          <span className="hidden @sm/studio:inline">Export</span>
+        </button>
       </div>
     </header>
   );

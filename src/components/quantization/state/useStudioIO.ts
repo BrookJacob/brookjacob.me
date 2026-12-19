@@ -97,6 +97,7 @@ export const useStudioIO = ({
 
     downloadBlob(blob, fileName);
     flash(setSaveFeedback);
+    showNotice(`Saved ${fileName}.`);
   };
 
   // Download current displayed palette as JSON or GIMP (.gpl)
@@ -107,6 +108,7 @@ export const useStudioIO = ({
       format === 'gpl' ? serializePaletteGpl(swatches, title) : serializePaletteJson(swatches, title);
     const mime = format === 'gpl' ? 'text/plain' : 'application/json';
     downloadBlob(new Blob([content], { type: mime }), `linocut-palette-${selectedPreset}.${format}`);
+    showNotice(`Downloaded ${swatches.length}-color palette (.${format}).`);
     announce(`Downloaded ${swatches.length}-color palette as .${format}`);
   };
 
@@ -191,6 +193,7 @@ export const useStudioIO = ({
       new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }),
       `linocut-settings-${selectedPreset}.json`
     );
+    showNotice('Exported studio settings (.json).');
   };
 
   // Import studio settings from an exported JSON file (single atomic undoable snapshot)
@@ -218,6 +221,7 @@ export const useStudioIO = ({
           isMirrored: parsed.isMirrored ?? prev.isMirrored,
         }));
         flash(setImportFeedback);
+        showNotice('Imported studio settings.');
       } catch {
         setLoadError('Could not import settings: please select a valid studio JSON file.');
       }
@@ -231,9 +235,18 @@ export const useStudioIO = ({
     try {
       await navigator.clipboard.writeText(buildCarvingScriptText(swatches, overprintPlan, settings));
       flash(setScriptCopyFeedback);
+      showNotice('Carving script copied to clipboard.');
     } catch {
-      // Clipboard API may be unavailable in insecure contexts
+      setLoadError('Could not copy to clipboard in this browser context. Try downloading the .txt file instead.');
     }
+  };
+
+  // Download plain-text carving script
+  const handleDownloadCarvingScript = () => {
+    if (swatches.length === 0) return;
+    const text = buildCarvingScriptText(swatches, overprintPlan, settings);
+    downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), `linocut-carving-script-${selectedPreset}.txt`);
+    showNotice('Downloaded carving script (.txt).');
   };
 
   return {
@@ -246,6 +259,7 @@ export const useStudioIO = ({
     handleExportSettingsJson,
     handleImportSettingsFile,
     handleCopyCarvingScript,
+    handleDownloadCarvingScript,
   };
 };
 
