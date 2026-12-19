@@ -145,13 +145,10 @@ export const useStudioImageSource = ({
     return () => window.clearTimeout(timer);
   }, [maxDimension, drawLoadedImageToCanvas]);
 
-  const handleFileUpload = useCallback(
-    (e: ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      if (!file) return;
-
+  const handleFile = useCallback(
+    (file: File) => {
       setSelectedPreset('custom');
-      setSourceFilenameStem(getFilenameStem(file.name));
+      setSourceFilenameStem(getFilenameStem(file.name || 'pasted-image'));
       setLoadError(null);
       onLoadStartRef.current?.();
 
@@ -175,6 +172,16 @@ export const useStudioImageSource = ({
       reader.readAsDataURL(file);
     },
     [drawLoadedImageToCanvas]
+  );
+
+  const handleFileUpload = useCallback(
+    (e: ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      handleFile(file);
+      e.target.value = '';
+    },
+    [handleFile]
   );
 
   const handlePresetChange = useCallback(
@@ -237,6 +244,7 @@ export const useStudioImageSource = ({
     hasInitialImage: Boolean(initialImageSrc),
     loadError,
     setLoadError,
+    handleFile,
     handleFileUpload,
     handlePresetChange,
     readNativePixels,
