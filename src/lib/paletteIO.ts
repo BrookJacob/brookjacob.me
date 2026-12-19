@@ -11,6 +11,10 @@ export interface ExportedPalette {
   format: 'linocut-palette-v1';
   name: string;
   exportedAt: string;
+  /** Optional metadata for Ink Calibrator per-project mode (backwards-compatible). */
+  paperHex?: string;
+  overprintMode?: string;
+  inkOpacity?: number;
   colors: PaletteColorEntry[];
 }
 
@@ -40,11 +44,18 @@ const normalizeHex = (raw: string): string | null => {
 /**
  * Serialize current displayed swatches to our JSON palette format.
  */
-export const serializePaletteJson = (swatches: ColorSwatch[], name: string): string => {
+export const serializePaletteJson = (
+  swatches: ColorSwatch[],
+  name: string,
+  meta?: { paperHex?: string; overprintMode?: string; inkOpacity?: number }
+): string => {
   const payload: ExportedPalette = {
     format: 'linocut-palette-v1',
     name,
     exportedAt: new Date().toISOString(),
+    ...(meta?.paperHex ? { paperHex: meta.paperHex.toLowerCase() } : {}),
+    ...(meta?.overprintMode ? { overprintMode: meta.overprintMode } : {}),
+    ...(meta?.inkOpacity !== undefined ? { inkOpacity: meta.inkOpacity } : {}),
     colors: swatches.map((s, idx) => ({
       pass: idx + 1,
       hex: s.hex.toLowerCase(),

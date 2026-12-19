@@ -10,6 +10,13 @@ import {
   serializePaletteGpl,
   serializePaletteJson,
 } from '../../../lib/paletteIO';
+import { computeInkCoverage } from '../../../lib/labels';
+import { encode1BitGrayscalePng, injectPngDpi } from '../../../lib/pngExport';
+import {
+  PROJECT_BUNDLE_FORMAT,
+  buildProjectBundleZip,
+  type LinocutProjectManifest,
+} from '../../../lib/projectExport';
 import { studioSettingsReducer, type StudioSettings } from '../studioSettings';
 import type { StudioSnapshot } from '../useStudioHistory';
 import { buildCarvingScriptText, downloadBlob, parseSettingsImport } from './studioFileUtils';
@@ -20,7 +27,10 @@ const FEEDBACK_MS = 2200;
 export interface UseStudioIOParams {
   outputCanvasRef: RefObject<HTMLCanvasElement>;
   originalCanvasRef: RefObject<HTMLCanvasElement>;
-  worker: Pick<QuantizationWorkerApi, 'hasOutput' | 'swatches' | 'overprintPlan'>;
+  worker: Pick<
+    QuantizationWorkerApi,
+    'hasOutput' | 'swatches' | 'overprintPlan' | 'inks' | 'clusterAssignmentsRef' | 'getFinalLabels' | 'imageSize'
+  >;
   settings: StudioSettings;
   pinnedColors: string[];
   isCumulativeMode: boolean;
@@ -58,10 +68,11 @@ export const useStudioIO = ({
   showNotice,
   announce,
 }: UseStudioIOParams) => {
-  const { hasOutput, swatches, overprintPlan } = worker;
+  const { hasOutput, swatches, overprintPlan, inks, clusterAssignmentsRef, getFinalLabels } = worker;
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
   const [scriptCopyFeedback, setScriptCopyFeedback] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<boolean>(false);
+  const [bundleExporting, setBundleExporting] = useState<boolean>(false);
 
   // Encode PNG Blob on demand (baking in mirror flip if active)
   const handleSaveImage = async () => {
@@ -105,7 +116,13 @@ export const useStudioIO = ({
     if (swatches.length === 0) return;
     const title = `Linocut ${selectedPresetLabel}`;
     const content =
-      format === 'gpl' ? serializePaletteGpl(swatches, title) : serializePaletteJson(swatches, title);
+      format === 'gpl'
+        ? serializePaletteGpl(swatches, title)
+        : serializePaletteJson(swatches, title, {
+            paperHex: settings.paperHex,
+            overprintMode: settings.overprintMode,
+            inkOpacity: settings.inkOpacity,
+          });
     const mime = format === 'gpl' ? 'text/plain' : 'application/json';
     downloadBlob(new Blob([content], { type: mime }), `linocut-palette-${selectedPreset}.${format}`);
     showNotice(`Downloaded ${swatches.length}-color palette (.${format}).`);
@@ -249,10 +266,124 @@ export const useStudioIO = ({
     showNotice('Downloaded carving script (.txt).');
   };
 
+  // Export full Reduction Proof Comparator project bundle (.zip)
+  const handleExportProjectBundle = async () => {
+    const cache = clusterAssignmentsRef.current;
+    const origCanvas = originalCanvasRef.current;
+    const outCanvas = outputCanvasRef.current;
+    const finalLabels = getFinalLabels();
+    if (!cache || !origCanvas || !finalLabels || swatches.length === 0) return;
+
+    setBundleExporting(true);
+    setLoadError(null);
+    try {
+      const { width, height } = cache;
+      const toPngBytes = async (canvas: HTMLCanvasElement): Promise<Uint8Array> => {
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png')
+        );
+        return injectPngDpi(new Uint8Array(await blob.arrayBuffer()), 150);
+      };
+
+      // 1. reference.png resized cleanly to label map dimensions
+      const refCanvas = document.createElement('canvas');
+      refCanvas.width = width;
+      refCanvas.height = height;
+      const refCtx = refCanvas.getContext('2d');
+      if (!refCtx) throw new Error('Canvas context unavailable.');
+      refCtx.drawImage(origCanvas, 0, 0, width, height);
+      const referencePng = await toPngBytes(refCanvas);
+
+      // 2. labels.png (lossless RGB/gray where pixel value = 0..K-1 pass label index)
+      const labelCanvas = document.createElement('canvas');
+      labelCanvas.width = width;
+      labelCanvas.height = height;
+      const lCtx = labelCanvas.getContext('2d');
+      if (!lCtx) throw new Error('Canvas context unavailable.');
+      const lImg = lCtx.createImageData(width, height);
+      for (let p = 0, i = 0; p < finalLabels.length; p++, i += 4) {
+        const v = finalLabels[p];
+        lImg.data[i] = v;
+        lImg.data[i + 1] = v;
+        lImg.data[i + 2] = v;
+        lImg.data[i + 3] = 255;
+      }
+      lCtx.putImageData(lImg, 0, 0);
+      const labelsPng = await toPngBytes(labelCanvas);
+
+      // 3. Per-pass 1-bit reduction masks (cumulative: pixel printed on pass p if label >= p)
+      const maskPngs: Array<{ fileName: string; bytes: Uint8Array }> = [];
+      for (let pIdx = 0; pIdx < swatches.length; pIdx++) {
+        const maskGray = new Uint8Array(width * height);
+        for (let p = 0; p < finalLabels.length; p++) {
+          maskGray[p] = finalLabels[p] >= pIdx ? 255 : 0;
+        }
+        const fileName = `masks/pass-${String(pIdx + 1).padStart(2, '0')}.png`;
+        const bytes = await encode1BitGrayscalePng(maskGray, width, height, 150);
+        maskPngs.push({ fileName, bytes });
+      }
+
+      // 4. Optional final-simulated.png preview
+      let finalSimulatedPng: Uint8Array | undefined;
+      if (outCanvas && outCanvas.width > 0 && outCanvas.height > 0) {
+        const simCanvas = document.createElement('canvas');
+        simCanvas.width = width;
+        simCanvas.height = height;
+        const sCtx = simCanvas.getContext('2d');
+        if (sCtx) {
+          sCtx.drawImage(outCanvas, 0, 0, width, height);
+          finalSimulatedPng = await toPngBytes(simCanvas);
+        }
+      }
+
+      const { coverage } = computeInkCoverage(finalLabels, swatches.length);
+      const manifest: LinocutProjectManifest = {
+        format: PROJECT_BUNDLE_FORMAT,
+        name: `Linocut ${selectedPresetLabel}`,
+        exportedAt: new Date().toISOString(),
+        width,
+        height,
+        paperHex: (overprintPlan?.paper.hex ?? settings.paperHex).toLowerCase(),
+        overprintMode: settings.overprintMode,
+        inkOpacity: settings.inkOpacity,
+        isMirrored,
+        passes: swatches.map((s, idx) => ({
+          pass: idx + 1,
+          id: inks[idx]?.id ?? `pass-${idx + 1}`,
+          targetHex: s.hex.toLowerCase(),
+          inkHex: (overprintPlan?.inks[idx]?.hex ?? s.inkHex ?? s.hex).toLowerCase(),
+          stackHex: (overprintPlan?.stack[idx]?.hex ?? s.hex).toLowerCase(),
+          lightness: Math.round(s.lightness * 10) / 10,
+          coveragePercent: Math.round((coverage[idx] ?? 0) * 10) / 10,
+          maskFile: maskPngs[idx].fileName,
+        })),
+      };
+
+      const zipBytes = buildProjectBundleZip({
+        manifest,
+        referencePng,
+        labelsPng,
+        maskPngs,
+        finalSimulatedPng,
+      });
+      const copy = new Uint8Array(zipBytes.byteLength);
+      copy.set(zipBytes);
+      const fileName = `linocut-project-${selectedPreset}.zip`;
+      downloadBlob(new Blob([copy], { type: 'application/zip' }), fileName);
+      showNotice(`Exported project bundle ${fileName} (${swatches.length} pass masks).`);
+      announce(`Exported project bundle with ${swatches.length} pass masks`);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Could not export project bundle.');
+    } finally {
+      setBundleExporting(false);
+    }
+  };
+
   return {
     saveFeedback,
     scriptCopyFeedback,
     importFeedback,
+    bundleExporting,
     handleSaveImage,
     handleDownloadPalette,
     handleUploadPaletteFile,
@@ -260,6 +391,7 @@ export const useStudioIO = ({
     handleImportSettingsFile,
     handleCopyCarvingScript,
     handleDownloadCarvingScript,
+    handleExportProjectBundle,
   };
 };
 
