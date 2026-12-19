@@ -1,13 +1,13 @@
 /**
  * DotMatrixInspector
  *
- * Collapsible Radix Accordion inspector styled identically to Quantization Studio's
- * AdjustTab. Covers Source, Color & Ink (Spectral Kubelka-Munk / CMYK / RGB+W),
- * Halftone & Angles (area-linear sqrt, dot gain, ellipse, jitter, per-channel angles),
- * Mesh & Preflight (110–355 mesh, live LPI, min printable dot, Keep/Drop/Clamp),
- * and Preview & Plates (alpha, polarity, trap/choke, sampling, gamma).
+ * Built on shared StudioInspector & StudioSection boilerplate components.
+ * Supports opt-in Simple | Pro modes:
+ * - Simple: Image source, Starter Recipes, Print Width, Quick Export hint
+ * - Pro: Full Radix Accordion covering Image, Color & Ink (Kubelka-Munk / CMYK / RGB+W),
+ *        Halftone & Angles, Mesh & Preflight (StudioPreflightCard), and Sampling & Plates.
  */
-import { useId, useState, type FC, type ReactNode } from 'react';
+import { useId, type FC } from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
@@ -34,90 +34,76 @@ import {
   type PlatePolarity,
   type PreflightStats,
 } from '../../lib/rgbDotMatrix';
-import { SliderField } from '../studios/shared/SliderField';
-import { BottomSheet, type SheetSnap } from '../studios/shared/BottomSheet';
-import { IconUpload, IconWarn } from '../studios/shared/StudioIcons';
+import {
+  SliderField,
+  StudioHelpTip,
+  StudioInspector,
+  StudioPreflightCard,
+  StudioRecipePicker,
+  StudioSection,
+  IconUpload,
+  type BoilerplateStudioMode,
+  type PreflightMetric,
+  type PreflightWarning,
+  type StudioRecipeItem,
+} from '../studios/shared';
+import { DOT_MATRIX_HELP, DOT_MATRIX_RECIPES } from './dotMatrixRecipes';
 
 export interface DotMatrixInspectorProps {
   isCompact: boolean;
+  studioMode: BoilerplateStudioMode;
   params: HalftoneParams;
+  activeRecipeId: string | null;
   platePolarity: PlatePolarity;
   selectedPreset: string;
   selectedPresetLabel: string;
   maxDimension: number;
   nativeSize: { width: number; height: number };
   workingSize: { width: number; height: number };
-  channelOrder: ChannelKey[];
   preflight: PreflightStats | null;
   activeDotCount: number;
   onParamsChange: (patch: Partial<HalftoneParams>) => void;
+  onApplyRecipe: (recipe: StudioRecipeItem<Partial<HalftoneParams>>) => void;
   onPlatePolarityChange: (polarity: PlatePolarity) => void;
   onPresetChange: (preset: string) => void;
   onMaxDimensionChange: (maxDim: number) => void;
   onUploadClick: () => void;
+  onOpenExport: () => void;
 }
 
 const SELECT_CLS =
   'w-full min-h-[34px] text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent';
 
 const SEG_ITEM_CLS =
-  'min-h-[28px] px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';
-
-const Section: FC<{ value: string; title: string; badge?: string; children: ReactNode }> = ({
-  value,
-  title,
-  badge,
-  children,
-}) => (
-  <Accordion.Item
-    value={value}
-    className="border-b border-paper-border/70 dark:border-carbon-border/70"
-  >
-    <Accordion.Header className="m-0">
-      <Accordion.Trigger className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/15 dark:hover:bg-carbon-border/20 cursor-pointer group focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent">
-        <span>{title}</span>
-        <span className="inline-flex items-center gap-1.5">
-          {badge && (
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-paper-border/30 dark:bg-carbon-border/30 text-paper-muted dark:text-carbon-muted font-normal">
-              {badge}
-            </span>
-          )}
-          <span
-            aria-hidden="true"
-            className="text-[10px] text-paper-muted dark:text-carbon-muted transition-transform motion-reduce:transition-none group-data-[state=open]:rotate-180"
-          >
-            ▾
-          </span>
-        </span>
-      </Accordion.Trigger>
-    </Accordion.Header>
-    <Accordion.Content className="px-3 pb-3.5 pt-1 space-y-3">{children}</Accordion.Content>
-  </Accordion.Item>
-);
+  'min-h-[28px] px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs';
 
 export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   isCompact,
+  studioMode,
   params,
+  activeRecipeId,
   platePolarity,
   selectedPreset,
   selectedPresetLabel,
   maxDimension,
   nativeSize,
   workingSize,
-  channelOrder,
   preflight,
   activeDotCount,
   onParamsChange,
+  onApplyRecipe,
   onPlatePolarityChange,
   onPresetChange,
   onMaxDimensionChange,
   onUploadClick,
+  onOpenExport,
 }) => {
-  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('peek');
   const presetId = useId();
+  const simplePresetId = useId();
   const blendSelectId = useId();
   const meshSelectId = useId();
   const printWidthId = useId();
+  const simpleWidthId = useId();
   const underbaseCheckId = useId();
   const overlapCheckId = useId();
   const alphaCheckId = useId();
@@ -142,6 +128,51 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
     ? `${params.meshCount} · ${Math.round(preflight.effectiveLpi)} LPI`
     : `${params.meshCount} mesh`;
 
+  const preflightMetrics: PreflightMetric[] = preflight
+    ? [
+        {
+          label: 'Effective LPI',
+          value: `${preflight.effectiveLpi.toFixed(1)} (rec ≤${meshInfo.recommendedMaxLpi})`,
+          tone: preflight.effectiveLpi > meshInfo.recommendedMaxLpi ? 'warn' : 'default',
+        },
+        {
+          label: 'Min printable dot',
+          value: `${preflight.minPrintableDiameterMm.toFixed(2)} mm`,
+        },
+        {
+          label: 'Peak ink coverage',
+          value: `${preflight.peakInkCoveragePct}%`,
+          tone: params.colorModel === 'cmyk' && preflight.peakInkCoveragePct > 280 ? 'warn' : 'default',
+        },
+        {
+          label: 'Active dots',
+          value: activeDotCount.toLocaleString(),
+        },
+      ]
+    : [];
+
+  const preflightWarnings: PreflightWarning[] = [];
+  if (preflight && preflight.subPrintableCount > 0) {
+    preflightWarnings.push({
+      id: 'sub-printable',
+      severity: 'warn',
+      message: `${preflight.subPrintableCount.toLocaleString()} dot(s) below ${meshInfo.minDotMm} mm washout floor${
+        params.minDotPolicy === 'drop'
+          ? ' (dropped).'
+          : params.minDotPolicy === 'clamp'
+          ? ' (clamped to min).'
+          : '.'
+      }`,
+    });
+  }
+  if (willOverlap && params.placementMode !== 'angled-grid') {
+    preflightWarnings.push({
+      id: 'overlap',
+      severity: 'warn',
+      message: `Dot diameter (${(params.maxRadius * 2).toFixed(1)} px) exceeds separation (${minSep.toFixed(1)} px).`,
+    });
+  }
+
   const handleModelSwitch = (nextModel: ColorModel) => {
     if (nextModel === params.colorModel) return;
     onParamsChange({
@@ -151,7 +182,6 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
         ...params.angles,
         ...(nextModel === 'cmyk' ? CLASSIC_ANGLES_CMYK : CLASSIC_ANGLES_RGB),
       },
-      // Default to angled grid for clean screen-print rosettes in CMYK
       placementMode: nextModel === 'cmyk' ? 'angled-grid' : params.placementMode,
     });
   };
@@ -172,243 +202,48 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
       ? ['r', 'g', 'b', 'w']
       : ['r', 'g', 'b'];
 
-  const panelBody = (
-    <Accordion.Root
-      type="multiple"
-      defaultValue={['source', 'color', 'halftone', 'mesh', 'plates']}
-      className="flex-1 min-h-0 overflow-y-auto"
-    >
-      {/* 1. Source Image */}
-      <Section value="source" title="Image" badge={selectedPresetLabel}>
-        <div className="flex items-center gap-2">
-          <label htmlFor={presetId} className="sr-only">
-            Sample Preset
+  const panelBody =
+    studioMode === 'simple' ? (
+      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
+        {/* Source */}
+        <div className="space-y-2">
+          <label htmlFor={simplePresetId} className="text-xs font-medium block">
+            Artwork
           </label>
-          <select
-            id={presetId}
-            value={selectedPreset === 'custom' ? 'sunset' : selectedPreset}
-            onChange={(e) => onPresetChange(e.target.value)}
-            className={SELECT_CLS}
-          >
-            <option value="sunset">Mountain Sunset</option>
-            <option value="wave">Ocean Wave</option>
-            <option value="forest">Foggy Pine Forest</option>
-          </select>
-
-          <button
-            type="button"
-            onClick={onUploadClick}
-            className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg hover:bg-paper-border/25 text-xs font-semibold text-paper-text dark:text-carbon-text whitespace-nowrap cursor-pointer shrink-0"
-          >
-            <IconUpload className="w-3.5 h-3.5" />
-            Upload
-          </button>
-        </div>
-
-        <SliderField
-          label="Working Max Size"
-          value={maxDimension}
-          min={400}
-          max={2000}
-          step={50}
-          showNumberInput
-          numberSuffix="px"
-          onChange={onMaxDimensionChange}
-          hint={
-            nativeSize.width > workingSize.width || nativeSize.height > workingSize.height
-              ? `Preview ${workingSize.width}×${workingSize.height} (native ${nativeSize.width}×${nativeSize.height}).`
-              : `Native ${workingSize.width}×${workingSize.height}.`
-          }
-        />
-      </Section>
-
-      {/* 2. Color & Physical Ink Mixing */}
-      <Section value="color" title="Color & Ink" badge={colorBadge}>
-        <ToggleGroup.Root
-          type="single"
-          value={params.colorModel}
-          onValueChange={(next) => {
-            if (next === 'cmyk' || next === 'rgb') handleModelSwitch(next);
-          }}
-          aria-label="Separation color model"
-          className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
-        >
-          <ToggleGroup.Item value="cmyk" className={SEG_ITEM_CLS}>
-            CMYK (Light Stock)
-          </ToggleGroup.Item>
-          <ToggleGroup.Item value="rgb" className={SEG_ITEM_CLS}>
-            RGB (Dark Stock)
-          </ToggleGroup.Item>
-        </ToggleGroup.Root>
-
-        <div className="space-y-1.5">
-          <label htmlFor={blendSelectId} className="block text-xs font-medium text-paper-text dark:text-carbon-text">
-            Ink Blending Physics
-          </label>
-          <select
-            id={blendSelectId}
-            value={params.blendMode}
-            onChange={(e) => onParamsChange({ blendMode: e.target.value as DotBlendMode })}
-            className={SELECT_CLS}
-          >
-            <option value="spectral-km">Spectral Kubelka-Munk (Most Realistic)</option>
-            <option value="multiply">Subtractive Multiply (Fast)</option>
-            <option value="source-over">Source-Over (Legacy Python Parity)</option>
-            <option value="additive">Additive Light (Screen Preview)</option>
-          </select>
-          <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
-            {params.blendMode === 'spectral-km'
-              ? params.colorModel === 'cmyk'
-                ? '16-band Beer-Lambert spectral glaze over substrate (blue + yellow → green).'
-                : '16-band Kubelka-Munk hiding layer over dark substrate.'
-              : params.blendMode === 'additive'
-              ? 'Digital RGB light mixing (does not match physical ink).'
-              : params.blendMode === 'multiply'
-              ? 'Fast RGB multiply approximation over substrate.'
-              : 'Opaque painter’s order matching the original script.'}
+          <div className="flex items-center gap-2">
+            <select
+              id={simplePresetId}
+              value={selectedPreset === 'custom' ? 'sunset' : selectedPreset}
+              onChange={(e) => onPresetChange(e.target.value)}
+              className={SELECT_CLS}
+            >
+              <option value="sunset">Mountain Sunset</option>
+              <option value="wave">Ocean Wave</option>
+              <option value="forest">Foggy Pine Forest</option>
+            </select>
+            <button
+              type="button"
+              onClick={onUploadClick}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/25 text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              <IconUpload className="w-3.5 h-3.5" />
+              Upload
+            </button>
+          </div>
+          <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+            Drag &amp; drop onto canvas or press <kbd className="font-mono">Ctrl+V</kbd> to paste.
           </p>
         </div>
 
-        {params.blendMode === 'spectral-km' && (
-          <SliderField
-            label={params.colorModel === 'cmyk' ? 'Ink Density / Film' : 'Ink Opacity (Hiding S·X)'}
-            value={params.inkThickness}
-            min={HALFTONE_LIMITS.thicknessMin}
-            max={HALFTONE_LIMITS.thicknessMax}
-            step={0.05}
-            valueDisplay={params.inkThickness.toFixed(2)}
-            onChange={(inkThickness) => onParamsChange({ inkThickness })}
-          />
-        )}
-
-        {/* Substrate swatch */}
-        <div className="flex items-center justify-between gap-2 text-xs">
-          <span className="font-medium text-paper-text dark:text-carbon-text">Substrate</span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => onParamsChange({ substrateHex: '#faf8f5' })}
-              title="Cotton Rag White"
-              className="w-5 h-5 rounded border border-paper-border bg-[#faf8f5] cursor-pointer"
-            />
-            <button
-              type="button"
-              onClick={() => onParamsChange({ substrateHex: '#e6dcc8' })}
-              title="Natural Kraft / Cream"
-              className="w-5 h-5 rounded border border-paper-border bg-[#e6dcc8] cursor-pointer"
-            />
-            <button
-              type="button"
-              onClick={() => onParamsChange({ substrateHex: '#141413' })}
-              title="Black Stock"
-              className="w-5 h-5 rounded border border-paper-border bg-[#141413] cursor-pointer"
-            />
-            <input
-              type="color"
-              aria-label="Substrate color"
-              value={params.substrateHex}
-              onChange={(e) => onParamsChange({ substrateHex: e.target.value })}
-              className="w-7 h-6 rounded border border-paper-border dark:border-carbon-border bg-transparent cursor-pointer"
-            />
-          </div>
-        </div>
-
-        {/* Editable Ink Swatches */}
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-paper-text dark:text-carbon-text block">
-            Ink Swatches
-          </span>
-          <div className="grid grid-cols-2 gap-1.5">
-            {editableChannels.map((ch) => (
-              <label
-                key={ch}
-                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 text-[11px] cursor-pointer"
-              >
-                <span className="truncate">{CHANNEL_META[ch].label}</span>
-                <input
-                  type="color"
-                  aria-label={`${CHANNEL_META[ch].label} ink color`}
-                  value={params.inkColors[ch]}
-                  onChange={(e) =>
-                    onParamsChange({
-                      inkColors: { ...params.inkColors, [ch]: e.target.value },
-                    })
-                  }
-                  className="w-6 h-5 border-0 bg-transparent cursor-pointer shrink-0"
-                />
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {params.colorModel === 'cmyk' ? (
-          <SliderField
-            label="Black Generation (GCR)"
-            value={Math.round(params.gcrAmount * 100)}
-            min={0}
-            max={100}
-            step={5}
-            valueDisplay={`${Math.round(params.gcrAmount * 100)}%`}
-            onChange={(pct) => onParamsChange({ gcrAmount: pct / 100 })}
-            hint="Replaces gray CMY overlap with Black (K) to reduce total ink build-up."
-          />
-        ) : (
-          <div className="space-y-2 pt-1">
-            <label
-              htmlFor={underbaseCheckId}
-              className="flex items-center gap-2 text-xs text-paper-text dark:text-carbon-text cursor-pointer"
-            >
-              <input
-                id={underbaseCheckId}
-                type="checkbox"
-                checked={params.whiteUnderbase}
-                onChange={(e) => onParamsChange({ whiteUnderbase: e.target.checked })}
-                className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
-              />
-              <span>Add White Underbase Plate (4th film)</span>
-            </label>
-            {params.whiteUnderbase && (
-              <SliderField
-                label="Underbase Choke"
-                value={params.underbaseChokeMm}
-                min={HALFTONE_LIMITS.chokeMin}
-                max={HALFTONE_LIMITS.chokeMax}
-                step={0.05}
-                valueDisplay={`${params.underbaseChokeMm.toFixed(2)} mm`}
-                onChange={(underbaseChokeMm) => onParamsChange({ underbaseChokeMm })}
-                hint="Shrinks white dots inward so white never peeks past misregistered top colors."
-              />
-            )}
-          </div>
-        )}
-      </Section>
-
-      {/* 3. Halftone Geometry, Angles & Curve */}
-      <Section value="halftone" title="Halftone & Angles" badge={placementBadge}>
-        <ToggleGroup.Root
-          type="single"
-          value={params.placementMode}
-          onValueChange={(next) => {
-            if (next === 'triangle' || next === 'subsample' || next === 'angled-grid') {
-              onParamsChange({ placementMode: next as DotPlacementMode });
-            }
-          }}
-          aria-label="Dot placement mode"
-          className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
-        >
-          <ToggleGroup.Item value="angled-grid" className={SEG_ITEM_CLS}>
-            Angled
-          </ToggleGroup.Item>
-          <ToggleGroup.Item value="triangle" className={SEG_ITEM_CLS}>
-            Triangle
-          </ToggleGroup.Item>
-          <ToggleGroup.Item value="subsample" className={SEG_ITEM_CLS}>
-            Sub-sample
-          </ToggleGroup.Item>
-        </ToggleGroup.Root>
+        <StudioRecipePicker
+          recipes={DOT_MATRIX_RECIPES}
+          activeRecipeId={activeRecipeId}
+          onSelect={onApplyRecipe}
+          label="Print Recipes"
+        />
 
         <SliderField
-          label="Grid Spacing"
+          label="Dot Density (Grid Spacing)"
           value={params.gridSpacing}
           min={HALFTONE_LIMITS.gridSpacingMin}
           max={HALFTONE_LIMITS.gridSpacingMax}
@@ -418,375 +253,560 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           onChange={(gridSpacing) => onParamsChange({ gridSpacing })}
         />
 
-        {params.placementMode !== 'angled-grid' && (
-          <SliderField
-            label="Scale Factor"
-            value={params.scaleFactor}
-            min={HALFTONE_LIMITS.scaleFactorMin}
-            max={HALFTONE_LIMITS.scaleFactorMax}
-            step={0.01}
-            showNumberInput
-            onChange={(scaleFactor) => onParamsChange({ scaleFactor })}
+        <label htmlFor={simpleWidthId} className="block space-y-1 text-xs">
+          <span className="font-medium block">Print Width (inches)</span>
+          <input
+            id={simpleWidthId}
+            type="number"
+            min={1}
+            max={60}
+            step={0.25}
+            value={params.printWidthIn}
+            onChange={(e) => {
+              const v = parseFloat(e.target.value);
+              if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
+                onParamsChange({ printWidthIn: v });
+              }
+            }}
+            className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
           />
+        </label>
+
+        {preflight && (
+          <StudioPreflightCard metrics={preflightMetrics.slice(0, 2)} warnings={preflightWarnings} />
         )}
 
-        {/* Per-channel screen angles */}
-        <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-paper-text dark:text-carbon-text">
-              Screen Angles (°)
-            </span>
-            <button
-              type="button"
-              onClick={resetClassicAngles}
-              className="text-[10px] font-mono text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
-            >
-              Classic Rosette
-            </button>
-          </div>
-          <div className="grid grid-cols-2 gap-1.5">
-            {editableChannels.map((ch) => (
-              <label
-                key={ch}
-                className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 text-[11px]"
-              >
-                <span className="font-mono font-semibold">{CHANNEL_META[ch].shortLabel}</span>
-                <input
-                  type="number"
-                  min={0}
-                  max={180}
-                  step={1}
-                  value={params.angles[ch]}
-                  onChange={(e) => {
-                    const deg = parseFloat(e.target.value);
-                    if (Number.isFinite(deg)) {
-                      onParamsChange({
-                        angles: { ...params.angles, [ch]: Math.max(0, Math.min(180, deg)) },
-                      });
-                    }
-                  }}
-                  aria-label={`${CHANNEL_META[ch].label} screen angle degrees`}
-                  className="w-12 px-1 py-0.5 text-right font-mono rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
-                />
-              </label>
-            ))}
-          </div>
-        </div>
-
-        {/* Dot shape: Circle | Ellipse | Square */}
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-paper-text dark:text-carbon-text block">
-            Dot Shape
-          </span>
-          <ToggleGroup.Root
-            type="single"
-            value={params.dotShape}
-            onValueChange={(next) => {
-              if (next === 'circle' || next === 'ellipse' || next === 'square') {
-                onParamsChange({ dotShape: next as DotShape });
-              }
-            }}
-            aria-label="Dot shape"
-            className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
-          >
-            <ToggleGroup.Item value="circle" className={SEG_ITEM_CLS}>
-              Circle
-            </ToggleGroup.Item>
-            <ToggleGroup.Item value="ellipse" className={SEG_ITEM_CLS}>
-              Ellipse
-            </ToggleGroup.Item>
-            <ToggleGroup.Item value="square" className={SEG_ITEM_CLS}>
-              Square
-            </ToggleGroup.Item>
-          </ToggleGroup.Root>
-        </div>
-
-        <SliderField
-          label="Stochastic Jitter"
-          value={params.jitterPercent}
-          min={HALFTONE_LIMITS.jitterMin}
-          max={HALFTONE_LIMITS.jitterMax}
-          step={1}
-          valueDisplay={`${params.jitterPercent}%`}
-          onChange={(jitterPercent) => onParamsChange({ jitterPercent })}
-          hint="Deterministic offset breaks moiré without flickering."
-        />
-
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-paper-text dark:text-carbon-text block">
-            Halftone Curve
-          </span>
-          <ToggleGroup.Root
-            type="single"
-            value={params.halftoneCurve}
-            onValueChange={(next) => {
-              if (next === 'area-linear' || next === 'radius-linear') {
-                onParamsChange({ halftoneCurve: next as HalftoneCurve });
-              }
-            }}
-            aria-label="Halftone tone curve"
-            className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
-          >
-            <ToggleGroup.Item value="area-linear" className={SEG_ITEM_CLS}>
-              Area-Linear (√)
-            </ToggleGroup.Item>
-            <ToggleGroup.Item value="radius-linear" className={SEG_ITEM_CLS}>
-              Radius-Linear
-            </ToggleGroup.Item>
-          </ToggleGroup.Root>
-        </div>
-
-        <SliderField
-          label="Dot Gain Compensation"
-          value={params.dotGainPercent}
-          min={HALFTONE_LIMITS.dotGainMin}
-          max={HALFTONE_LIMITS.dotGainMax}
-          step={1}
-          valueDisplay={`${params.dotGainPercent}%`}
-          onChange={(dotGainPercent) => onParamsChange({ dotGainPercent })}
-          hint="Pulls midtones down so press ink spread lands on target."
-        />
-      </Section>
-
-      {/* 4. Mesh Count & Press Preflight */}
-      <Section value="mesh" title="Mesh & Preflight" badge={preflightBadge}>
-        <div className="grid grid-cols-2 gap-2">
-          <label htmlFor={meshSelectId} className="space-y-1 text-xs">
-            <span className="font-medium block">Screen Mesh</span>
+        <button
+          type="button"
+          onClick={onOpenExport}
+          className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer"
+        >
+          Export Film Plates / ZIP &rarr;
+        </button>
+      </div>
+    ) : (
+      <Accordion.Root
+        type="multiple"
+        defaultValue={['source', 'recipes', 'color', 'halftone', 'mesh', 'plates']}
+        className="flex-1 min-h-0 overflow-y-auto"
+      >
+        <StudioSection value="source" title="Image" badge={selectedPresetLabel}>
+          <div className="flex items-center gap-2">
+            <label htmlFor={presetId} className="sr-only">
+              Sample Preset
+            </label>
             <select
-              id={meshSelectId}
-              value={params.meshCount}
-              onChange={(e) => onParamsChange({ meshCount: Number(e.target.value) as MeshCount })}
+              id={presetId}
+              value={selectedPreset === 'custom' ? 'sunset' : selectedPreset}
+              onChange={(e) => onPresetChange(e.target.value)}
               className={SELECT_CLS}
             >
-              {MESH_OPTIONS.map((m) => (
-                <option key={m} value={m}>
-                  {m} mesh ({MESH_PRESETS[m].minDotMm}mm)
-                </option>
-              ))}
+              <option value="sunset">Mountain Sunset</option>
+              <option value="wave">Ocean Wave</option>
+              <option value="forest">Foggy Pine Forest</option>
             </select>
-          </label>
-
-          <label htmlFor={printWidthId} className="space-y-1 text-xs">
-            <span className="font-medium block">Print Width (in)</span>
-            <input
-              id={printWidthId}
-              type="number"
-              min={1}
-              max={60}
-              step={0.25}
-              value={params.printWidthIn}
-              onChange={(e) => {
-                const v = parseFloat(e.target.value);
-                if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
-                  onParamsChange({ printWidthIn: v });
-                }
-              }}
-              className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
-            />
-          </label>
-        </div>
-
-        {/* Live Preflight Readout Card */}
-        {preflight && (
-          <div className="p-2.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/20 text-[11px] font-mono space-y-1">
-            <div className="flex justify-between">
-              <span className="text-paper-muted dark:text-carbon-muted">Effective LPI</span>
-              <span
-                className={
-                  preflight.effectiveLpi > meshInfo.recommendedMaxLpi
-                    ? 'text-amber-600 dark:text-amber-400 font-bold'
-                    : 'font-semibold'
-                }
-              >
-                {preflight.effectiveLpi.toFixed(1)} (rec ≤{meshInfo.recommendedMaxLpi})
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-paper-muted dark:text-carbon-muted">Min printable dot</span>
-              <span className="font-semibold">{preflight.minPrintableDiameterMm.toFixed(2)} mm</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-paper-muted dark:text-carbon-muted">Peak ink coverage</span>
-              <span
-                className={
-                  params.colorModel === 'cmyk' && preflight.peakInkCoveragePct > 280
-                    ? 'text-amber-600 dark:text-amber-400 font-bold'
-                    : 'font-semibold'
-                }
-              >
-                {preflight.peakInkCoveragePct}%
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-paper-muted dark:text-carbon-muted">Active dots</span>
-              <span>{activeDotCount.toLocaleString()}</span>
-            </div>
+            <button
+              type="button"
+              onClick={onUploadClick}
+              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/25 text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
+            >
+              <IconUpload className="w-3.5 h-3.5" />
+              Upload
+            </button>
           </div>
-        )}
+          <SliderField
+            label="Working Max Size"
+            value={maxDimension}
+            min={400}
+            max={2000}
+            step={50}
+            showNumberInput
+            numberSuffix="px"
+            onChange={onMaxDimensionChange}
+            hint={
+              nativeSize.width > workingSize.width || nativeSize.height > workingSize.height
+                ? `Preview ${workingSize.width}×${workingSize.height} (native ${nativeSize.width}×${nativeSize.height}).`
+                : `Native ${workingSize.width}×${workingSize.height}.`
+            }
+          />
+        </StudioSection>
 
-        {preflight && preflight.subPrintableCount > 0 && (
-          <div
-            role="status"
-            className="flex items-start gap-2 px-2.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-900 dark:text-amber-200 leading-snug"
-          >
-            <IconWarn className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>
-              {preflight.subPrintableCount.toLocaleString()} dot(s) below {meshInfo.minDotMm} mm washout floor
-              {params.minDotPolicy === 'drop'
-                ? ' (dropped).'
-                : params.minDotPolicy === 'clamp'
-                ? ' (clamped to min).'
-                : '.'}
-            </span>
-          </div>
-        )}
+        <StudioSection value="recipes" title="Recipes" badge="4 presets">
+          <StudioRecipePicker
+            recipes={DOT_MATRIX_RECIPES}
+            activeRecipeId={activeRecipeId}
+            onSelect={onApplyRecipe}
+            label="One-click starting setups"
+          />
+        </StudioSection>
 
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-paper-text dark:text-carbon-text block">
-            Sub-Printable Dot Policy
-          </span>
+        <StudioSection value="color" title="Color & Ink" badge={colorBadge}>
           <ToggleGroup.Root
             type="single"
-            value={params.minDotPolicy}
+            value={params.colorModel}
             onValueChange={(next) => {
-              if (next === 'keep' || next === 'drop' || next === 'clamp') {
-                onParamsChange({ minDotPolicy: next as MinDotPolicy });
-              }
+              if (next === 'cmyk' || next === 'rgb') handleModelSwitch(next);
             }}
-            aria-label="Sub-printable dot policy"
-            className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            aria-label="Separation color model"
+            className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
           >
-            <ToggleGroup.Item value="keep" className={SEG_ITEM_CLS}>
-              Keep
+            <ToggleGroup.Item value="cmyk" className={SEG_ITEM_CLS}>
+              CMYK (Light Stock)
             </ToggleGroup.Item>
-            <ToggleGroup.Item value="drop" className={SEG_ITEM_CLS}>
-              Drop
-            </ToggleGroup.Item>
-            <ToggleGroup.Item value="clamp" className={SEG_ITEM_CLS}>
-              Clamp
+            <ToggleGroup.Item value="rgb" className={SEG_ITEM_CLS}>
+              RGB (Dark Stock)
             </ToggleGroup.Item>
           </ToggleGroup.Root>
-        </div>
 
-        <SliderField
-          label="Min Dot Radius"
-          value={params.minRadius}
-          min={0}
-          max={params.maxRadius}
-          step={0.25}
-          showNumberInput
-          numberSuffix="px"
-          onChange={(minRadius) => onParamsChange({ minRadius })}
-        />
-
-        <SliderField
-          label="Max Dot Radius"
-          value={params.maxRadius}
-          min={HALFTONE_LIMITS.maxRadiusMin}
-          max={maxCap}
-          step={0.25}
-          showNumberInput
-          numberSuffix="px"
-          onChange={(maxRadius) => onParamsChange({ maxRadius })}
-        />
-
-        <label
-          htmlFor={overlapCheckId}
-          className="flex items-center gap-2 text-xs text-paper-text dark:text-carbon-text cursor-pointer select-none"
-        >
-          <input
-            id={overlapCheckId}
-            type="checkbox"
-            checked={params.allowOverlap}
-            onChange={(e) => onParamsChange({ allowOverlap: e.target.checked })}
-            className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
-          />
-          <span>Allow Overlap (up to 50 px)</span>
-        </label>
-
-        {willOverlap && params.placementMode !== 'angled-grid' && (
-          <div className="flex items-start gap-2 px-2.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-900 dark:text-amber-200 leading-snug">
-            <IconWarn className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>
-              Dot diameter ({(params.maxRadius * 2).toFixed(1)} px) exceeds separation ({minSep.toFixed(1)} px).
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+              <label htmlFor={blendSelectId}>Ink Blending Physics</label>
+              <StudioHelpTip {...DOT_MATRIX_HELP.spectralKm} />
             </span>
+            <select
+              id={blendSelectId}
+              value={params.blendMode}
+              onChange={(e) => onParamsChange({ blendMode: e.target.value as DotBlendMode })}
+              className={SELECT_CLS}
+            >
+              <option value="spectral-km">Spectral Kubelka-Munk (Most Realistic)</option>
+              <option value="multiply">Subtractive Multiply (Fast)</option>
+              <option value="source-over">Source-Over (Legacy Python Parity)</option>
+              <option value="additive">Additive Light (Screen Preview)</option>
+            </select>
           </div>
-        )}
-      </Section>
 
-      {/* 5. Fine-Tuning & Plate Options */}
-      <Section value="plates" title="Sampling & Plates" badge={platePolarity === 'positive' ? 'Pos' : 'Neg'}>
-        <ToggleGroup.Root
-          type="single"
-          value={params.samplingMode}
-          onValueChange={(next) => {
-            if (next === 'cell-average' || next === 'center-pixel') {
-              onParamsChange({ samplingMode: next as DotSamplingMode });
-            }
-          }}
-          aria-label="Color sampling mode"
-          className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
-        >
-          <ToggleGroup.Item value="cell-average" className={SEG_ITEM_CLS}>
-            Cell Avg
-          </ToggleGroup.Item>
-          <ToggleGroup.Item value="center-pixel" className={SEG_ITEM_CLS}>
-            Center Pixel
-          </ToggleGroup.Item>
-        </ToggleGroup.Root>
+          {params.blendMode === 'spectral-km' && (
+            <SliderField
+              label={params.colorModel === 'cmyk' ? 'Ink Density / Film' : 'Ink Opacity (Hiding S·X)'}
+              value={params.inkThickness}
+              min={HALFTONE_LIMITS.thicknessMin}
+              max={HALFTONE_LIMITS.thicknessMax}
+              step={0.05}
+              valueDisplay={params.inkThickness.toFixed(2)}
+              onChange={(inkThickness) => onParamsChange({ inkThickness })}
+            />
+          )}
 
-        <SliderField
-          label="Gamma"
-          value={params.gamma}
-          min={HALFTONE_LIMITS.gammaMin}
-          max={HALFTONE_LIMITS.gammaMax}
-          step={0.05}
-          showNumberInput
-          onChange={(gamma) => onParamsChange({ gamma })}
-        />
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <span className="font-medium">Substrate</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => onParamsChange({ substrateHex: '#faf8f5' })}
+                title="Cotton Rag White"
+                className="w-5 h-5 rounded border border-paper-border bg-[#faf8f5] cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => onParamsChange({ substrateHex: '#e6dcc8' })}
+                title="Natural Kraft / Cream"
+                className="w-5 h-5 rounded border border-paper-border bg-[#e6dcc8] cursor-pointer"
+              />
+              <button
+                type="button"
+                onClick={() => onParamsChange({ substrateHex: '#141413' })}
+                title="Black Stock"
+                className="w-5 h-5 rounded border border-paper-border bg-[#141413] cursor-pointer"
+              />
+              <input
+                type="color"
+                aria-label="Substrate color"
+                value={params.substrateHex}
+                onChange={(e) => onParamsChange({ substrateHex: e.target.value })}
+                className="w-7 h-6 rounded border border-paper-border bg-transparent cursor-pointer"
+              />
+            </div>
+          </div>
 
-        <SliderField
-          label="Trap (+) / Choke (−)"
-          value={params.trapChokeMm}
-          min={HALFTONE_LIMITS.trapMin}
-          max={HALFTONE_LIMITS.trapMax}
-          step={0.05}
-          valueDisplay={`${params.trapChokeMm >= 0 ? '+' : ''}${params.trapChokeMm.toFixed(2)} mm`}
-          onChange={(trapChokeMm) => onParamsChange({ trapChokeMm })}
-          hint="Adjusts color plate dot radii to forgive hand-pulled registration."
-        />
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium block">Ink Swatches</span>
+            <div className="grid grid-cols-2 gap-1.5">
+              {editableChannels.map((ch) => (
+                <label
+                  key={ch}
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 text-[11px] cursor-pointer"
+                >
+                  <span className="truncate">{CHANNEL_META[ch].label}</span>
+                  <input
+                    type="color"
+                    aria-label={`${CHANNEL_META[ch].label} ink color`}
+                    value={params.inkColors[ch]}
+                    onChange={(e) =>
+                      onParamsChange({
+                        inkColors: { ...params.inkColors, [ch]: e.target.value },
+                      })
+                    }
+                    className="w-6 h-5 border-0 bg-transparent cursor-pointer shrink-0"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
 
-        <label
-          htmlFor={alphaCheckId}
-          className="flex items-center gap-2 text-xs text-paper-text dark:text-carbon-text cursor-pointer select-none"
-        >
-          <input
-            id={alphaCheckId}
-            type="checkbox"
-            checked={params.alphaEnabled}
-            onChange={(e) => onParamsChange({ alphaEnabled: e.target.checked })}
-            className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
-          />
-          <span>Enable Preview Alpha</span>
-        </label>
+          {params.colorModel === 'cmyk' ? (
+            <SliderField
+              label="Black Generation (GCR)"
+              helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.gcr} />}
+              value={Math.round(params.gcrAmount * 100)}
+              min={0}
+              max={100}
+              step={5}
+              valueDisplay={`${Math.round(params.gcrAmount * 100)}%`}
+              onChange={(pct) => onParamsChange({ gcrAmount: pct / 100 })}
+            />
+          ) : (
+            <div className="space-y-2 pt-1">
+              <label htmlFor={underbaseCheckId} className="flex items-center gap-2 text-xs cursor-pointer">
+                <input
+                  id={underbaseCheckId}
+                  type="checkbox"
+                  checked={params.whiteUnderbase}
+                  onChange={(e) => onParamsChange({ whiteUnderbase: e.target.checked })}
+                  className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+                />
+                <span>Add White Underbase Plate (4th film)</span>
+              </label>
+              {params.whiteUnderbase && (
+                <SliderField
+                  label="Underbase Choke"
+                  helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.underbaseChoke} />}
+                  value={params.underbaseChokeMm}
+                  min={HALFTONE_LIMITS.chokeMin}
+                  max={HALFTONE_LIMITS.chokeMax}
+                  step={0.05}
+                  valueDisplay={`${params.underbaseChokeMm.toFixed(2)} mm`}
+                  onChange={(underbaseChokeMm) => onParamsChange({ underbaseChokeMm })}
+                />
+              )}
+            </div>
+          )}
+        </StudioSection>
 
-        {params.alphaEnabled && (
+        <StudioSection value="halftone" title="Halftone & Angles" badge={placementBadge}>
+          <ToggleGroup.Root
+            type="single"
+            value={params.placementMode}
+            onValueChange={(next) => {
+              if (next === 'triangle' || next === 'subsample' || next === 'angled-grid') {
+                onParamsChange({ placementMode: next as DotPlacementMode });
+              }
+            }}
+            aria-label="Dot placement mode"
+            className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+          >
+            <ToggleGroup.Item value="angled-grid" className={SEG_ITEM_CLS}>
+              Angled
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="triangle" className={SEG_ITEM_CLS}>
+              Triangle
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="subsample" className={SEG_ITEM_CLS}>
+              Sub-sample
+            </ToggleGroup.Item>
+          </ToggleGroup.Root>
+
           <SliderField
-            label="Opacity"
-            value={params.opacityPercent}
-            min={0}
-            max={100}
+            label="Grid Spacing"
+            value={params.gridSpacing}
+            min={HALFTONE_LIMITS.gridSpacingMin}
+            max={HALFTONE_LIMITS.gridSpacingMax}
             step={1}
-            valueDisplay={`${Math.round(params.opacityPercent)}%`}
-            onChange={(opacityPercent) => onParamsChange({ opacityPercent })}
+            showNumberInput
+            numberSuffix="px"
+            onChange={(gridSpacing) => onParamsChange({ gridSpacing })}
           />
-        )}
 
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-paper-text dark:text-carbon-text block">
-            Plate Polarity
-          </span>
+          {params.placementMode !== 'angled-grid' && (
+            <SliderField
+              label="Scale Factor"
+              value={params.scaleFactor}
+              min={HALFTONE_LIMITS.scaleFactorMin}
+              max={HALFTONE_LIMITS.scaleFactorMax}
+              step={0.01}
+              showNumberInput
+              onChange={(scaleFactor) => onParamsChange({ scaleFactor })}
+            />
+          )}
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium">Screen Angles (°)</span>
+              <button
+                type="button"
+                onClick={resetClassicAngles}
+                className="text-[10px] font-mono text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
+              >
+                Classic Rosette
+              </button>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5">
+              {editableChannels.map((ch) => (
+                <label
+                  key={ch}
+                  className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 text-[11px]"
+                >
+                  <span className="font-mono font-semibold">{CHANNEL_META[ch].shortLabel}</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={180}
+                    step={1}
+                    value={params.angles[ch]}
+                    onChange={(e) => {
+                      const deg = parseFloat(e.target.value);
+                      if (Number.isFinite(deg)) {
+                        onParamsChange({
+                          angles: { ...params.angles, [ch]: Math.max(0, Math.min(180, deg)) },
+                        });
+                      }
+                    }}
+                    aria-label={`${CHANNEL_META[ch].label} screen angle degrees`}
+                    className="w-12 px-1 py-0.5 text-right font-mono rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+                  />
+                </label>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium block">Dot Shape</span>
+            <ToggleGroup.Root
+              type="single"
+              value={params.dotShape}
+              onValueChange={(next) => {
+                if (next === 'circle' || next === 'ellipse' || next === 'square') {
+                  onParamsChange({ dotShape: next as DotShape });
+                }
+              }}
+              aria-label="Dot shape"
+              className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            >
+              <ToggleGroup.Item value="circle" className={SEG_ITEM_CLS}>
+                Circle
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="ellipse" className={SEG_ITEM_CLS}>
+                Ellipse
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="square" className={SEG_ITEM_CLS}>
+                Square
+              </ToggleGroup.Item>
+            </ToggleGroup.Root>
+          </div>
+
+          <SliderField
+            label="Stochastic Jitter"
+            value={params.jitterPercent}
+            min={HALFTONE_LIMITS.jitterMin}
+            max={HALFTONE_LIMITS.jitterMax}
+            step={1}
+            valueDisplay={`${params.jitterPercent}%`}
+            onChange={(jitterPercent) => onParamsChange({ jitterPercent })}
+          />
+
+          <div className="space-y-1.5">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
+              Halftone Curve
+              <StudioHelpTip {...DOT_MATRIX_HELP.areaLinear} />
+            </span>
+            <ToggleGroup.Root
+              type="single"
+              value={params.halftoneCurve}
+              onValueChange={(next) => {
+                if (next === 'area-linear' || next === 'radius-linear') {
+                  onParamsChange({ halftoneCurve: next as HalftoneCurve });
+                }
+              }}
+              aria-label="Halftone tone curve"
+              className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            >
+              <ToggleGroup.Item value="area-linear" className={SEG_ITEM_CLS}>
+                Area-Linear (√)
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="radius-linear" className={SEG_ITEM_CLS}>
+                Radius-Linear
+              </ToggleGroup.Item>
+            </ToggleGroup.Root>
+          </div>
+
+          <SliderField
+            label="Dot Gain Compensation"
+            helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.dotGain} />}
+            value={params.dotGainPercent}
+            min={HALFTONE_LIMITS.dotGainMin}
+            max={HALFTONE_LIMITS.dotGainMax}
+            step={1}
+            valueDisplay={`${params.dotGainPercent}%`}
+            onChange={(dotGainPercent) => onParamsChange({ dotGainPercent })}
+          />
+        </StudioSection>
+
+        <StudioSection value="mesh" title="Mesh & Preflight" badge={preflightBadge}>
+          <div className="grid grid-cols-2 gap-2">
+            <label htmlFor={meshSelectId} className="space-y-1 text-xs">
+              <span className="inline-flex items-center gap-1 font-medium">
+                Mesh
+                <StudioHelpTip {...DOT_MATRIX_HELP.meshPreflight} />
+              </span>
+              <select
+                id={meshSelectId}
+                value={params.meshCount}
+                onChange={(e) => onParamsChange({ meshCount: Number(e.target.value) as MeshCount })}
+                className={SELECT_CLS}
+              >
+                {MESH_OPTIONS.map((m) => (
+                  <option key={m} value={m}>
+                    {m} mesh ({MESH_PRESETS[m].minDotMm}mm)
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label htmlFor={printWidthId} className="space-y-1 text-xs">
+              <span className="font-medium block">Print Width (in)</span>
+              <input
+                id={printWidthId}
+                type="number"
+                min={1}
+                max={60}
+                step={0.25}
+                value={params.printWidthIn}
+                onChange={(e) => {
+                  const v = parseFloat(e.target.value);
+                  if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
+                    onParamsChange({ printWidthIn: v });
+                  }
+                }}
+                className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
+              />
+            </label>
+          </div>
+
+          <StudioPreflightCard metrics={preflightMetrics} warnings={preflightWarnings} />
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium block">Sub-Printable Dot Policy</span>
+            <ToggleGroup.Root
+              type="single"
+              value={params.minDotPolicy}
+              onValueChange={(next) => {
+                if (next === 'keep' || next === 'drop' || next === 'clamp') {
+                  onParamsChange({ minDotPolicy: next as MinDotPolicy });
+                }
+              }}
+              aria-label="Sub-printable dot policy"
+              className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            >
+              <ToggleGroup.Item value="keep" className={SEG_ITEM_CLS}>
+                Keep
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="drop" className={SEG_ITEM_CLS}>
+                Drop
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="clamp" className={SEG_ITEM_CLS}>
+                Clamp
+              </ToggleGroup.Item>
+            </ToggleGroup.Root>
+          </div>
+
+          <SliderField
+            label="Min Dot Radius"
+            value={params.minRadius}
+            min={0}
+            max={params.maxRadius}
+            step={0.25}
+            showNumberInput
+            numberSuffix="px"
+            onChange={(minRadius) => onParamsChange({ minRadius })}
+          />
+
+          <SliderField
+            label="Max Dot Radius"
+            value={params.maxRadius}
+            min={HALFTONE_LIMITS.maxRadiusMin}
+            max={maxCap}
+            step={0.25}
+            showNumberInput
+            numberSuffix="px"
+            onChange={(maxRadius) => onParamsChange({ maxRadius })}
+          />
+
+          <label htmlFor={overlapCheckId} className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              id={overlapCheckId}
+              type="checkbox"
+              checked={params.allowOverlap}
+              onChange={(e) => onParamsChange({ allowOverlap: e.target.checked })}
+              className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+            />
+            <span>Allow Overlap (up to 50 px)</span>
+          </label>
+        </StudioSection>
+
+        <StudioSection value="plates" title="Sampling & Plates" badge={platePolarity === 'positive' ? 'Pos' : 'Neg'}>
+          <ToggleGroup.Root
+            type="single"
+            value={params.samplingMode}
+            onValueChange={(next) => {
+              if (next === 'cell-average' || next === 'center-pixel') {
+                onParamsChange({ samplingMode: next as DotSamplingMode });
+              }
+            }}
+            aria-label="Color sampling mode"
+            className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+          >
+            <ToggleGroup.Item value="cell-average" className={SEG_ITEM_CLS}>
+              Cell Avg
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="center-pixel" className={SEG_ITEM_CLS}>
+              Center Pixel
+            </ToggleGroup.Item>
+          </ToggleGroup.Root>
+
+          <SliderField
+            label="Gamma"
+            value={params.gamma}
+            min={HALFTONE_LIMITS.gammaMin}
+            max={HALFTONE_LIMITS.gammaMax}
+            step={0.05}
+            showNumberInput
+            onChange={(gamma) => onParamsChange({ gamma })}
+          />
+
+          <SliderField
+            label="Trap (+) / Choke (−)"
+            helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.trapChoke} />}
+            value={params.trapChokeMm}
+            min={HALFTONE_LIMITS.trapMin}
+            max={HALFTONE_LIMITS.trapMax}
+            step={0.05}
+            valueDisplay={`${params.trapChokeMm >= 0 ? '+' : ''}${params.trapChokeMm.toFixed(2)} mm`}
+            onChange={(trapChokeMm) => onParamsChange({ trapChokeMm })}
+          />
+
+          <label htmlFor={alphaCheckId} className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              id={alphaCheckId}
+              type="checkbox"
+              checked={params.alphaEnabled}
+              onChange={(e) => onParamsChange({ alphaEnabled: e.target.checked })}
+              className="accent-paper-accent dark:accent-carbon-accent cursor-pointer"
+            />
+            <span>Enable Preview Alpha</span>
+          </label>
+
+          {params.alphaEnabled && (
+            <SliderField
+              label="Opacity"
+              value={params.opacityPercent}
+              min={0}
+              max={100}
+              step={1}
+              valueDisplay={`${Math.round(params.opacityPercent)}%`}
+              onChange={(opacityPercent) => onParamsChange({ opacityPercent })}
+            />
+          )}
+
           <ToggleGroup.Root
             type="single"
             value={platePolarity}
@@ -805,47 +825,18 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               Negative (W on B)
             </ToggleGroup.Item>
           </ToggleGroup.Root>
-        </div>
-      </Section>
-    </Accordion.Root>
-  );
-
-  if (isCompact) {
-    return (
-      <BottomSheet
-        snap={sheetSnap}
-        onSnapChange={setSheetSnap}
-        summary={
-          <>
-            <span>Inspector</span>
-            <span className="font-mono text-[10px] font-normal text-paper-muted dark:text-carbon-muted">
-              {colorBadge} · {preflightBadge}
-            </span>
-          </>
-        }
-        quickActions={
-          <button
-            type="button"
-            onClick={() => setSheetSnap((prev) => (prev === 'peek' ? 'half' : 'peek'))}
-            className="min-h-[30px] px-2.5 py-1 rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 text-[11px] font-semibold text-paper-text dark:text-carbon-text cursor-pointer"
-          >
-            {sheetSnap === 'peek' ? 'Adjust' : 'Done'}
-          </button>
-        }
-      >
-        <aside aria-label="Halftone inspector" className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {panelBody}
-        </aside>
-      </BottomSheet>
+        </StudioSection>
+      </Accordion.Root>
     );
-  }
 
   return (
-    <aside
-      aria-label="Halftone inspector"
-      className="flex flex-col shrink-0 min-h-0 min-w-0 h-full w-[288px] @3xl/studio:w-[312px] @5xl/studio:w-[348px] border-l border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden"
+    <StudioInspector
+      isCompact={isCompact}
+      ariaLabel="Halftone inspector"
+      mobileSummaryTitle={studioMode === 'simple' ? 'Controls' : 'Inspector'}
+      mobileSummaryMeta={`${colorBadge} · ${preflightBadge}`}
     >
       {panelBody}
-    </aside>
+    </StudioInspector>
   );
 };

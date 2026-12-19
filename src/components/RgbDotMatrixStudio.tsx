@@ -1,22 +1,15 @@
 /**
  * RgbDotMatrixStudio Component
  *
- * Interactive screen-printing halftone studio matching Quantization Studio's
- * shell, toolbar, floating ViewHeader, responsive BottomSheet, GPU wheel/pinch
- * zoom, and keyboard shortcuts.
+ * Composes the shared boilerplate StudioShell (Header, ToolRail, ViewHeader,
+ * CanvasViewport with wheel/pinch/gesture/double-tap, SplitCompareOverlay,
+ * StudioInspector/BottomSheet, CoachMarks, ShortcutsDialog, ToastHost,
+ * drag-and-drop + clipboard paste, Undo/Redo, and localStorage draft auto-save).
  */
+import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type FC,
-  type PointerEvent as ReactPointerEvent,
-} from 'react';
-import * as Toast from '@radix-ui/react-toast';
-import {
-  DEFAULT_HALFTONE_PARAMS,
+  CHANNEL_META,
   clampRadiusParams,
   getChannelOrder,
   renderCompositeToCanvas,
@@ -29,48 +22,95 @@ import {
   type PlatePolarity,
 } from '../lib/rgbDotMatrix';
 import { useRgbDotMatrixWorker } from '../hooks/useRgbDotMatrixWorker';
-import { FullscreenShell } from './studios/shared/FullscreenShell';
-import { CanvasViewport } from './studios/shared/CanvasViewport';
-import { useContainerCompact } from './studios/shared/useContainerCompact';
-import { useStudioImageSource } from './studios/shared/useStudioImageSource';
-import { IconClose } from './studios/shared/StudioIcons';
-import type { CanvasViewportHandle } from './studios/shared/types';
-import { DotMatrixHeader } from './rgb-dot-matrix/DotMatrixHeader';
-import { DotMatrixToolRail, type DotMatrixRailTool } from './rgb-dot-matrix/DotMatrixToolRail';
-import { DotMatrixViewBar, type StageCompareMode } from './rgb-dot-matrix/DotMatrixViewBar';
+import {
+  CanvasViewport,
+  SplitCompareOverlay,
+  StudioCoachMarks,
+  StudioHeader,
+  StudioShell,
+  StudioToolRail,
+  StudioViewHeader,
+  clearDraft,
+  loadDraft,
+  useContainerCompact,
+  useDraftAutoSave,
+  useSnapshotHistory,
+  useStudioImageSource,
+  type BoilerplateCompareMode,
+  type BoilerplateStudioMode,
+  type CanvasViewportHandle,
+  type StudioNotice,
+  type StudioRecipeItem,
+} from './studios/shared';
 import { DotMatrixInspector } from './rgb-dot-matrix/DotMatrixInspector';
 import { DotMatrixExportDialog } from './rgb-dot-matrix/DotMatrixExportDialog';
+import {
+  DOT_MATRIX_COACH_KEY,
+  DOT_MATRIX_COACH_STEPS,
+  DOT_MATRIX_DRAFT_KEY,
+  DOT_MATRIX_SHORTCUTS,
+  INITIAL_DOT_MATRIX_SNAPSHOT,
+  validateDotMatrixSnapshot,
+  type DotMatrixSnapshot,
+} from './rgb-dot-matrix/dotMatrixRecipes';
 
 export interface RgbDotMatrixStudioProps {
   initialImageSrc?: string;
 }
 
-interface StudioNotice {
-  id: number;
-  message: string;
-  variant: 'info' | 'error';
-}
-
 const PIXELATED_THRESHOLD = 2.5;
 
+const COALESCE_PARAM_KEYS = new Set<keyof HalftoneParams>([
+  'gridSpacing',
+  'scaleFactor',
+  'minRadius',
+  'maxRadius',
+  'gamma',
+  'dotGainPercent',
+  'jitterPercent',
+  'gcrAmount',
+  'underbaseChokeMm',
+  'trapChokeMm',
+  'opacityPercent',
+  'inkThickness',
+  'printWidthIn',
+  'substrateHex',
+  'inkColors',
+  'angles',
+]);
+
+function snapshotsEqual(a: DotMatrixSnapshot, b: DotMatrixSnapshot): boolean {
+  if (a === b) return true;
+  if (a.platePolarity !== b.platePolarity || a.isMirrored !== b.isMirrored) return false;
+  return JSON.stringify(a.params) === JSON.stringify(b.params);
+}
+
+const VIEW_TAB_CLS =
+  'min-h-[26px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs';
+
 export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSrc }) => {
-  const [params, setParams] = useState<HalftoneParams>(DEFAULT_HALFTONE_PARAMS);
+  const history = useSnapshotHistory<DotMatrixSnapshot>(INITIAL_DOT_MATRIX_SNAPSHOT, {
+    isEqual: snapshotsEqual,
+  });
+  const { params, platePolarity, isMirrored } = history.state;
+
+  const [studioMode, setStudioMode] = useState<BoilerplateStudioMode>('pro');
+  const [activeRecipeId, setActiveRecipeId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<DotViewMode>('composite');
-  const [compareMode, setCompareMode] = useState<StageCompareMode>('output');
-  const [activeRailTool, setActiveRailTool] = useState<DotMatrixRailTool>('pan');
-  const [isMirrored, setIsMirrored] = useState<boolean>(false);
-  const [platePolarity, setPlatePolarity] = useState<PlatePolarity>('positive');
+  const [compareMode, setCompareMode] = useState<BoilerplateCompareMode>('output');
+  const [activeRailTool, setActiveRailTool] = useState<string>('pan');
   const [maxDimension, setMaxDimension] = useState<number>(800);
-  const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
-  const [isPixelatedZoom, setIsPixelatedZoom] = useState<boolean>(false);
-  const [viewportZoom, setViewportZoom] = useState<number>(1);
-  const [splitPercent, setSplitPercent] = useState<number>(50);
-  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+  const [isPixelatedZoom, setIsPixelatedZoom] = useState(false);
+  const [viewportZoom, setViewportZoom] = useState(1);
+  const [splitPercent, setSplitPercent] = useState(50);
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
   const [notices, setNotices] = useState<StudioNotice[]>([]);
-  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
-  const [hasOutput, setHasOutput] = useState<boolean>(false);
+  const [liveAnnouncement, setLiveAnnouncement] = useState('');
+  const [hasOutput, setHasOutput] = useState(false);
+  const [draftHydrated, setDraftHydrated] = useState(false);
 
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -78,20 +118,37 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
   const viewportApiRef = useRef<CanvasViewportHandle | null>(null);
   const innerStageRef = useRef<HTMLDivElement>(null);
-  const noticeIdRef = useRef<number>(1);
+  const noticeIdRef = useRef(1);
   const layerPoolRef = useRef<Partial<Record<ChannelKey, HTMLCanvasElement>>>({});
 
   const isCompact = useContainerCompact(shellEl);
 
-  const notify = useCallback((message: string, variant: 'info' | 'error' = 'info') => {
-    const id = noticeIdRef.current++;
-    setNotices((prev) => [...prev.slice(-2), { id, message, variant }]);
-    setLiveAnnouncement(message);
-  }, []);
+  const notify = useCallback(
+    (message: string, variant: StudioNotice['variant'] = 'info', action?: { label: string; onAction: () => void }) => {
+      const id = noticeIdRef.current++;
+      setNotices((prev) => [
+        ...prev.slice(-2),
+        { id, message, variant, actionLabel: action?.label, onAction: action?.onAction },
+      ]);
+      setLiveAnnouncement(message);
+    },
+    []
+  );
 
   const dismissNotice = useCallback((id: number) => {
     setNotices((prev) => prev.filter((n) => n.id !== id));
   }, []);
+
+  // Restore saved localStorage draft client-side only (prevents SSR hydration mismatch)
+  useEffect(() => {
+    const saved = loadDraft(DOT_MATRIX_DRAFT_KEY, validateDotMatrixSnapshot);
+    if (saved && !snapshotsEqual(saved, INITIAL_DOT_MATRIX_SNAPSHOT)) {
+      history.update(() => saved, null);
+    }
+    setDraftHydrated(true);
+  }, []);
+
+  useDraftAutoSave(DOT_MATRIX_DRAFT_KEY, history.state, draftHydrated);
 
   const image = useStudioImageSource({
     initialImageSrc,
@@ -111,7 +168,6 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     [params.colorModel, params.whiteUnderbase]
   );
 
-  // Reset single-channel view to composite if that channel no longer exists after model switch
   useEffect(() => {
     if (viewMode !== 'composite' && viewMode !== 'plates' && !channelOrder.includes(viewMode)) {
       setViewMode('composite');
@@ -142,29 +198,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
       printWidthIn: params.printWidthIn,
       minDotPolicy: params.minDotPolicy,
     }),
-    [
-      params.colorModel,
-      params.gridSpacing,
-      params.scaleFactor,
-      params.minRadius,
-      params.maxRadius,
-      params.allowOverlap,
-      params.gamma,
-      params.halftoneCurve,
-      params.dotGainPercent,
-      params.dotShape,
-      params.samplingMode,
-      params.placementMode,
-      params.jitterPercent,
-      params.angles,
-      params.gcrAmount,
-      params.whiteUnderbase,
-      params.underbaseChokeMm,
-      params.trapChokeMm,
-      params.meshCount,
-      params.printWidthIn,
-      params.minDotPolicy,
-    ]
+    [params]
   );
 
   const { result, isProcessing, generateForExport } = useRgbDotMatrixWorker({
@@ -173,11 +207,9 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     geometryParams,
   });
 
-  // Fast-tier repaint reusing cached Float32Array geometry
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result) return;
-
     if (viewMode === 'composite') {
       renderCompositeToCanvas(canvas, result, {
         blendMode: params.blendMode,
@@ -191,47 +223,56 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     } else if (viewMode === 'plates') {
       renderPlatesContactSheetToCanvas(canvas, result, platePolarity);
     } else {
-      renderSingleChannelToCanvas(
-        canvas,
-        result,
-        viewMode,
-        params.inkColors[viewMode],
-        params.substrateHex
-      );
+      renderSingleChannelToCanvas(canvas, result, viewMode, params.inkColors[viewMode], params.substrateHex);
     }
     setHasOutput(true);
-  }, [
-    result,
-    viewMode,
-    platePolarity,
-    params.blendMode,
-    params.substrateHex,
-    params.inkColors,
-    params.inkThickness,
-    params.alphaEnabled,
-    params.opacityPercent,
-  ]);
+  }, [result, viewMode, platePolarity, params.blendMode, params.substrateHex, params.inkColors, params.inkThickness, params.alphaEnabled, params.opacityPercent]);
 
-  // Keyboard shortcuts matching Quantization Studio (V, Z, +, -, 0, Esc)
+  const handleUndo = useCallback(() => {
+    if (!history.canUndo) return;
+    history.undo();
+    setLiveAnnouncement('Undid studio change.');
+  }, [history]);
+
+  const handleRedo = useCallback(() => {
+    if (!history.canRedo) return;
+    history.redo();
+    setLiveAnnouncement('Redid studio change.');
+  }, [history]);
+
+  // Unified keyboard shortcuts (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Shift+Ctrl/Cmd+Z, V, Z, +, -, 0, ?, Esc)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isExportOpen) return;
       const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-      ) {
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || target.isContentEditable)) {
         return;
       }
 
-      if (e.key === 'Escape' && isFullscreen) {
-        setIsFullscreen(false);
-      } else if (e.key === 'v' || e.key === 'V') {
+      const key = e.key.toLowerCase();
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        if (key === 'z' && !e.shiftKey) {
+          e.preventDefault();
+          handleUndo();
+          return;
+        }
+        if (key === 'y' || (key === 'z' && e.shiftKey)) {
+          e.preventDefault();
+          handleRedo();
+          return;
+        }
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === '?') {
+        e.preventDefault();
+        setIsShortcutsOpen((v) => !v);
+      } else if (e.key === 'Escape') {
+        if (isShortcutsOpen) setIsShortcutsOpen(false);
+        else if (isFullscreen) setIsFullscreen(false);
+      } else if (key === 'v') {
         setActiveRailTool('pan');
-      } else if (e.key === 'z' || e.key === 'Z') {
+      } else if (key === 'z') {
         setActiveRailTool('zoom');
       } else if (e.key === '+' || e.key === '=') {
         e.preventDefault();
@@ -246,31 +287,67 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, isExportOpen]);
+  }, [isFullscreen, isExportOpen, isShortcutsOpen, handleUndo, handleRedo]);
 
-  const handleParamsChange = useCallback((patch: Partial<HalftoneParams>) => {
-    setParams((prev) => {
-      const next = { ...prev, ...patch };
-      const clamped = clampRadiusParams(
-        next.gridSpacing,
-        next.minRadius,
-        next.maxRadius,
-        next.allowOverlap
-      );
-      return {
-        ...next,
-        minRadius: clamped.minRadius,
-        maxRadius: clamped.maxRadius,
-      };
-    });
-  }, []);
+  const handleParamsChange = useCallback(
+    (patch: Partial<HalftoneParams>) => {
+      setActiveRecipeId(null);
+      const keys = Object.keys(patch) as Array<keyof HalftoneParams>;
+      const coalesceKey =
+        keys.length === 1 && COALESCE_PARAM_KEYS.has(keys[0]) ? `param:${keys[0]}` : null;
+
+      history.update((prev) => {
+        const next = { ...prev.params, ...patch };
+        const clamped = clampRadiusParams(next.gridSpacing, next.minRadius, next.maxRadius, next.allowOverlap);
+        return { ...prev, params: { ...next, minRadius: clamped.minRadius, maxRadius: clamped.maxRadius } };
+      }, coalesceKey);
+    },
+    [history.update]
+  );
+
+  const handleApplyRecipe = useCallback(
+    (recipe: StudioRecipeItem<Partial<HalftoneParams>>) => {
+      setActiveRecipeId(recipe.id);
+      history.update((prev) => {
+        const next = { ...prev.params, ...recipe.payload };
+        const clamped = clampRadiusParams(next.gridSpacing, next.minRadius, next.maxRadius, next.allowOverlap);
+        return { ...prev, params: { ...next, minRadius: clamped.minRadius, maxRadius: clamped.maxRadius } };
+      }, null);
+      notify(`Applied "${recipe.label}" recipe.`, 'info', {
+        label: 'Undo',
+        onAction: handleUndo,
+      });
+    },
+    [history.update, notify, handleUndo]
+  );
+
+  const handlePlatePolarityChange = useCallback(
+    (polarity: PlatePolarity) => history.update((prev) => ({ ...prev, platePolarity: polarity }), null),
+    [history.update]
+  );
+
+  const handleMirroredChange = useCallback(
+    (mirrored: boolean) => history.update((prev) => ({ ...prev, isMirrored: mirrored }), null),
+    [history.update]
+  );
+
+  const handleImportSnapshot = useCallback(
+    (imported: DotMatrixSnapshot) => {
+      setActiveRecipeId(null);
+      history.update(() => imported, null);
+    },
+    [history.update]
+  );
 
   const handleReset = useCallback(() => {
-    setParams(DEFAULT_HALFTONE_PARAMS);
-    setPlatePolarity('positive');
-    setIsMirrored(false);
-    setLiveAnnouncement('Reset halftone parameters to defaults.');
-  }, []);
+    setActiveRecipeId(null);
+    clearDraft(DOT_MATRIX_DRAFT_KEY);
+    history.update(() => INITIAL_DOT_MATRIX_SNAPSHOT, null);
+    notify('Reset halftone parameters to defaults.', 'info', {
+      label: 'Undo',
+      onAction: handleUndo,
+    });
+  }, [history.update, notify, handleUndo]);
 
   const handleResolveExportResult = useCallback(
     async (useNative: boolean): Promise<DotMatrixResult | null> => {
@@ -282,37 +359,13 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     [result, image.readNativePixels, generateForExport, geometryParams]
   );
 
-  const updateSplitFromClientX = (clientX: number) => {
-    const stage = innerStageRef.current;
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const pct = ((clientX - rect.left) / rect.width) * 100;
-    setSplitPercent(Math.max(5, Math.min(95, pct)));
-  };
+  const isDefault = snapshotsEqual(history.state, INITIAL_DOT_MATRIX_SNAPSHOT);
+  const channelTabs: ChannelKey[] = channelOrder.includes('c')
+    ? ['c', 'm', 'y', 'k']
+    : channelOrder.includes('w')
+    ? ['r', 'g', 'b', 'w']
+    : ['r', 'g', 'b'];
 
-  const handleDividerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingSplit(true);
-    updateSplitFromClientX(e.clientX);
-  };
-
-  const handleDividerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDraggingSplit) return;
-    e.stopPropagation();
-    updateSplitFromClientX(e.clientX);
-  };
-
-  const handleDividerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDraggingSplit) return;
-    e.stopPropagation();
-    setIsDraggingSplit(false);
-  };
-
-  const isDefault = JSON.stringify(params) === JSON.stringify(DEFAULT_HALFTONE_PARAMS) && platePolarity === 'positive';
-
-  // Match viewport fitted box to contact sheet dimensions when in Plates view
   let viewportWidth = image.workingSize.width;
   let viewportHeight = image.workingSize.height;
   if (viewMode === 'plates' && result) {
@@ -325,255 +378,249 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     viewportHeight = (result.height + headerH) * rows + gap * (rows + 1);
   }
 
-  const isSourceVisible =
-    compareMode === 'source' || (compareMode === 'split' && viewMode !== 'plates');
+  const isSourceVisible = compareMode === 'source' || (compareMode === 'split' && viewMode !== 'plates');
   const isOutputVisible = compareMode === 'output' || (compareMode === 'split' && viewMode !== 'plates');
   const isSplitActive = compareMode === 'split' && viewMode !== 'plates' && hasOutput;
-  const imageRendering =
-    isPixelatedZoom && viewportZoom >= PIXELATED_THRESHOLD ? ('pixelated' as const) : ('auto' as const);
+  const imageRendering = isPixelatedZoom && viewportZoom >= PIXELATED_THRESHOLD ? ('pixelated' as const) : ('auto' as const);
 
   return (
-    <Toast.Provider swipeDirection="right" duration={5000}>
-      <FullscreenShell
-        isFullscreen={isFullscreen}
-        studioTitle="RGB Dot Matrix Studio"
-        returnFocusRef={fullscreenButtonRef}
-        onElementChange={setShellEl}
-      >
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
-          onChange={image.handleFileUpload}
-          aria-label="Upload source image"
-          className="hidden"
-        />
-
-        <p role="status" aria-live="polite" className="sr-only">
-          {liveAnnouncement}
-        </p>
-
-        <DotMatrixHeader
+    <StudioShell
+      studioTitle="RGB Dot Matrix Studio"
+      isFullscreen={isFullscreen}
+      returnFocusRef={fullscreenButtonRef}
+      onElementChange={setShellEl}
+      liveAnnouncement={liveAnnouncement}
+      notices={notices}
+      onDismissNotice={dismissNotice}
+      onImageFile={(file) => {
+        image.handleFile(file);
+        notify(`Loaded ${file.name || 'pasted image'}.`, 'info');
+      }}
+      shortcuts={DOT_MATRIX_SHORTCUTS}
+      isShortcutsOpen={isShortcutsOpen}
+      onShortcutsOpenChange={setIsShortcutsOpen}
+      header={
+        <StudioHeader
+          title="RGB Dot Matrix Studio"
+          shortTitle="Dot Matrix"
           isProcessing={isProcessing}
-          isDefaultParams={isDefault}
+          processingLabel="Separating…"
+          studioMode={studioMode}
+          onStudioModeChange={setStudioMode}
+          canUndo={history.canUndo}
+          canRedo={history.canRedo}
+          isDefaultState={isDefault}
           isFullscreen={isFullscreen}
           isExportOpen={isExportOpen}
           fullscreenButtonRef={fullscreenButtonRef}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
           onReset={handleReset}
+          onOpenShortcuts={() => setIsShortcutsOpen(true)}
           onFullscreenChange={setIsFullscreen}
           onOpenExport={() => setIsExportOpen(true)}
         />
-
-        <DotMatrixExportDialog
-          open={isExportOpen}
-          onOpenChange={setIsExportOpen}
-          defaultBaseName={image.sourceFilenameStem}
-          params={params}
-          platePolarity={platePolarity}
-          onPlatePolarityChange={setPlatePolarity}
-          onPrintWidthInChange={(printWidthIn) => handleParamsChange({ printWidthIn })}
-          result={result}
-          nativeSize={image.nativeSize}
-          isDownscaled={image.isDownscaled}
-          onResolveExportResult={handleResolveExportResult}
-          onNotify={notify}
-        />
-
-        {/* Main Workspace: Tool Rail + Canvas Stage + Inspector (BottomSheet when compact) */}
-        <div className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
-          <DotMatrixToolRail
-            orientation="vertical"
-            activeTool={activeRailTool}
-            onSelectTool={setActiveRailTool}
-            className="hidden @2xl/studio:flex"
+      }
+      overlays={
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+            onChange={image.handleFileUpload}
+            aria-label="Upload source image"
+            className="hidden"
           />
-
-          <section
-            aria-label="Halftone canvas stage"
-            className={`relative flex flex-col flex-1 min-w-0 min-h-[200px] h-full bg-paper-border/20 dark:bg-carbon-border/25 overflow-hidden ${
-              isCompact ? 'pb-[56px]' : ''
-            }`}
-          >
-            <DotMatrixViewBar
-              channelOrder={channelOrder}
-              viewMode={viewMode}
-              compareMode={compareMode}
-              isMirrored={isMirrored}
-              isPixelatedZoom={isPixelatedZoom}
-              zoom={viewportZoom}
-              onViewModeChange={setViewMode}
-              onCompareModeChange={setCompareMode}
-              onMirroredChange={setIsMirrored}
-              onPixelatedZoomChange={setIsPixelatedZoom}
-              onZoomIn={() => viewportApiRef.current?.zoomIn()}
-              onZoomOut={() => viewportApiRef.current?.zoomOut()}
-              onResetZoom={() => viewportApiRef.current?.resetZoom()}
-            />
-
-            <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
-              <CanvasViewport
-                imageWidth={viewportWidth}
-                imageHeight={viewportHeight}
-                isMirrored={isMirrored}
-                isToolInteractive={false}
-                isZoomToolActive={activeRailTool === 'zoom'}
-                fitToStage
-                hideHeader
-                pixelatedZoom={isPixelatedZoom}
-                pixelatedThreshold={PIXELATED_THRESHOLD}
-                apiRef={viewportApiRef}
-                onZoomChange={setViewportZoom}
-              >
-                <div ref={innerStageRef} className="relative w-full h-full flex items-center justify-center">
-                  <canvas
-                    ref={sourceCanvasRef}
-                    style={{ imageRendering }}
-                    aria-label="Source image"
-                    className={`w-full h-full rounded-md shadow-sm ${
-                      isMirrored ? '-scale-x-100' : ''
-                    } ${isSourceVisible ? 'block' : 'hidden'}`}
-                  />
-
-                  <div
-                    className={
-                      isSplitActive
-                        ? 'absolute inset-0 w-full h-full pointer-events-none'
-                        : isOutputVisible && hasOutput
-                        ? 'w-full h-full'
-                        : 'hidden'
-                    }
-                    style={
-                      isSplitActive
-                        ? { clipPath: `inset(0 0 0 ${splitPercent}%)` }
-                        : undefined
-                    }
-                  >
-                    <canvas
-                      ref={outputCanvasRef}
-                      style={{ imageRendering }}
-                      aria-label={`Halftone output — ${viewMode} view`}
-                      className={`w-full h-full rounded-md shadow-sm ${
-                        isMirrored ? '-scale-x-100' : ''
-                      } ${hasOutput ? 'block' : 'hidden'}`}
-                    />
-                  </div>
-
-                  {isSplitActive && (
-                    <>
-                      <span className="absolute bottom-2 left-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
-                        Source
-                      </span>
-                      <span className="absolute bottom-2 right-2 z-10 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-mono uppercase pointer-events-none">
-                        {viewMode === 'composite' ? params.colorModel.toUpperCase() : viewMode.toUpperCase()}
-                      </span>
-                      <div
-                        role="slider"
-                        tabIndex={0}
-                        aria-label="Split comparison divider"
-                        aria-valuemin={5}
-                        aria-valuemax={95}
-                        aria-valuenow={Math.round(splitPercent)}
-                        onPointerDown={handleDividerPointerDown}
-                        onPointerMove={handleDividerPointerMove}
-                        onPointerUp={handleDividerPointerUp}
-                        onKeyDown={(e) => {
-                          if (e.key === 'ArrowLeft') {
-                            e.preventDefault();
-                            setSplitPercent((p) => Math.max(5, p - 5));
-                          } else if (e.key === 'ArrowRight') {
-                            e.preventDefault();
-                            setSplitPercent((p) => Math.min(95, p + 5));
-                          }
-                        }}
-                        style={{ left: `${splitPercent}%` }}
-                        className="absolute inset-y-0 z-20 -ml-3 w-6 flex items-center justify-center cursor-ew-resize touch-none focus:outline-none group"
-                      >
-                        <div className="w-0.5 h-full bg-white shadow-[0_0_4px_rgba(0,0,0,0.65)]" />
-                        <div className="absolute w-6 h-6 rounded-full bg-white text-gray-800 border border-black/25 shadow-md flex items-center justify-center text-[10px] font-bold group-focus-visible:ring-2 group-focus-visible:ring-blue-500">
-                          ⇔
-                        </div>
-                      </div>
-                    </>
-                  )}
-
-                  {!hasOutput && compareMode !== 'source' && (
-                    <div className="absolute inset-0 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center justify-center text-center gap-2">
-                      <span
-                        className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin"
-                        aria-hidden="true"
-                      />
-                      <span>Separating halftone plates…</span>
-                    </div>
-                  )}
-                </div>
-              </CanvasViewport>
-
-              {result && (
-                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                  {params.colorModel.toUpperCase()}
-                  {params.whiteUnderbase && params.colorModel === 'rgb' ? '+W' : ''} ·{' '}
-                  {result.preflight.effectiveLpi.toFixed(0)} LPI ·{' '}
-                  {result.activeDotCount.toLocaleString()} dots
-                </div>
-              )}
-            </div>
-          </section>
-
-          <DotMatrixInspector
+          <StudioCoachMarks
+            storageKey={DOT_MATRIX_COACH_KEY}
+            steps={DOT_MATRIX_COACH_STEPS}
             isCompact={isCompact}
+          />
+          <DotMatrixExportDialog
+            open={isExportOpen}
+            onOpenChange={setIsExportOpen}
+            defaultBaseName={image.sourceFilenameStem}
+            snapshot={history.state}
             params={params}
             platePolarity={platePolarity}
-            selectedPreset={image.selectedPreset}
-            selectedPresetLabel={image.selectedPresetLabel}
-            maxDimension={maxDimension}
+            onPlatePolarityChange={handlePlatePolarityChange}
+            onPrintWidthInChange={(printWidthIn) => handleParamsChange({ printWidthIn })}
+            onImportSnapshot={handleImportSnapshot}
+            result={result}
             nativeSize={image.nativeSize}
-            workingSize={image.workingSize}
-            channelOrder={channelOrder}
-            preflight={result?.preflight ?? null}
-            activeDotCount={result?.activeDotCount ?? 0}
-            onParamsChange={handleParamsChange}
-            onPlatePolarityChange={setPlatePolarity}
-            onPresetChange={image.handlePresetChange}
-            onMaxDimensionChange={setMaxDimension}
-            onUploadClick={() => fileInputRef.current?.click()}
+            isDownscaled={image.isDownscaled}
+            onResolveExportResult={handleResolveExportResult}
+            onNotify={notify}
           />
-        </div>
-
-        {/* Mobile / Narrow Bottom Tool Bar */}
-        <DotMatrixToolRail
+        </>
+      }
+      toolRailDesktop={
+        <StudioToolRail
+          orientation="vertical"
+          activeTool={activeRailTool}
+          onSelectTool={setActiveRailTool}
+          className="hidden @2xl/studio:flex"
+        />
+      }
+      toolRailMobile={
+        <StudioToolRail
           orientation="horizontal"
           activeTool={activeRailTool}
           onSelectTool={setActiveRailTool}
           className="flex @2xl/studio:hidden"
         />
+      }
+      stage={
+        <section
+          aria-label="Halftone canvas stage"
+          className={`relative flex flex-col flex-1 min-w-0 min-h-[200px] h-full bg-paper-border/20 dark:bg-carbon-border/25 overflow-hidden ${
+            isCompact ? 'pb-[56px]' : ''
+          }`}
+        >
+          <StudioViewHeader
+            viewSlot={
+              <ToggleGroup.Root
+                type="single"
+                value={viewMode}
+                onValueChange={(next) => {
+                  if (!next) return;
+                  const mode = next as DotViewMode;
+                  setViewMode(mode);
+                  if (mode === 'plates' && compareMode === 'split') setCompareMode('output');
+                  else if (compareMode === 'source') setCompareMode('output');
+                }}
+                aria-label="Layer preview mode"
+                className="inline-flex items-center rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 p-0.5 shrink-0"
+              >
+                <ToggleGroup.Item value="composite" className={VIEW_TAB_CLS}>
+                  <span className="@lg/studio:hidden">Mix</span>
+                  <span className="hidden @lg/studio:inline">Composite</span>
+                </ToggleGroup.Item>
+                {channelTabs.map((ch) => (
+                  <ToggleGroup.Item
+                    key={ch}
+                    value={ch}
+                    title={`Preview ${CHANNEL_META[ch].label} plate`}
+                    className={VIEW_TAB_CLS}
+                  >
+                    {CHANNEL_META[ch].shortLabel}
+                  </ToggleGroup.Item>
+                ))}
+                <ToggleGroup.Item value="plates" className={VIEW_TAB_CLS}>
+                  Plates
+                </ToggleGroup.Item>
+              </ToggleGroup.Root>
+            }
+            compareMode={compareMode}
+            allowSplit={viewMode !== 'plates'}
+            isMirrored={isMirrored}
+            isPixelatedZoom={isPixelatedZoom}
+            pixelatedThresholdLabel="≥250%"
+            zoom={viewportZoom}
+            onCompareModeChange={setCompareMode}
+            onMirroredChange={handleMirroredChange}
+            onPixelatedZoomChange={setIsPixelatedZoom}
+            onZoomIn={() => viewportApiRef.current?.zoomIn()}
+            onZoomOut={() => viewportApiRef.current?.zoomOut()}
+            onResetZoom={() => viewportApiRef.current?.resetZoom()}
+          />
 
-        {notices.map((notice) => (
-          <Toast.Root
-            key={notice.id}
-            open
-            onOpenChange={(open) => {
-              if (!open) dismissNotice(notice.id);
-            }}
-            duration={notice.variant === 'error' ? 2_147_483_647 : 4500}
-            type={notice.variant === 'error' ? 'foreground' : 'background'}
-            className={`pointer-events-auto flex items-start justify-between gap-3 px-3.5 py-2.5 rounded-xl border shadow-lg text-xs ${
-              notice.variant === 'error'
-                ? 'border-red-500/50 bg-paper-bg dark:bg-carbon-bg text-red-900 dark:text-red-200'
-                : 'border-paper-accent/50 dark:border-carbon-accent/50 bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text'
-            }`}
-          >
-            <Toast.Description className="m-0 leading-snug">{notice.message}</Toast.Description>
-            <Toast.Close
-              aria-label="Dismiss notification"
-              className="p-0.5 rounded opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+          <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+            <CanvasViewport
+              imageWidth={viewportWidth}
+              imageHeight={viewportHeight}
+              isMirrored={isMirrored}
+              isToolInteractive={false}
+              isZoomToolActive={activeRailTool === 'zoom'}
+              fitToStage
+              hideHeader
+              pixelatedZoom={isPixelatedZoom}
+              pixelatedThreshold={PIXELATED_THRESHOLD}
+              apiRef={viewportApiRef}
+              onZoomChange={setViewportZoom}
             >
-              <IconClose className="w-3.5 h-3.5" />
-            </Toast.Close>
-          </Toast.Root>
-        ))}
+              <div ref={innerStageRef} className="relative w-full h-full flex items-center justify-center">
+                <canvas
+                  ref={sourceCanvasRef}
+                  style={{ imageRendering }}
+                  aria-label="Source image"
+                  className={`w-full h-full rounded-md shadow-sm ${isMirrored ? '-scale-x-100' : ''} ${
+                    isSourceVisible ? 'block' : 'hidden'
+                  }`}
+                />
+                <div
+                  className={
+                    isSplitActive
+                      ? 'absolute inset-0 w-full h-full pointer-events-none'
+                      : isOutputVisible && hasOutput
+                      ? 'w-full h-full'
+                      : 'hidden'
+                  }
+                  style={isSplitActive ? { clipPath: `inset(0 0 0 ${splitPercent}%)` } : undefined}
+                >
+                  <canvas
+                    ref={outputCanvasRef}
+                    style={{ imageRendering }}
+                    aria-label={`Halftone output — ${viewMode} view`}
+                    className={`w-full h-full rounded-md shadow-sm ${isMirrored ? '-scale-x-100' : ''} ${
+                      hasOutput ? 'block' : 'hidden'
+                    }`}
+                  />
+                </div>
 
-        <Toast.Viewport className="fixed bottom-4 right-4 z-[60] flex flex-col gap-2 w-[min(340px,calc(100vw-2rem))] max-w-full list-none m-0 p-0 outline-none pointer-events-none" />
-      </FullscreenShell>
-    </Toast.Provider>
+                {isSplitActive && (
+                  <SplitCompareOverlay
+                    containerRef={innerStageRef}
+                    splitPercent={splitPercent}
+                    leftLabel="Source"
+                    rightLabel={viewMode === 'composite' ? params.colorModel.toUpperCase() : viewMode.toUpperCase()}
+                    onSplitChange={setSplitPercent}
+                  />
+                )}
+
+                {!hasOutput && compareMode !== 'source' && (
+                  <div className="absolute inset-0 text-xs text-paper-muted flex flex-col items-center justify-center gap-2">
+                    <span className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 border-t-paper-accent animate-spin" aria-hidden="true" />
+                    <span>Separating halftone plates…</span>
+                  </div>
+                )}
+              </div>
+            </CanvasViewport>
+
+            {result && (
+              <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                {params.colorModel.toUpperCase()}
+                {params.whiteUnderbase && params.colorModel === 'rgb' ? '+W' : ''} ·{' '}
+                {result.preflight.effectiveLpi.toFixed(0)} LPI ·{' '}
+                {result.activeDotCount.toLocaleString()} dots
+              </div>
+            )}
+          </div>
+        </section>
+      }
+      inspector={
+        <DotMatrixInspector
+          isCompact={isCompact}
+          studioMode={studioMode}
+          params={params}
+          activeRecipeId={activeRecipeId}
+          platePolarity={platePolarity}
+          selectedPreset={image.selectedPreset}
+          selectedPresetLabel={image.selectedPresetLabel}
+          maxDimension={maxDimension}
+          nativeSize={image.nativeSize}
+          workingSize={image.workingSize}
+          preflight={result?.preflight ?? null}
+          activeDotCount={result?.activeDotCount ?? 0}
+          onParamsChange={handleParamsChange}
+          onApplyRecipe={handleApplyRecipe}
+          onPlatePolarityChange={handlePlatePolarityChange}
+          onPresetChange={image.handlePresetChange}
+          onMaxDimensionChange={setMaxDimension}
+          onUploadClick={() => fileInputRef.current?.click()}
+          onOpenExport={() => setIsExportOpen(true)}
+        />
+      }
+    />
   );
 };
