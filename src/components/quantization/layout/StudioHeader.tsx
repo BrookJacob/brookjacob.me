@@ -10,7 +10,7 @@ import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import * as Toggle from '@radix-ui/react-toggle';
 import { useStudio } from '../state/useStudio';
 import type { StudioMode } from '../state/types';
-import { IconCollapse, IconExpand, IconExport, IconRedo, IconUndo } from './StudioIcons';
+import { IconCollapse, IconExpand, IconExport, IconRedo, IconUndo } from '../../studios/shared/StudioIcons';
 
 export const StudioHeader: FC = () => {
   const { refs, history, ui, worker } = useStudio();

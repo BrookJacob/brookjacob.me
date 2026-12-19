@@ -10,7 +10,7 @@ import * as Dialog from '@radix-ui/react-dialog';
 import * as Tabs from '@radix-ui/react-tabs';
 import { useStudio } from '../state/useStudio';
 import { buildCarvingScriptText } from '../state/studioFileUtils';
-import { IconCheck, IconClose, IconCopy, IconExport, IconUpload } from '../layout/StudioIcons';
+import { IconCheck, IconClose, IconCopy, IconExport, IconUpload } from '../../studios/shared/StudioIcons';
 
 const TAB_TRIGGER_CLS =
   'min-h-[36px] px-3 py-2 text-xs font-semibold border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';

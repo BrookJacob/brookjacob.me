@@ -8,7 +8,7 @@
 import type { FC } from 'react';
 import * as Toast from '@radix-ui/react-toast';
 import { useToasts, type ToastVariant } from './useToasts';
-import { IconClose } from '../layout/StudioIcons';
+import { IconClose } from '../../studios/shared/StudioIcons';
 
 const VARIANT_CLASSES: Record<ToastVariant, string> = {
   error:

@@ -7,32 +7,11 @@ import type { OverprintPlan } from '../../../lib/overprint';
 import type { ImageCoord } from '../../../lib/viewport';
 import type { StudioSettings } from '../studioSettings';
 
-export const PRESET_LABELS: Record<string, string> = {
-  sunset: 'Sunset',
-  wave: 'Wave',
-  forest: 'Forest',
-  initial: 'Artwork',
-  custom: 'Custom',
-};
-
-/** Trigger a browser download for a Blob and revoke the object URL shortly after. */
-export const downloadBlob = (blob: Blob, fileName: string): void => {
-  const blobUrl = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = blobUrl;
-  link.download = fileName;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  setTimeout(() => URL.revokeObjectURL(blobUrl), 4000);
-};
-
-/** Scale (w, h) down so the longest edge is at most maxDim, preserving aspect ratio. */
-export const fitWithin = (w: number, h: number, maxDim: number): { width: number; height: number } => {
-  if (w <= maxDim && h <= maxDim) return { width: w, height: h };
-  if (w > h) return { width: maxDim, height: Math.round((h * maxDim) / w) };
-  return { width: Math.round((w * maxDim) / h), height: maxDim };
-};
+export {
+  PRESET_LABELS,
+  downloadBlob,
+  fitWithin,
+} from '../../studios/shared/downloadUtils';
 
 export const sampleCanvasAtCoord = (
   canvas: HTMLCanvasElement | null,

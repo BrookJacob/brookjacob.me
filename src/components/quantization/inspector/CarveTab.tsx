@@ -12,7 +12,7 @@ import { useStudio } from '../state/useStudio';
 import { InsightsPanel } from '../InsightsPanel';
 import { ContrastPanel, getPairKey } from '../ContrastPanel';
 import { HelpTip } from '../HelpTip';
-import { IconCheck, IconCopy } from '../layout/StudioIcons';
+import { IconCheck, IconCopy } from '../../studios/shared/StudioIcons';
 
 export const CarveTab: FC = () => {
   const { ui, worker, paint, analysis, io } = useStudio();

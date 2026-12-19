@@ -14,8 +14,4 @@ export type CanvasViewMode = 'source' | 'output' | 'split';
 
 export type SplitCompareBase = 'source' | 'raw';
 
-export interface CanvasViewportHandle {
-  zoomIn: () => void;
-  zoomOut: () => void;
-  resetZoom: () => void;
-}
+export type { CanvasViewportHandle } from '../../studios/shared/types';

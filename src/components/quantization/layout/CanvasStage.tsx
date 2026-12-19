@@ -8,7 +8,7 @@
 import { useRef, useState, type FC, type PointerEvent as ReactPointerEvent } from 'react';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useStudio } from '../state/useStudio';
-import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from '../CanvasViewport';
+import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from '../../studios/shared/CanvasViewport';
 import { ViewHeader } from './ViewHeader';
 import { ToolOptionsBar } from './ToolOptionsBar';
 

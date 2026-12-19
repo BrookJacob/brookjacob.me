@@ -15,7 +15,7 @@ import { getInkDisplayColor } from '../../../lib/color';
 import { useStudio } from '../state/useStudio';
 import type { PaintTool } from '../state/types';
 import { HelpTip } from '../HelpTip';
-import { IconClose } from './StudioIcons';
+import { IconClose } from '../../studios/shared/StudioIcons';
 
 const TOOL_LABELS: Record<PaintTool, string> = {
   none: 'Edits',

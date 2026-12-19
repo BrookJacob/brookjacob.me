@@ -85,6 +85,13 @@ export const IconRedo: FC<IconProps> = ({ className }) => (
   </svg>
 );
 
+export const IconReset: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  </svg>
+);
+
 export const IconExpand: FC<IconProps> = ({ className }) => (
   <svg {...base(className)}>
     <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />

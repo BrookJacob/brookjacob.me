@@ -16,7 +16,7 @@ import { SimplePanel } from '../inspector/SimplePanel';
 import { AdjustTab } from '../inspector/AdjustTab';
 import { LayersTab } from '../inspector/LayersTab';
 import { CarveTab } from '../inspector/CarveTab';
-import { BottomSheet, type SheetSnap } from './BottomSheet';
+import { BottomSheet, type SheetSnap } from '../../studios/shared/BottomSheet';
 
 export interface InspectorProps {
   isCompact?: boolean;
