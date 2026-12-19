@@ -14,15 +14,20 @@ import type { ImageCoord } from '../../../lib/viewport';
 import { useQuantizationWorker } from '../../../hooks/useQuantizationWorker';
 import { DEFAULT_STUDIO_SETTINGS, studioSettingsReducer } from '../studioSettings';
 import { useStudioHistory } from '../useStudioHistory';
-import type { PanelId } from '../Toolbar';
-import type { CanvasViewMode, SplitCompareBase } from '../CanvasViewTab';
 import { sampleCanvasAtCoord } from './studioFileUtils';
 import { useImageSource } from './useImageSource';
 import { useUnifiedHistory } from './useUnifiedHistory';
 import { usePaintTools } from './usePaintTools';
 import { useStudioAnalysis } from './useStudioAnalysis';
 import { useStudioIO } from './useStudioIO';
-import type { CanvasViewportHandle, InspectorTab, RailTool, StudioMode, StudioTab } from './types';
+import type {
+  CanvasViewMode,
+  CanvasViewportHandle,
+  InspectorTab,
+  RailTool,
+  SplitCompareBase,
+  StudioMode,
+} from './types';
 
 const NOTICE_TIMEOUT_MS = 5000;
 
@@ -60,13 +65,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
   const settingsImportInputRef = useRef<HTMLInputElement>(null);
   const paletteImportInputRef = useRef<HTMLInputElement>(null);
-  const toolbarButtonRefs = useRef<Record<PanelId, HTMLButtonElement | null>>({
-    image: null,
-    palette: null,
-    carving: null,
-    inks: null,
-    export: null,
-  });
 
   // ---------------------------------------------------------------------------
   // UI chrome state
@@ -77,8 +75,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [isZoomToolActive, setIsZoomToolActive] = useState<boolean>(false);
   const [viewportZoom, setViewportZoom] = useState<number>(1);
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
-  const [activeTab, setActiveTab] = useState<StudioTab>('canvas');
-  const [openPanel, setOpenPanel] = useState<PanelId | null>(null);
   const [customTargetSeed, setCustomTargetSeed] = useState<string>('#3b82f6');
   const [isEyedropperActive, setIsEyedropperActive] = useState<boolean>(false);
   const [showChangedOverlay, setShowChangedOverlay] = useState<boolean>(false);
@@ -89,6 +85,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('output');
   const [splitCompareBase, setSplitCompareBase] = useState<SplitCompareBase>('source');
   const [remapToast, setRemapToast] = useState<string | null>(null);
+  const [hiddenInkIds, setHiddenInkIds] = useState<Set<string>>(() => new Set());
+  const [soloInkId, setSoloInkId] = useState<string | null>(null);
 
   const announce = useCallback((msg: string) => {
     setLiveAnnouncement(msg);
@@ -188,6 +186,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     inkOverrides,
     onInkOverridesRemapped: handleInkOverridesRemapped,
     renderRawComparison: canvasViewMode === 'split' && splitCompareBase === 'raw',
+    hiddenInkIds,
+    soloInkId,
     onRemapNotice: showRemapToast,
   });
   setIsProcessingRef.current = worker.setIsProcessing;
@@ -329,6 +329,46 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     }));
   };
 
+  // Reset layer visibility / solo when loading a new image
+  useEffect(() => {
+    setHiddenInkIds((prev) => (prev.size === 0 ? prev : new Set()));
+    setSoloInkId(null);
+  }, [image.imageVersion]);
+
+  // Drop stale IDs if inks are removed or merged
+  useEffect(() => {
+    const validIds = new Set(worker.inks.map((i) => i.id));
+    setHiddenInkIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    setSoloInkId((prev) => (prev && !validIds.has(prev) ? null : prev));
+  }, [worker.inks]);
+
+  const toggleInkHidden = useCallback((inkId: string) => {
+    setHiddenInkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(inkId)) next.delete(inkId);
+      else next.add(inkId);
+      return next;
+    });
+  }, []);
+
+  const toggleInkSolo = useCallback((inkId: string) => {
+    setSoloInkId((prev) => (prev === inkId ? null : inkId));
+  }, []);
+
+  const resetLayerVisibility = useCallback(() => {
+    setHiddenInkIds(new Set());
+    setSoloInkId(null);
+  }, []);
+
   // Sync visible pass count whenever paletteSize changes (including Undo/Redo)
   const prevPaletteSizeRef = useRef<number>(settings.paletteSize);
   useEffect(() => {
@@ -365,7 +405,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       }
     }
 
-    setActiveTab('canvas');
     setIsEyedropperActive(true);
     announce('Eyedropper active — click the canvas to pin a target color');
   }, [announce, isEyedropperActive, paint, addPinnedColor]);
@@ -381,43 +420,17 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   };
 
   // ---------------------------------------------------------------------------
-  // Panels + insights
+  // Insights actions
   // ---------------------------------------------------------------------------
-  const closePanel = useCallback((returnFocus: boolean) => {
-    setOpenPanel((prev) => {
-      if (prev && returnFocus) {
-        const trigger = toolbarButtonRefs.current[prev];
-        window.requestAnimationFrame(() => trigger?.focus());
-      }
-      return null;
-    });
-  }, []);
-
-  const handleTogglePanel = useCallback((panel: PanelId) => {
-    setOpenPanel((prev) => {
-      if (prev === panel) {
-        const trigger = toolbarButtonRefs.current[panel];
-        window.requestAnimationFrame(() => trigger?.focus());
-        return null;
-      }
-      return panel;
-    });
-  }, []);
-
   const { setShowSpeckOverlay, setShowContrastOverlay, setHighlightedPairKey } = analysis;
   const { removeUnusedInks, smoothingStats } = worker;
   const handleInsightAction = useCallback(
     (actionId: InsightActionId) => {
       if (actionId === 'highlight-specks') {
-        setShowSpeckOverlay((prev) => {
-          const next = !prev;
-          if (next) setActiveTab('canvas');
-          return next;
-        });
+        setShowSpeckOverlay((prev) => !prev);
       } else if (actionId === 'show-contrast') {
         setShowContrastOverlay(true);
         setHighlightedPairKey(null);
-        setActiveTab('canvas');
       } else if (actionId === 'remove-unused') {
         removeUnusedInks();
       } else if (actionId === 'lower-palette') {
@@ -506,8 +519,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
         if (cancelActiveStroke()) return;
         if (isEyedropperActive) {
           setIsEyedropperActive(false);
-        } else if (openPanel !== null) {
-          closePanel(true);
         } else if (isFullscreen) {
           setIsFullscreen(false);
         }
@@ -582,13 +593,11 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   }, [
     announce,
     cancelActiveStroke,
-    closePanel,
     handleUnifiedRedo,
     handleUnifiedUndo,
     inkCount,
     isEyedropperActive,
     isFullscreen,
-    openPanel,
     selectRailTool,
     setActiveInkIndex,
     setBrushSize,
@@ -613,7 +622,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       fullscreenButtonRef,
       settingsImportInputRef,
       paletteImportInputRef,
-      toolbarButtonRefs,
     },
     snapshot: {
       settings,
@@ -646,6 +654,11 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       currentStep,
       setCurrentStep,
       totalPasses,
+      hiddenInkIds,
+      soloInkId,
+      toggleInkHidden,
+      toggleInkSolo,
+      resetLayerVisibility,
     },
     view: {
       canvasViewMode,
@@ -675,12 +688,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       toggleFullscreen,
       activeRailTool,
       selectRailTool,
-      activeTab,
-      setActiveTab,
-      openPanel,
-      setOpenPanel,
-      closePanel,
-      handleTogglePanel,
       editingStripInkId,
       setEditingStripInkId,
       liveAnnouncement,

@@ -1,4 +1,5 @@
 import { useId, type FC, type ReactNode } from 'react';
+import * as Slider from '@radix-ui/react-slider';
 
 export interface SliderFieldProps {
   label: string;
@@ -28,17 +29,18 @@ export const SliderField: FC<SliderFieldProps> = ({
   hint,
   showNumberInput = false,
   numberSuffix,
-  accentClass = 'accent-blue-600',
   disabled = false,
 }) => {
-  const sliderId = useId();
+  const labelId = useId();
+  const numberId = useId();
 
   return (
     <div className={`min-w-0 flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
       <div className="flex justify-between items-center font-medium gap-2 text-xs">
         <span className="inline-flex items-center gap-1 min-w-0">
           <label
-            htmlFor={sliderId}
+            id={labelId}
+            htmlFor={showNumberInput ? numberId : undefined}
             className="text-paper-text dark:text-carbon-text truncate"
             title={label}
           >
@@ -50,6 +52,7 @@ export const SliderField: FC<SliderFieldProps> = ({
         {showNumberInput ? (
           <div className="flex items-center gap-1 shrink-0">
             <input
+              id={numberId}
               type="number"
               min={min}
               max={max}
@@ -57,41 +60,51 @@ export const SliderField: FC<SliderFieldProps> = ({
               value={value}
               disabled={disabled}
               onChange={(e) => {
-                const parsed = parseInt(e.target.value, 10);
+                const parsed = parseFloat(e.target.value);
                 if (!Number.isNaN(parsed)) {
                   onChange(Math.min(max, Math.max(min, parsed)));
                 }
               }}
               aria-label={label}
-              className={`${max >= 1000 ? 'w-16' : 'w-12'} px-1 py-0.5 text-xs text-center font-mono font-bold rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-blue-600 dark:text-blue-400 focus:outline-none focus:ring-1 focus:ring-blue-500`}
+              className={`${max >= 1000 ? 'w-16' : 'w-12'} px-1.5 py-0.5 text-xs text-center font-mono font-semibold rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent`}
             />
             {numberSuffix && (
-              <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+              <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
                 {numberSuffix}
               </span>
             )}
           </div>
         ) : (
-          <span className="font-mono font-bold text-paper-text dark:text-carbon-text shrink-0">
+          <span className="font-mono text-[11px] font-semibold text-paper-text dark:text-carbon-text shrink-0">
             {valueDisplay ?? value}
           </span>
         )}
       </div>
 
-      <input
-        id={sliderId}
-        type="range"
+      <Slider.Root
+        value={[value]}
         min={min}
         max={max}
         step={step}
-        value={value}
         disabled={disabled}
-        onChange={(e) => onChange(parseInt(e.target.value, 10))}
-        className={`w-full min-w-0 ${accentClass} ${disabled ? 'cursor-not-allowed' : 'cursor-pointer'}`}
-      />
+        onValueChange={([next]) => {
+          if (typeof next === 'number') onChange(next);
+        }}
+        className={`relative flex items-center select-none touch-none w-full h-5 ${
+          disabled ? 'cursor-not-allowed' : 'cursor-pointer'
+        }`}
+      >
+        <Slider.Track className="relative grow h-1.5 rounded-full bg-paper-border dark:bg-carbon-border overflow-hidden">
+          <Slider.Range className="absolute h-full rounded-full bg-paper-accent dark:bg-carbon-accent" />
+        </Slider.Track>
+        <Slider.Thumb
+          aria-labelledby={labelId}
+          className="block w-4 h-4 rounded-full bg-paper-bg dark:bg-carbon-bg border-2 border-paper-accent dark:border-carbon-accent shadow-xs transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent pointer-coarse:w-5 pointer-coarse:h-5"
+        />
+      </Slider.Root>
 
       {hint && (
-        <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug">
+        <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
           {hint}
         </p>
       )}

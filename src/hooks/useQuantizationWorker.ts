@@ -71,6 +71,8 @@ export interface UseQuantizationWorkerParams {
   inkOverrides?: Record<string, string>;
   onInkOverridesRemapped?: (nextOverrides: Record<string, string>) => void;
   renderRawComparison: boolean;
+  hiddenInkIds?: ReadonlySet<string>;
+  soloInkId?: string | null;
   onRemapNotice?: (message: string) => void;
 }
 
@@ -97,7 +99,9 @@ export interface RenderCounters {
 const buildPassLuts = (
   plan: OverprintPlan,
   step: number,
-  cumulative: boolean
+  cumulative: boolean,
+  hiddenMask?: Uint8Array,
+  soloIndex?: number | null
 ): { lutR: Uint8Array; lutG: Uint8Array; lutB: Uint8Array } => {
   const k = plan.stack.length;
   const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
@@ -106,11 +110,20 @@ const buildPassLuts = (
   const lutB = new Uint8Array(k);
 
   for (let j = 0; j < k; j++) {
-    const color = cumulative
-      ? plan.stack[Math.min(j, stepIdx)]
-      : j <= stepIdx
-      ? plan.stack[j]
-      : plan.paper;
+    let color = plan.paper;
+    if (soloIndex !== null && soloIndex !== undefined && soloIndex >= 0 && soloIndex < k) {
+      color = j === soloIndex ? plan.stack[j] : plan.paper;
+    } else if (cumulative) {
+      let target = Math.min(j, stepIdx);
+      if (hiddenMask) {
+        while (target >= 0 && hiddenMask[target]) {
+          target--;
+        }
+      }
+      color = target >= 0 ? plan.stack[target] : plan.paper;
+    } else {
+      color = j <= stepIdx && !(hiddenMask && hiddenMask[j]) ? plan.stack[j] : plan.paper;
+    }
     lutR[j] = color.r;
     lutG[j] = color.g;
     lutB[j] = color.b;
@@ -130,7 +143,9 @@ export const renderLutToCanvas = (
   changedMask?: Uint8Array,
   baseWidth?: number,
   editLayer?: Uint8Array | null,
-  showEditedOverlay?: boolean
+  showEditedOverlay?: boolean,
+  hiddenMask?: Uint8Array,
+  soloIndex?: number | null
 ) => {
   if (!canvas) return;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -145,7 +160,7 @@ export const renderLutToCanvas = (
   const outputImgData = ctx.createImageData(width, height);
   const outData = outputImgData.data;
 
-  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative);
+  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
   const hasEdits = Boolean(editLayer && baseWidth && baseWidth > 0);
   const hasChanged = Boolean(changedMask && baseWidth && baseWidth > 0);
 
@@ -216,7 +231,9 @@ export const renderDirtyRectToCanvas = (
   rect: DirtyRect,
   editLayer: Uint8Array | null,
   changedMask?: Uint8Array,
-  showEditedOverlay?: boolean
+  showEditedOverlay?: boolean,
+  hiddenMask?: Uint8Array,
+  soloIndex?: number | null
 ) => {
   if (!canvas) return;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -238,7 +255,7 @@ export const renderDirtyRectToCanvas = (
 
   const imgData = ctx.createImageData(rw, rh);
   const outData = imgData.data;
-  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative);
+  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
 
   for (let dy = 0; dy < rh; dy++) {
     const y = y0 + dy;
@@ -304,6 +321,8 @@ export const useQuantizationWorker = ({
   inkOverrides,
   onInkOverridesRemapped,
   renderRawComparison,
+  hiddenInkIds,
+  soloInkId = null,
   onRemapNotice,
 }: UseQuantizationWorkerParams) => {
   const [inks, setInks] = useState<Ink[]>([]);
@@ -351,6 +370,8 @@ export const useQuantizationWorker = ({
   const showChangedOverlayRef = useRef<boolean>(showChangedOverlay);
   const showEditedOverlayRef = useRef<boolean>(showEditedOverlay);
   const renderRawComparisonRef = useRef<boolean>(renderRawComparison);
+  const hiddenInkIdsRef = useRef<ReadonlySet<string> | undefined>(hiddenInkIds);
+  const soloInkIdRef = useRef<string | null>(soloInkId);
   const onRemapNoticeRef = useRef(onRemapNotice);
 
   currentStepRef.current = currentStep;
@@ -364,6 +385,8 @@ export const useQuantizationWorker = ({
   showChangedOverlayRef.current = showChangedOverlay;
   showEditedOverlayRef.current = showEditedOverlay;
   renderRawComparisonRef.current = renderRawComparison;
+  hiddenInkIdsRef.current = hiddenInkIds;
+  soloInkIdRef.current = soloInkId;
   onRemapNoticeRef.current = onRemapNotice;
 
   const clusterAssignmentsRef = useRef<ClusterCache | null>(null);
@@ -381,7 +404,9 @@ export const useQuantizationWorker = ({
       showChanged: boolean = showChangedOverlayRef.current,
       renderRaw: boolean = renderRawComparisonRef.current,
       adj: GlobalColorAdjustments = globalAdjustmentsRef.current,
-      showEdited: boolean = showEditedOverlayRef.current
+      showEdited: boolean = showEditedOverlayRef.current,
+      hiddenIds: ReadonlySet<string> | undefined = hiddenInkIdsRef.current,
+      soloId: string | null = soloInkIdRef.current
     ) => {
       const displaySwatches =
         activeInks.length > 0 ? inksToDisplaySwatches(activeInks, adj) : cache.swatches;
@@ -397,6 +422,18 @@ export const useQuantizationWorker = ({
       overprintPlanRef.current = plan;
       setOverprintPlan(plan);
 
+      let hiddenMask: Uint8Array | undefined;
+      if (hiddenIds && hiddenIds.size > 0 && activeInks.length > 0) {
+        hiddenMask = new Uint8Array(activeInks.length);
+        for (let i = 0; i < activeInks.length; i++) {
+          if (hiddenIds.has(activeInks[i].id)) hiddenMask[i] = 1;
+        }
+      }
+      const soloIndex =
+        soloId && activeInks.length > 0
+          ? activeInks.findIndex((ink) => ink.id === soloId)
+          : -1;
+
       renderLutToCanvas(
         outputCanvasRef.current,
         plan,
@@ -408,7 +445,9 @@ export const useQuantizationWorker = ({
         showChanged ? cache.changedMask : undefined,
         cache.width,
         editLayerRef.current,
-        showEdited
+        showEdited,
+        hiddenMask,
+        soloIndex >= 0 ? soloIndex : null
       );
 
       if (renderRaw && rawOutputCanvasRef.current && cache.rawSwatches.length > 0) {
@@ -442,6 +481,20 @@ export const useQuantizationWorker = ({
       if (!cache || !plan) return;
 
       renderCountersRef.current.fast++;
+      const activeInks = inksRef.current;
+      const hiddenIds = hiddenInkIdsRef.current;
+      let hiddenMask: Uint8Array | undefined;
+      if (hiddenIds && hiddenIds.size > 0 && activeInks.length > 0) {
+        hiddenMask = new Uint8Array(activeInks.length);
+        for (let i = 0; i < activeInks.length; i++) {
+          if (hiddenIds.has(activeInks[i].id)) hiddenMask[i] = 1;
+        }
+      }
+      const soloId = soloInkIdRef.current;
+      const soloIndex =
+        soloId && activeInks.length > 0
+          ? activeInks.findIndex((ink) => ink.id === soloId)
+          : -1;
       renderDirtyRectToCanvas(
         outputCanvasRef.current,
         plan,
@@ -455,7 +508,9 @@ export const useQuantizationWorker = ({
         rect,
         editLayerRef.current,
         showChangedOverlayRef.current ? cache.changedMask : undefined,
-        showEditedOverlayRef.current
+        showEditedOverlayRef.current,
+        hiddenMask,
+        soloIndex >= 0 ? soloIndex : null
       );
     },
     [outputCanvasRef]
@@ -976,7 +1031,9 @@ export const useQuantizationWorker = ({
         showChangedOverlay,
         renderRawComparison,
         globalAdjustments,
-        showEditedOverlay
+        showEditedOverlay,
+        hiddenInkIds,
+        soloInkId
       );
     }
   }, [
@@ -989,6 +1046,8 @@ export const useQuantizationWorker = ({
     showEditedOverlay,
     globalAdjustments,
     renderRawComparison,
+    hiddenInkIds,
+    soloInkId,
     renderPassOutput,
   ]);
 

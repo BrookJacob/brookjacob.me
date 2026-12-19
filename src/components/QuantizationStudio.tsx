@@ -5,9 +5,9 @@
  * developed in the GIMP 3.0 `prep_transfer_cumulative.py` Python plugin.
  *
  * State lives in `StudioProvider` (`./quantization/state/`).
- * Phase 2 shell: StudioHeader, ToolRail (vertical desktop / horizontal mobile),
- * CanvasStage (fit-to-stage within 80dvh or fullscreen), and InspectorSkeleton
- * slotting existing panels until Phase 3-5 replace them.
+ * Phase 3 shell: StudioHeader, ToolRail (vertical desktop / horizontal mobile),
+ * CanvasStage (fit-to-stage within 80dvh or fullscreen), and Inspector
+ * (SimplePanel or Pro Adjust/Layers/Carve tabs).
  *
  * @component
  */
@@ -19,7 +19,7 @@ import { FullscreenShell } from './quantization/layout/FullscreenShell';
 import { StudioHeader } from './quantization/layout/StudioHeader';
 import { ToolRail } from './quantization/layout/ToolRail';
 import { CanvasStage } from './quantization/layout/CanvasStage';
-import { InspectorSkeleton } from './quantization/layout/InspectorSkeleton';
+import { Inspector } from './quantization/layout/Inspector';
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
@@ -134,7 +134,7 @@ const QuantizationStudioShell: FC = () => {
       <div className="flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
         <ToolRail orientation="vertical" className="hidden @2xl/studio:flex" />
         <CanvasStage />
-        <InspectorSkeleton />
+        <Inspector />
       </div>
 
       {/* Mobile / Narrow Bottom Tool Bar */}
