@@ -25,8 +25,10 @@ export interface CanvasViewportProps {
   fitToStage?: boolean;
   /** Hide the built-in zoom header row when an external floating ViewHeader controls zoom */
   hideHeader?: boolean;
-  /** Use nearest-neighbor pixelated scaling when zoom >= PIXELATED_ZOOM_THRESHOLD (default: true). */
+  /** Use nearest-neighbor pixelated scaling when zoom >= pixelatedThreshold (default: true). */
   pixelatedZoom?: boolean;
+  /** Zoom level at which pixelated scaling activates when pixelatedZoom is true (default: 1.5). */
+  pixelatedThreshold?: number;
   /** Optional imperative handle exposing zoomIn / zoomOut / resetZoom */
   apiRef?: MutableRefObject<CanvasViewportHandle | null>;
   /** Optional cursor class override when a tool is active */
@@ -67,6 +69,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   fitToStage = false,
   hideHeader = false,
   pixelatedZoom = true,
+  pixelatedThreshold = PIXELATED_ZOOM_THRESHOLD,
   apiRef,
   toolCursorClass,
   brushCursor,
@@ -226,6 +229,12 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
   const onZoomChangeRef = useRef(onZoomChange);
   onZoomChangeRef.current = onZoomChange;
+  const onToolPointerCancelRef = useRef(onToolPointerCancel);
+  onToolPointerCancelRef.current = onToolPointerCancel;
+  const isToolInteractiveRef = useRef(isToolInteractive);
+  isToolInteractiveRef.current = isToolInteractive;
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const gestureStartZoomRef = useRef<number>(1);
 
   const applyTransform = useCallback((nextZoom: number, nextPanX: number, nextPanY: number) => {
     const clampedZ = clampZoom(nextZoom);
@@ -301,8 +310,17 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     };
 
     const onTouchStart = (e: TouchEvent) => {
-      if (e.touches.length === 2) {
+      if (e.touches.length >= 2) {
         e.preventDefault();
+        // Immediately cancel any single-finger pan or accidental stroke started before finger 2 landed.
+        if (panDragRef.current.active) {
+          panDragRef.current.active = false;
+          setIsPanning(false);
+        }
+        if (isToolInteractiveRef.current && onToolPointerCancelRef.current) {
+          onToolPointerCancelRef.current(e as unknown as ReactPointerEvent<HTMLDivElement>);
+        }
+        lastTapRef.current = null;
         const t0 = e.touches[0];
         const t1 = e.touches[1];
         pinchRef.current = {
@@ -311,11 +329,36 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           lastMidX: (t0.clientX + t1.clientX) / 2,
           lastMidY: (t0.clientY + t1.clientY) / 2,
         };
+        return;
+      }
+
+      // Double-tap zoom/reset on touch screens when no drawing tool owns primary drag.
+      if (e.touches.length === 1 && !isToolInteractiveRef.current) {
+        const now = performance.now();
+        const t0 = e.touches[0];
+        const prev = lastTapRef.current;
+        if (prev && now - prev.time < 300 && Math.hypot(t0.clientX - prev.x, t0.clientY - prev.y) < 28) {
+          e.preventDefault();
+          lastTapRef.current = null;
+          const cur = zoomRef.current;
+          if (cur > 1.05) {
+            applyTransform(1, 0, 0);
+          } else {
+            const next = 2.5;
+            const rect = el.getBoundingClientRect();
+            const fx = t0.clientX - (rect.left + rect.width / 2);
+            const fy = t0.clientY - (rect.top + rect.height / 2);
+            const ratio = next / cur;
+            applyTransform(next, fx - (fx - panRef.current.x) * ratio, fy - (fy - panRef.current.y) * ratio);
+          }
+        } else {
+          lastTapRef.current = { time: now, x: t0.clientX, y: t0.clientY };
+        }
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches.length === 2 && pinchRef.current.active) {
+      if (e.touches.length >= 2 && pinchRef.current.active) {
         e.preventDefault();
         const t0 = e.touches[0];
         const t1 = e.touches[1];
@@ -323,9 +366,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         const midX = (t0.clientX + t1.clientX) / 2;
         const midY = (t0.clientY + t1.clientY) / 2;
 
-        if (pinchRef.current.lastDist > 0) {
+        if (pinchRef.current.lastDist > 0 && dist > 0) {
           const cur = zoomRef.current;
-          const next = clampZoom(cur * (dist / pinchRef.current.lastDist));
+          const rawNext = clampZoom(cur * (dist / pinchRef.current.lastDist));
+          const next = rawNext < 1.02 ? 1 : rawNext;
           const rect = el.getBoundingClientRect();
           const cx = rect.left + rect.width / 2;
           const cy = rect.top + rect.height / 2;
@@ -348,7 +392,35 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) {
         pinchRef.current.active = false;
+        pinchRef.current.lastDist = 0;
       }
+    };
+
+    // Safari trackpad / iOS GestureEvent fallback (prevents page pinch hijack on WebKit)
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureStartZoomRef.current = zoomRef.current;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
+      if (typeof ge.scale !== 'number' || pinchRef.current.active) return;
+      const cur = zoomRef.current;
+      const rawNext = clampZoom(gestureStartZoomRef.current * ge.scale);
+      const next = rawNext < 1.02 ? 1 : rawNext;
+      if (next === cur) return;
+      const rect = el.getBoundingClientRect();
+      const fx = typeof ge.clientX === 'number' ? ge.clientX - (rect.left + rect.width / 2) : 0;
+      const fy = typeof ge.clientY === 'number' ? ge.clientY - (rect.top + rect.height / 2) : 0;
+      const ratio = next / cur;
+      applyTransform(
+        next,
+        next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio,
+        next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio
+      );
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -356,6 +428,9 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     el.addEventListener('touchmove', onTouchMove, { passive: false });
     el.addEventListener('touchend', onTouchEnd);
     el.addEventListener('touchcancel', onTouchEnd);
+    el.addEventListener('gesturestart', onGestureStart, { passive: false });
+    el.addEventListener('gesturechange', onGestureChange, { passive: false });
+    el.addEventListener('gestureend', onGestureEnd, { passive: false });
 
     return () => {
       el.removeEventListener('wheel', onWheel);
@@ -363,6 +438,9 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      el.removeEventListener('gesturestart', onGestureStart);
+      el.removeEventListener('gesturechange', onGestureChange);
+      el.removeEventListener('gestureend', onGestureEnd);
     };
   }, [applyTransform]);
 
@@ -450,6 +528,8 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   };
 
   const handlePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pinchRef.current.active) return;
+
     const stage = stageRef.current;
     if (stage) {
       const rect = stage.getBoundingClientRect();
@@ -535,7 +615,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       }
     : undefined;
 
-  const usePixelated = pixelatedZoom && zoom >= PIXELATED_ZOOM_THRESHOLD;
+  const usePixelated = pixelatedZoom && zoom >= pixelatedThreshold;
 
   return (
     <div className={fitToStage ? 'flex flex-col flex-1 min-h-0 min-w-0 h-full' : 'min-w-0'}>
@@ -597,7 +677,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onPointerLeave={() => setHoverClient(null)}
-        style={{ touchAction: isToolInteractive || isZoomToolActive || zoom > 1 ? 'none' : 'pan-y' }}
+        style={{ touchAction: 'none' }}
         className={`relative w-full max-w-full overflow-hidden flex items-center justify-center min-w-0 select-none ${
           fitToStage
             ? 'flex-1 min-h-0 h-full p-3 bg-transparent'
