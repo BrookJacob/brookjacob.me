@@ -1,8 +1,6 @@
 /**
- * Stateless Web Worker for RGB Dot Matrix geometry generation.
- *
- * Accepts raw RGBA pixels + geometry parameters and transfers all 9
- * Float32Array coordinate/radius buffers back zero-copy.
+ * Stateless Web Worker for multi-channel halftone geometry generation
+ * (supports RGB, RGB + White Underbase, and CMYK with rotated screen angles).
  */
 import {
   generateDotMatrix,
@@ -36,17 +34,12 @@ workerScope.onmessage = (event: MessageEvent<RgbDotMatrixWorkerRequest>) => {
 
   const result = generateDotMatrix(msg.pixels, msg.width, msg.height, msg.params);
 
-  const transfer: Transferable[] = [
-    result.r.x.buffer,
-    result.r.y.buffer,
-    result.r.radius.buffer,
-    result.g.x.buffer,
-    result.g.y.buffer,
-    result.g.radius.buffer,
-    result.b.x.buffer,
-    result.b.y.buffer,
-    result.b.radius.buffer,
-  ];
+  const transfer: Transferable[] = [];
+  for (const ch of result.channelOrder) {
+    const geom = result.channels[ch];
+    if (!geom) continue;
+    transfer.push(geom.x.buffer, geom.y.buffer, geom.radius.buffer);
+  }
 
   workerScope.postMessage(
     {
