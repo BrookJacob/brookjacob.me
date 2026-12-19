@@ -1,0 +1,81 @@
+---
+/**
+ * Ink Calibrator & Recipe Studio Page
+ * (/code/studios/ink-calibrator -> developer.brookjacob.studio/studios/ink-calibrator)
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { InkCalibratorStudio } from '../../../components/InkCalibratorStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Ink Calibrator &amp; Recipe Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Calibrate real relief inks with 16-band Kubelka-Munk K/S fitting, generate printable test cards (PDF/SVG/PNG), and solve ranked ink mixing recipes locally in your browser."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="ink-calibrator" />
+
+      <header class="mb-4">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Spectral Ink Profiling &amp; Mixing
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Ink Calibrator &amp; Recipe Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Build a persistent local library of the inks you own, generate printable brayer calibration cards with ordered overprints, fit 16-band Kubelka-Munk parameters from scans, and solve repeatable weight/volume recipes over bare paper or prior passes.
+        </p>
+      </header>
+
+      <InkCalibratorStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Ordered Overprint Capture
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Every pair of inks prints in both orders (A→B and B→A) alongside extender tint steps so scattering, hiding power, and transparency are captured directly from your paper and brayer film.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Regularized 16-Band K/S Fit
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Instead of overfitting 32 unconstrained bands from RGB photos, a smooth 7-parameter Smits-basis model is fitted in a Web Worker against CIEDE2000 error and stored as full 16-band K and S spectra.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Color Assumptions &amp; Privacy
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Scans are assumed sRGB (D65 2°) unless an embedded ICC profile triggers a warning. Inks, scans, and saved recipes live exclusively inside your browser’s IndexedDB.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>

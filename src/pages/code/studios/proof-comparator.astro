@@ -1,0 +1,81 @@
+---
+/**
+ * Reduction Proof Comparator Page
+ * (/code/studios/proof-comparator -> developer.brookjacob.studio/studios/proof-comparator)
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { ProofComparatorStudio } from '../../../components/ProofComparatorStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Reduction Proof Comparator — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Compare scanned reduction linocut proofs against the exact simulated state of passes 1..N, diagnose color drift, coverage defects, and registration bias, and re-plan remaining passes locally."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="proof-comparator" />
+
+      <header class="mb-4">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          In-Progress Edition Diagnostics
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Reduction Proof Comparator
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Because earlier reduction linocut states cannot be recovered once overprinted, compare each proof scan against passes 1 through N, separate ink shifts from coverage defects and registration drift, and re-plan remaining ink mixes using your real printed substrate.
+        </p>
+      </header>
+
+      <ProofComparatorStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Compare Pass N to Passes 1–N
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Import a Quantization Studio <code class="font-mono">linocut-project-v1</code> ZIP bundle containing the reference, label map, and 1-bit masks, then toggle between 16-band Kubelka-Munk and legacy <code class="font-mono">overprint.ts</code> simulation.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Separate Error Sources
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Isolates solid-area ΔL*/a*/b* color shift, missing or stray ink coverage percentages, residual registration offset in mm/degrees at your scan DPI, and multi-scan edition variation spread.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Non-Destructive Re-Planning
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Suggestions never overwrite your edition plan automatically. Review before/after ΔE predictions over the measured substrate and explicitly confirm before logging feedback to your Ink Library.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>
