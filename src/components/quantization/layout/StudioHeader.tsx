@@ -21,7 +21,8 @@ export const StudioHeader: FC = () => {
       {/* Left: Short title */}
       <div className="flex items-center gap-2 min-w-0">
         <h2 className="font-serif text-base @xl/studio:text-lg font-bold tracking-tight text-paper-text dark:text-carbon-text truncate m-0">
-          Quantization Studio
+          <span className="@sm/studio:hidden">Studio</span>
+          <span className="hidden @sm/studio:inline">Quantization Studio</span>
         </h2>
         {isProcessing && (
           <span

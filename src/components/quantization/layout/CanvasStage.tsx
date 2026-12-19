@@ -12,7 +12,11 @@ import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from '../CanvasViewport';
 import { ViewHeader } from './ViewHeader';
 import { ToolOptionsBar } from './ToolOptionsBar';
 
-export const CanvasStage: FC = () => {
+export interface CanvasStageProps {
+  isCompact?: boolean;
+}
+
+export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
   const { refs, snapshot, passes, view, worker, paint } = useStudio();
   const { isMirrored } = snapshot;
   const { hasOutput, imageSize } = worker;
@@ -97,7 +101,9 @@ export const CanvasStage: FC = () => {
   return (
     <section
       aria-label="Artwork canvas"
-      className="relative flex flex-col flex-1 min-w-0 min-h-[240px] h-full bg-paper-border/20 dark:bg-carbon-border/25 overflow-hidden"
+      className={`relative flex flex-col flex-1 min-w-0 min-h-[200px] h-full bg-paper-border/20 dark:bg-carbon-border/25 overflow-hidden ${
+        isCompact ? 'pb-[56px]' : ''
+      }`}
     >
       {/* Floating View Header Bar */}
       <ViewHeader />

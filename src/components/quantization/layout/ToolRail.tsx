@@ -87,10 +87,10 @@ export const ToolRail: FC<ToolRailProps> = ({ orientation, className = '' }) => 
         orientation={orientation}
         loop
         aria-label="Studio tools"
-        className={`flex shrink-0 bg-paper-bg dark:bg-carbon-bg ${
+        className={`flex shrink-0 z-30 bg-paper-bg dark:bg-carbon-bg ${
           isVertical
             ? 'flex-col items-center gap-1 py-2 px-1.5 border-r border-paper-border dark:border-carbon-border'
-            : 'flex-row items-center justify-center gap-1 px-2 py-1.5 border-t border-paper-border dark:border-carbon-border overflow-x-auto'
+            : 'flex-row items-center justify-start @sm/studio:justify-center gap-1 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-paper-border dark:border-carbon-border overflow-x-auto'
         } ${className}`}
       >
         <Toolbar.ToggleGroup
