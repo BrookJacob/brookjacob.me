@@ -6,9 +6,11 @@ import {
   type FC,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
+  type MutableRefObject,
   type RefObject,
 } from 'react';
 import { clampPan, clientToImageCoords, type ImageCoord } from '../../lib/viewport';
+import type { CanvasViewportHandle } from './state/types';
 
 export interface CanvasViewportProps {
   /** Base image pixel dimensions (1x label map dimensions) */
@@ -17,6 +19,14 @@ export interface CanvasViewportProps {
   isMirrored: boolean;
   /** Whether an interactive pointer tool (brush/fill/lasso/eyedropper) owns primary pointer drag */
   isToolInteractive: boolean;
+  /** Whether the Zoom tool owns primary click (click zooms in, Alt-click zooms out) */
+  isZoomToolActive?: boolean;
+  /** Fit image proportionally within the available stage box (for fixed-height layouts) */
+  fitToStage?: boolean;
+  /** Hide the built-in zoom header row when an external floating ViewHeader controls zoom */
+  hideHeader?: boolean;
+  /** Optional imperative handle exposing zoomIn / zoomOut / resetZoom */
+  apiRef?: MutableRefObject<CanvasViewportHandle | null>;
   /** Optional cursor class override when a tool is active */
   toolCursorClass?: string;
   /** Show circular brush outline when hovering in brush/restore mode */
@@ -51,6 +61,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   imageHeight,
   isMirrored,
   isToolInteractive,
+  isZoomToolActive = false,
+  fitToStage = false,
+  hideHeader = false,
+  apiRef,
   toolCursorClass,
   brushCursor,
   onToolPointerDown,
@@ -65,8 +79,13 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const [zoom, setZoom] = useState<number>(1);
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [isSpaceHeld, setIsSpaceHeld] = useState<boolean>(false);
+  const [isAltHeld, setIsAltHeld] = useState<boolean>(false);
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const [hoverClient, setHoverClient] = useState<{ x: number; y: number } | null>(null);
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
+    width: 600,
+    height: 400,
+  });
   const [baseCssSize, setBaseCssSize] = useState<{ width: number; height: number }>({
     width: 600,
     height: 400,
@@ -125,11 +144,43 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       ro.observe(el);
       return () => ro.disconnect();
     }
-  }, [imageWidth, imageHeight]);
+  }, [imageWidth, imageHeight, fitToStage]);
 
-  // Track Space key for space-drag panning
+  // Track stage interior size so fitToStage shrinks oversized images proportionally and pan stays clamped
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const updateStage = () => {
+      const cs = window.getComputedStyle(el);
+      const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      const innerW = Math.max(0, el.clientWidth - padX);
+      const innerH = Math.max(0, el.clientHeight - padY);
+      if (innerW > 0 && innerH > 0) {
+        setStageSize((prev) =>
+          prev.width === innerW && prev.height === innerH ? prev : { width: innerW, height: innerH }
+        );
+      }
+      const clampedP = clampPan(panRef.current.x, panRef.current.y, zoomRef.current, el.clientWidth, el.clientHeight);
+      if (clampedP.panX !== panRef.current.x || clampedP.panY !== panRef.current.y) {
+        panRef.current = { x: clampedP.panX, y: clampedP.panY };
+        setPan(panRef.current);
+      }
+    };
+    updateStage();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(updateStage);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+  }, []);
+
+  // Track Space key for space-drag panning and Alt key for zoom-out cursor
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Alt') {
+        setIsAltHeld(true);
+      }
       if (e.code !== 'Space') return;
       const target = e.target as HTMLElement | null;
       if (
@@ -151,8 +202,14 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       if (e.code === 'Space') {
         setIsSpaceHeld(false);
       }
+      if (e.key === 'Alt') {
+        setIsAltHeld(false);
+      }
     };
-    const onBlur = () => setIsSpaceHeld(false);
+    const onBlur = () => {
+      setIsSpaceHeld(false);
+      setIsAltHeld(false);
+    };
 
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -197,6 +254,18 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const handleResetZoom = useCallback(() => {
     applyTransform(1, 0, 0);
   }, [applyTransform]);
+
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = {
+      zoomIn: handleZoomIn,
+      zoomOut: handleZoomOut,
+      resetZoom: handleResetZoom,
+    };
+    return () => {
+      apiRef.current = null;
+    };
+  }, [apiRef, handleResetZoom, handleZoomIn, handleZoomOut]);
 
   // Native non-passive wheel & two-finger touch pinch/pan listeners
   useEffect(() => {
@@ -329,7 +398,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     const wantsPan =
       e.button === 1 ||
       (e.button === 0 && isSpaceHeldRef.current) ||
-      (e.button === 0 && !isToolInteractive && zoomRef.current > 1);
+      (e.button === 0 && !isToolInteractive && !isZoomToolActive && zoomRef.current > 1);
 
     if (wantsPan) {
       e.preventDefault();
@@ -343,6 +412,26 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         originPanY: panRef.current.y,
       };
       setIsPanning(true);
+      return;
+    }
+
+    if (e.button === 0 && isZoomToolActive) {
+      e.preventDefault();
+      const stage = stageRef.current;
+      const cur = zoomRef.current;
+      const zoomOut = e.altKey;
+      const next = zoomOut
+        ? clampZoom(cur <= 2 ? cur - 0.5 : cur - 1)
+        : clampZoom(cur < 2 ? cur + 0.5 : cur + 1);
+      if (next !== cur && stage) {
+        const rect = stage.getBoundingClientRect();
+        const fx = e.clientX - (rect.left + rect.width / 2);
+        const fy = e.clientY - (rect.top + rect.height / 2);
+        const ratio = next / cur;
+        const nextPanX = next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio;
+        const nextPanY = next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio;
+        applyTransform(next, nextPanX, nextPanY);
+      }
       return;
     }
 
@@ -424,62 +513,83 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
-    : isSpaceHeld || (!isToolInteractive && zoom > 1)
+    : isSpaceHeld
+    ? 'cursor-grab'
+    : isZoomToolActive
+    ? isAltHeld
+      ? 'cursor-zoom-out'
+      : 'cursor-zoom-in'
+    : !isToolInteractive && zoom > 1
     ? 'cursor-grab'
     : toolCursorClass ?? '';
 
+  // Compute exact fitted content box preserving aspect ratio inside stage bounds
+  const safeImgW = imageWidth > 0 ? imageWidth : 600;
+  const safeImgH = imageHeight > 0 ? imageHeight : 400;
+  const fitScale = fitToStage
+    ? Math.min(stageSize.width / safeImgW, stageSize.height / safeImgH)
+    : 1;
+  const fittedStyle = fitToStage
+    ? {
+        width: `${Math.max(1, Math.floor(safeImgW * fitScale))}px`,
+        height: `${Math.max(1, Math.floor(safeImgH * fitScale))}px`,
+      }
+    : undefined;
+
   return (
-    <div className="min-w-0">
+    <div className={fitToStage ? 'flex flex-col flex-1 min-h-0 min-w-0 h-full' : 'min-w-0'}>
       {/* Viewport Header Row */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">{headerLeft}</div>
+      {!hideHeader && (
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">{headerLeft}</div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {/* Zoom Controls (1x - 8x) */}
-          <div
-            role="group"
-            aria-label="Canvas Zoom Controls"
-            className="inline-flex items-center rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden text-xs"
-          >
-            <button
-              type="button"
-              onClick={handleZoomOut}
-              disabled={zoom <= MIN_ZOOM}
-              aria-label="Zoom out"
-              title="Zoom out"
-              className="px-2 py-1 font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Zoom Controls (1x - 8x) */}
+            <div
+              role="group"
+              aria-label="Canvas Zoom Controls"
+              className="inline-flex items-center rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg overflow-hidden text-xs"
             >
-              −
-            </button>
-            <button
-              type="button"
-              onClick={handleResetZoom}
-              disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
-              aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
-              title={
-                zoom >= PIXELATED_ZOOM_THRESHOLD
-                  ? 'Reset zoom to 100% (Nearest-neighbor crisp pixel sampling active)'
-                  : 'Reset zoom to 100%'
-              }
-              className="px-1.5 py-1 font-mono text-[11px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-70 cursor-pointer min-w-[3.4rem] text-center"
-            >
-              {Math.round(zoom * 100)}%
-            </button>
-            <button
-              type="button"
-              onClick={handleZoomIn}
-              disabled={zoom >= MAX_ZOOM}
-              aria-label="Zoom in"
-              title="Zoom in"
-              className="px-2 py-1 font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
-            >
-              +
-            </button>
+              <button
+                type="button"
+                onClick={handleZoomOut}
+                disabled={zoom <= MIN_ZOOM}
+                aria-label="Zoom out"
+                title="Zoom out"
+                className="px-2 py-1 font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                −
+              </button>
+              <button
+                type="button"
+                onClick={handleResetZoom}
+                disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
+                aria-label={`Reset zoom (current ${Math.round(zoom * 100)}%)`}
+                title={
+                  zoom >= PIXELATED_ZOOM_THRESHOLD
+                    ? 'Reset zoom to 100% (Nearest-neighbor crisp pixel sampling active)'
+                    : 'Reset zoom to 100%'
+                }
+                className="px-1.5 py-1 font-mono text-[11px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-70 cursor-pointer min-w-[3.4rem] text-center"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={handleZoomIn}
+                disabled={zoom >= MAX_ZOOM}
+                aria-label="Zoom in"
+                title="Zoom in"
+                className="px-2 py-1 font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+              >
+                +
+              </button>
+            </div>
+
+            {headerRight}
           </div>
-
-          {headerRight}
         </div>
-      </div>
+      )}
 
       {/* Interactive Zoom/Pan Stage */}
       <div
@@ -489,18 +599,25 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
         onPointerLeave={() => setHoverClient(null)}
-        style={{ touchAction: isToolInteractive || zoom > 1 ? 'none' : 'pan-y' }}
-        className={`relative w-full max-w-full overflow-hidden rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 flex items-center justify-center p-2 min-w-0 select-none ${cursorClass}`}
+        style={{ touchAction: isToolInteractive || isZoomToolActive || zoom > 1 ? 'none' : 'pan-y' }}
+        className={`relative w-full max-w-full overflow-hidden flex items-center justify-center min-w-0 select-none ${
+          fitToStage
+            ? 'flex-1 min-h-0 h-full p-3 bg-transparent'
+            : 'rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 p-2'
+        } ${cursorClass}`}
       >
         {/* Transformed Content Wrapper (2D transform without will-change so nearest-neighbor sampling stays crisp) */}
         <div
           ref={contentRef}
           style={{
+            ...fittedStyle,
             transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
             transformOrigin: 'center center',
             imageRendering: zoom >= PIXELATED_ZOOM_THRESHOLD ? 'pixelated' : 'auto',
           }}
-          className="relative w-full max-w-full flex items-center justify-center"
+          className={`relative flex items-center justify-center ${
+            fitToStage ? 'shrink-0' : 'w-full max-w-full'
+          }`}
         >
           {children}
         </div>
