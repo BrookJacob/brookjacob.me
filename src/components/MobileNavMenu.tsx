@@ -14,9 +14,13 @@ import { SHOW_ESSAYS } from '../lib/features';
 
 interface MobileNavMenuProps {
   activeDomain?: 'root' | 'prints' | 'code' | 'blog' | 'bio';
+  activeSection?: 'projects' | 'studios';
 }
 
-export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'root' }) => {
+export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({
+  activeDomain = 'root',
+  activeSection = 'projects',
+}) => {
   const isPrintsNav = activeDomain === 'prints' || activeDomain === 'bio';
 
   return (
@@ -82,10 +86,26 @@ export const MobileNavMenu: React.FC<MobileNavMenuProps> = ({ activeDomain = 'ro
 
                   <a
                     href={DOMAINS.code}
-                    className="px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between bg-blue-500/10 text-blue-600 dark:text-blue-400"
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
+                      activeSection === 'projects'
+                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+                    }`}
                   >
                     <span>Projects</span>
                     <span className="text-xs font-mono opacity-60">Overview</span>
+                  </a>
+
+                  <a
+                    href={DOMAINS.studios}
+                    className={`px-4 py-3 rounded-xl font-serif text-base font-semibold transition-colors flex items-center justify-between ${
+                      activeSection === 'studios'
+                        ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                        : 'text-paper-text dark:text-carbon-text hover:bg-paper-border/20 dark:hover:bg-carbon-border/20'
+                    }`}
+                  >
+                    <span>Interactive Studios</span>
+                    <span className="text-xs font-mono opacity-60">Tools</span>
                   </a>
 
                   {SHOW_ESSAYS && (

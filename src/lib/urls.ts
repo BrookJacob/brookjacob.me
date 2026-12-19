@@ -22,6 +22,7 @@ export const DOMAINS = {
   portal: IS_DEV ? 'http://localhost:4321' : 'https://brookjacob.studio',
   prints: IS_DEV ? 'http://localhost:4321/prints' : 'https://printmaker.brookjacob.studio',
   code: IS_DEV ? 'http://localhost:4321/code' : 'https://developer.brookjacob.studio',
+  studios: IS_DEV ? 'http://localhost:4321/code/studios' : 'https://developer.brookjacob.studio/studios',
   blog: IS_DEV ? 'http://localhost:4321/blog' : 'https://brookjacob.studio/blog',
   bio: IS_DEV ? 'http://localhost:4321/prints/bio' : 'https://printmaker.brookjacob.studio/bio',
 };
@@ -32,5 +33,13 @@ export const DOMAINS = {
 export function getPrintUrl(slug?: string): string {
   if (!slug) return DOMAINS.prints;
   return `${DOMAINS.prints}/${slug}`;
+}
+
+/**
+ * Generates environment-aware URLs for interactive studios hosted under the developer subdomain.
+ */
+export function getStudioUrl(slug?: string): string {
+  if (!slug) return DOMAINS.studios;
+  return `${DOMAINS.studios}/${slug}`;
 }
 
