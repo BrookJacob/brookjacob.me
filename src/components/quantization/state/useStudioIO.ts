@@ -10,7 +10,7 @@ import {
   serializePaletteGpl,
   serializePaletteJson,
 } from '../../../lib/paletteIO';
-import { computeInkCoverage } from '../../../lib/labels';
+import { computeInkCoverage, PAPER_LABEL } from '../../../lib/labels';
 import { encode1BitGrayscalePng, injectPngDpi } from '../../../lib/pngExport';
 import {
   PROJECT_BUNDLE_FORMAT,
@@ -343,7 +343,7 @@ export const useStudioIO = ({
       for (let pIdx = 0; pIdx < swatches.length; pIdx++) {
         const maskGray = new Uint8Array(width * height);
         for (let p = 0; p < finalLabels.length; p++) {
-          maskGray[p] = finalLabels[p] >= pIdx ? 255 : 0;
+          maskGray[p] = finalLabels[p] !== PAPER_LABEL && finalLabels[p] >= pIdx ? 255 : 0;
         }
         const fileName = `masks/pass-${String(pIdx + 1).padStart(2, '0')}.png`;
         const bytes = await encode1BitGrayscalePng(maskGray, width, height, 150);

@@ -1,13 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import {
+  carveLassoPolygonToPreviousPass,
+  carveRegionToPreviousPass,
   clearAllEditsAsDiff,
   composeFinalLabels,
   computeAdjacencyContrast,
+  computeInkCoverage,
   detectIsolatedSpecks,
   fillLassoPolygon,
   floodFillRegion,
+  PAPER_EDIT_VALUE,
+  PAPER_LABEL,
+  remapEditLayer,
   replaceInkAsEdit,
   stampBrushSegment,
+  stampCarveBrushSegment,
   type StrokeRecorder,
 } from '../labels';
 import { hexToRgbColor } from '../color';
@@ -224,5 +231,146 @@ describe('detectIsolatedSpecks', () => {
     expect(speckPixelCount).toBe(5);
     expect(speckMask[2 * w + 2]).toBe(1);
     expect(speckMask[0]).toBe(0);
+  });
+
+  it('ignores bare paper pixels (PAPER_LABEL)', () => {
+    const w = 10;
+    const h = 10;
+    const labels = new Uint8Array(w * h);
+    labels[3 * w + 3] = PAPER_LABEL;
+    const { speckCount } = detectIsolatedSpecks(labels, w, h, 25);
+    expect(speckCount).toBe(0);
+  });
+});
+
+describe('carve back to previous pass', () => {
+  it('carves a connected region step by step down to bare paper and stops', () => {
+    // 4x4 grid: center 2x2 is Pass 3 (label 2), border is Pass 1 (label 0)
+    const w = 4;
+    const h = 4;
+    const base = new Uint8Array(w * h);
+    base[1 * w + 1] = 2;
+    base[1 * w + 2] = 2;
+    base[2 * w + 1] = 2;
+    base[2 * w + 2] = 2;
+    const editLayer = new Uint8Array(w * h);
+
+    // 1st click: Pass 3 (2) -> Pass 2 (1)
+    const r1 = carveRegionToPreviousPass(base, editLayer, w, h, 1, 1, 3, 2, true);
+    expect(r1.indices.length).toBe(4);
+    expect(r1.fromPass).toBe(2);
+    expect(r1.toPass).toBe(1);
+    expect(composeFinalLabels(base, editLayer, 3)[1 * w + 1]).toBe(1);
+
+    // 2nd click: Pass 2 (1) -> Pass 1 (0)
+    const r2 = carveRegionToPreviousPass(base, editLayer, w, h, 1, 1, 3, 2, true);
+    expect(r2.indices.length).toBe(4);
+    expect(r2.fromPass).toBe(1);
+    expect(r2.toPass).toBe(0);
+    expect(composeFinalLabels(base, editLayer, 3)[1 * w + 1]).toBe(0);
+
+    // 3rd click: now connected to the Pass 1 border -> entire 16px block carves to Paper
+    const r3 = carveRegionToPreviousPass(base, editLayer, w, h, 1, 1, 3, 2, true);
+    expect(r3.indices.length).toBe(16);
+    expect(r3.fromPass).toBe(0);
+    expect(r3.toPass).toBe(-1);
+    expect(editLayer[1 * w + 1]).toBe(PAPER_EDIT_VALUE);
+    expect(composeFinalLabels(base, editLayer, 3)[1 * w + 1]).toBe(PAPER_LABEL);
+
+    // 4th click on bare paper: no-op
+    const r4 = carveRegionToPreviousPass(base, editLayer, w, h, 1, 1, 3, 2, true);
+    expect(r4.indices.length).toBe(0);
+  });
+
+  it('respects intermediate step in cumulative vs non-cumulative mode', () => {
+    // 4x1 strip: [Pass 1 (0), Pass 2 (1), Pass 3 (2), Pass 4 (3)]
+    const base = new Uint8Array([0, 1, 2, 3]);
+
+    // Cumulative at Step 2 (maxVisiblePassIndex = 1): pixels 1, 2, 3 all display Pass 2
+    const editCum = new Uint8Array(4);
+    const resCum = carveRegionToPreviousPass(base, editCum, 4, 1, 2, 0, 4, 1, true);
+    expect(resCum.indices.length).toBe(3);
+    expect(resCum.fromPass).toBe(1);
+    expect(resCum.toPass).toBe(0);
+    expect(Array.from(composeFinalLabels(base, editCum, 4))).toEqual([0, 0, 0, 0]);
+
+    // Non-cumulative at Step 2 (maxVisiblePassIndex = 1): pixel 2 (Pass 3) is unprinted -> no-op
+    const editNonCum = new Uint8Array(4);
+    const resHidden = carveRegionToPreviousPass(base, editNonCum, 4, 1, 2, 0, 4, 1, false);
+    expect(resHidden.indices.length).toBe(0);
+
+    // Non-cumulative at Step 2: pixel 1 (Pass 2) is visible -> carves to Pass 1 (0)
+    const resVis = carveRegionToPreviousPass(base, editNonCum, 4, 1, 1, 0, 4, 1, false);
+    expect(resVis.indices.length).toBe(1);
+    expect(Array.from(composeFinalLabels(base, editNonCum, 4))).toEqual([0, 0, 2, 3]);
+  });
+
+  it('steps each pixel back at most once per carve brush stroke', () => {
+    const w = 10;
+    const h = 10;
+    const base = new Uint8Array(w * h).fill(3); // Pass 4 everywhere
+    const editLayer = new Uint8Array(w * h);
+    const rec1: StrokeRecorder = { originalValues: new Map(), newValue: 0 };
+
+    // Drag back and forth over the same centerline in one stroke
+    stampCarveBrushSegment(base, editLayer, w, h, 2, 5, 8, 5, 4, 4, 3, true, rec1);
+    stampCarveBrushSegment(base, editLayer, w, h, 8, 5, 2, 5, 4, 4, 3, true, rec1);
+    // Must only step back once: 3 -> 2
+    expect(composeFinalLabels(base, editLayer, 4)[5 * w + 5]).toBe(2);
+
+    // Second separate stroke steps 2 -> 1
+    const rec2: StrokeRecorder = { originalValues: new Map(), newValue: 0 };
+    stampCarveBrushSegment(base, editLayer, w, h, 2, 5, 8, 5, 4, 4, 3, true, rec2);
+    expect(composeFinalLabels(base, editLayer, 4)[5 * w + 5]).toBe(1);
+  });
+
+  it('carves mixed passes inside a lasso polygon back by one pass each', () => {
+    const w = 10;
+    const h = 10;
+    const base = new Uint8Array(w * h);
+    // Left half Pass 1 (0), right half Pass 3 (2)
+    for (let y = 0; y < h; y++) {
+      for (let x = 5; x < w; x++) {
+        base[y * w + x] = 2;
+      }
+    }
+    const editLayer = new Uint8Array(w * h);
+    const res = carveLassoPolygonToPreviousPass(
+      base,
+      editLayer,
+      w,
+      h,
+      [
+        { x: 2, y: 2 },
+        { x: 8, y: 2 },
+        { x: 8, y: 8 },
+        { x: 2, y: 8 },
+      ],
+      3,
+      2,
+      true
+    );
+    expect(res.indices.length).toBe(36); // 6x6 interior
+    const finalLabels = composeFinalLabels(base, editLayer, 3);
+    expect(finalLabels[4 * w + 3]).toBe(PAPER_LABEL); // Pass 1 -> Paper
+    expect(finalLabels[4 * w + 6]).toBe(1); // Pass 3 -> Pass 2
+    expect(finalLabels[0]).toBe(0); // outside lasso untouched
+  });
+
+  it('preserves bare paper pixels across remapEditLayer and excludes them from ink coverage', () => {
+    const base = new Uint8Array([0, 1, 2, 2]);
+    const editLayer = new Uint8Array([PAPER_EDIT_VALUE, 0, 2, 0]); // [Paper, Pass 2, Pass 2, Pass 3]
+    const finalLabels = composeFinalLabels(base, editLayer, 3);
+    const { counts, coverage } = computeInkCoverage(finalLabels, 3);
+    expect(Array.from(counts)).toEqual([0, 2, 1]);
+    expect(coverage[0]).toBe(0);
+    expect(coverage[1]).toBe(50);
+    expect(coverage[2]).toBe(25);
+
+    const remapped = remapEditLayer(editLayer, new Int16Array([0, 2, 1]));
+    expect(remapped.hasEdits).toBe(true);
+    expect(remapped.droppedPixels).toBe(0);
+    expect(remapped.nextEditLayer?.[0]).toBe(PAPER_EDIT_VALUE);
+    expect(remapped.nextEditLayer?.[2]).toBe(3); // old ink 1 -> new ink 2 -> editVal 3
   });
 });

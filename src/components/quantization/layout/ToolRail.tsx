@@ -15,6 +15,7 @@ import { useStudio } from '../state/useStudio';
 import type { RailTool } from '../state/types';
 import {
   IconBrush,
+  IconCarve,
   IconEyedropper,
   IconFill,
   IconLasso,
@@ -38,6 +39,7 @@ const TOOL_DEFS: ToolDef[] = [
   { id: 'brush', label: 'Brush', hotkey: 'B', icon: <IconBrush />, proOnly: true },
   { id: 'fill', label: 'Fill bucket', hotkey: 'G', icon: <IconFill />, proOnly: true },
   { id: 'lasso', label: 'Lasso', hotkey: 'L', icon: <IconLasso />, proOnly: true },
+  { id: 'carve', label: 'Carve back', hotkey: 'E', icon: <IconCarve />, proOnly: true },
   { id: 'restore', label: 'Restore', hotkey: 'R', icon: <IconRestore />, proOnly: true },
 ];
 

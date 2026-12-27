@@ -2,11 +2,13 @@ import { describe, it, expect } from 'vitest';
 import {
   angleToUnitVector,
   buildCssGradientPreview,
+  buildCssGradientPreviewFromStops,
   buildRainbowRollLut,
   compileRainbowRolls,
   estimateRainbowRollAngle,
   formatPassRangeLabel,
   interpolateRgb,
+  measureBandProjectionShares,
   oklabToRgb,
   rainbowRollsEqual,
   remapRainbowRolls,
@@ -266,6 +268,177 @@ describe('remapRainbowRolls, formatting, and equality', () => {
     };
     expect(rainbowRollsEqual([r], [{ ...r, inkIds: ['a', 'b'] }])).toBe(true);
     expect(rainbowRollsEqual([r], [{ ...r, angle: 90 }])).toBe(false);
+    expect(rainbowRollsEqual([r], [{ ...r, blendSoftness: 20 }])).toBe(false);
+    expect(rainbowRollsEqual([r], [{ ...r, bandWeights: { a: 0.7, b: 0.3 } }])).toBe(false);
     expect(rainbowRollsEqual([r], [])).toBe(false);
+  });
+});
+
+describe('band-length proportional rainbow rolls (sky bands)', () => {
+  it('measures 70% / 20% / 10% vertical sky bands accurately', () => {
+    const w = 10;
+    const h = 100;
+    const labels = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      const idx = y < 70 ? 0 : y < 90 ? 1 : 2;
+      labels.fill(idx, y * w, (y + 1) * w);
+    }
+
+    const [ux, uy] = angleToUnitVector(180);
+    const { shares } = measureBandProjectionShares({
+      labels,
+      width: w,
+      height: h,
+      memberIndices: [0, 1, 2],
+      ux,
+      uy,
+      minProj: 0,
+      maxProj: h - 1,
+    });
+
+    expect(shares[0]).toBeCloseTo(0.7, 1);
+    expect(shares[1]).toBeCloseTo(0.2, 1);
+    expect(shares[2]).toBeCloseTo(0.1, 1);
+  });
+
+  it('measures true band length even when foreground silhouettes occlude one band', () => {
+    // 50% top blue (0), 50% bottom yellow (1), with a mountain (2, not in roll) covering 70% of bottom half width
+    const w = 20;
+    const h = 100;
+    const labels = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (y < 50) {
+          labels[y * w + x] = 0;
+        } else {
+          labels[y * w + x] = x < 6 ? 1 : 2; // only 30% of horizontal width is yellow sky
+        }
+      }
+    }
+
+    const [ux, uy] = angleToUnitVector(180);
+    const { shares } = measureBandProjectionShares({
+      labels,
+      width: w,
+      height: h,
+      memberIndices: [0, 1],
+      ux,
+      uy,
+      minProj: 0,
+      maxProj: h - 1,
+    });
+
+    // Slice-normalized length stays 50/50 instead of shrinking yellow to ~23%
+    expect(shares[0]).toBeCloseTo(0.5, 1);
+    expect(shares[1]).toBeCloseTo(0.5, 1);
+  });
+
+  it('preserves 80/20 band widths in LUT across blend softness 0%, 50%, and 100%', () => {
+    const w = 10;
+    const h = 100;
+    const labels = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      labels.fill(y < 80 ? 0 : 1, y * w, (y + 1) * w);
+    }
+
+    const baseRoll: RainbowRoll = {
+      id: 'sky',
+      inkIds: ['blue', 'orange'],
+      angle: 180,
+      colorSpace: 'srgb',
+      boundsMode: 'region',
+      stopSpacing: 'bands',
+      reversed: false,
+    };
+
+    const colors = [
+      { r: 0, g: 0, b: 255 },
+      { r: 255, g: 128, b: 0 },
+    ];
+
+    // 0% blend: hard step right around 80%
+    const hard = compileRainbowRolls({
+      rolls: [{ ...baseRoll, blendSoftness: 0 }],
+      inkIds: ['blue', 'orange'],
+      stackColors: colors,
+      labels,
+      baseWidth: w,
+      baseHeight: h,
+      outputWidth: w,
+      outputHeight: h,
+    })!.rolls[0];
+    expect(hard.bands[0].widthShare).toBeCloseTo(0.8, 1);
+    expect(hard.bands[1].widthShare).toBeCloseTo(0.2, 1);
+    // At t = 75% (LUT idx 191): still pure blue
+    expect(hard.lutB[191]).toBe(255);
+    expect(hard.lutR[191]).toBe(0);
+    // At t = 85% (LUT idx 217): pure orange
+    expect(hard.lutR[217]).toBe(255);
+    expect(hard.lutB[217]).toBe(0);
+
+    // 100% blend: pure blue holds up to band center (~40% = LUT idx 102), then smoothly blends
+    const smooth = compileRainbowRolls({
+      rolls: [{ ...baseRoll, blendSoftness: 100 }],
+      inkIds: ['blue', 'orange'],
+      stackColors: colors,
+      labels,
+      baseWidth: w,
+      baseHeight: h,
+      outputWidth: w,
+      outputHeight: h,
+    })!.rolls[0];
+    // At t = 35% (LUT idx 89): still pure blue (unlike Even/Auto which would already be 35% orange!)
+    expect(smooth.lutB[89]).toBe(255);
+    expect(smooth.lutR[89]).toBe(0);
+    // At t = 65% (LUT idx 166): smoothly blending
+    expect(smooth.lutR[166]).toBeGreaterThan(50);
+    expect(smooth.lutB[166]).toBeGreaterThan(50);
+  });
+
+  it('honors manual bandWeights overrides, preserves them on reverse/remap, and renders positioned CSS stops', () => {
+    const w = 10;
+    const h = 20;
+    const labels = new Uint8Array(w * h);
+    labels.fill(0, 0, 100);
+    labels.fill(1, 100, 200);
+
+    const roll: RainbowRoll = {
+      id: 'custom',
+      inkIds: ['ink-a', 'ink-b'],
+      angle: 180,
+      colorSpace: 'srgb',
+      boundsMode: 'region',
+      stopSpacing: 'bands',
+      reversed: true,
+      blendSoftness: 0,
+      bandWeights: { 'ink-a': 0.75, 'ink-b': 0.25 },
+    };
+
+    const compiled = compileRainbowRolls({
+      rolls: [roll],
+      inkIds: ['ink-a', 'ink-b'],
+      stackColors: [
+        { r: 20, g: 40, b: 200 },
+        { r: 240, g: 200, b: 40 },
+      ],
+      labels,
+      baseWidth: w,
+      baseHeight: h,
+      outputWidth: w,
+      outputHeight: h,
+    })!.rolls[0];
+
+    // Reversed keeps each color's custom width attached to that ink: ink-b (25%) first, ink-a (75%) second
+    expect(compiled.bands[0].inkId).toBe('ink-b');
+    expect(compiled.bands[0].widthShare).toBeCloseTo(0.25, 3);
+    expect(compiled.bands[1].inkId).toBe('ink-a');
+    expect(compiled.bands[1].widthShare).toBeCloseTo(0.75, 3);
+
+    const css = buildCssGradientPreviewFromStops(compiled.stops, 90, 'oklab');
+    expect(css).toContain('25.0%');
+    expect(css).toContain('linear-gradient(90deg var(--in-oklab),');
+
+    const remapped = remapRainbowRolls([roll], new Map([['ink-a', 'n-a'], ['ink-b', 'n-b']]));
+    expect(remapped.nextRolls[0].bandWeights).toEqual({ 'n-a': 0.75, 'n-b': 0.25 });
   });
 });

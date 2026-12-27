@@ -6,9 +6,11 @@ export type StudioMode = 'simple' | 'pro';
 
 export type InspectorTab = 'adjust' | 'layers' | 'carve';
 
-export type RailTool = 'pan' | 'zoom' | 'eyedropper' | 'brush' | 'fill' | 'lasso' | 'restore';
+export type RailTool = 'pan' | 'zoom' | 'eyedropper' | 'brush' | 'fill' | 'lasso' | 'carve' | 'restore';
 
-export type PaintTool = 'none' | 'brush' | 'fill' | 'lasso' | 'sample' | 'restore';
+export type PaintTool = 'none' | 'brush' | 'fill' | 'lasso' | 'carve' | 'sample' | 'restore';
+
+export type CarveMode = 'region' | 'brush' | 'lasso';
 
 export type CanvasViewMode = 'source' | 'output' | 'split';
 

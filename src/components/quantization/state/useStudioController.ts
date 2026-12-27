@@ -10,6 +10,7 @@ import type { GlobalColorAdjustments } from '../../../lib/color';
 import { countEditedPixels } from '../../../lib/labels';
 import type { InsightActionId } from '../../../lib/insights';
 import {
+  DEFAULT_BLEND_SOFTNESS,
   estimateRainbowRollAngle,
   formatPassRangeLabel,
   normalizeAngle,
@@ -258,17 +259,32 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
         angle,
         colorSpace: 'oklab',
         boundsMode: 'region',
-        stopSpacing: 'auto',
+        stopSpacing: 'bands',
         reversed: false,
+        blendSoftness: DEFAULT_BLEND_SOFTNESS,
       };
 
       const claimed = new Set(uniqueValidIds);
       updateSnapshot((prev) => {
         const pruned = prev.rainbowRolls
-          .map((roll) => ({
-            ...roll,
-            inkIds: roll.inkIds.filter((inkId) => !claimed.has(inkId)),
-          }))
+          .map((roll) => {
+            const remainingIds = roll.inkIds.filter((inkId) => !claimed.has(inkId));
+            let nextWeights = roll.bandWeights;
+            if (nextWeights && remainingIds.length !== roll.inkIds.length) {
+              const filtered: Record<string, number> = {};
+              for (const remId of remainingIds) {
+                if (typeof nextWeights[remId] === 'number') {
+                  filtered[remId] = nextWeights[remId];
+                }
+              }
+              nextWeights = Object.keys(filtered).length > 0 ? filtered : undefined;
+            }
+            return {
+              ...roll,
+              inkIds: remainingIds,
+              bandWeights: nextWeights,
+            };
+          })
           .filter((roll) => roll.inkIds.length >= 2);
         return { ...prev, rainbowRolls: [...pruned, newRoll] };
       });
@@ -386,6 +402,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     originalCanvasRef,
     overlayCanvasRef,
     globalAdjustments,
+    currentStep,
+    isCumulativeMode,
     ensureEditLayer,
     pushEditDiff: unified.pushEditDiff,
     announce,
@@ -697,6 +715,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     : paint.paintTool === 'brush' ||
       paint.paintTool === 'fill' ||
       paint.paintTool === 'lasso' ||
+      paint.paintTool === 'carve' ||
       paint.paintTool === 'restore'
     ? paint.paintTool
     : 'pan';
@@ -775,6 +794,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
           selectRailTool('fill');
         } else if (lower === 'l') {
           selectRailTool('lasso');
+        } else if (lower === 'e') {
+          selectRailTool('carve');
         } else if (lower === 'r') {
           selectRailTool('restore');
         } else if (e.key === '[') {

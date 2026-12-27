@@ -1,9 +1,13 @@
-import { linearToSrgb, rgbToLab, labToRgb, srgbToLinear } from './colorMath';
+import { linearToSrgb, rgbToHex, rgbToLab, labToRgb, srgbToLinear } from './colorMath';
 import type { RgbColor } from './color';
+import { PAPER_EDIT_VALUE } from './labels';
 
 export type GradientColorSpace = 'oklab' | 'lab' | 'srgb';
 export type GradientBoundsMode = 'region' | 'canvas';
-export type GradientStopSpacing = 'auto' | 'even';
+export type GradientStopSpacing = 'bands' | 'auto' | 'even';
+
+export const DEFAULT_BLEND_SOFTNESS = 65;
+export const MIN_BAND_WIDTH_SHARE = 0.03;
 
 export interface RainbowRoll {
   id: string;
@@ -15,10 +19,14 @@ export interface RainbowRoll {
   colorSpace: GradientColorSpace;
   /** Map gradient across member pixels' spatial span ('region') or entire canvas ('canvas') */
   boundsMode: GradientBoundsMode;
-  /** Space color stops from pixel centroids ('auto') or uniformly ('even') */
+  /** How color stops are positioned: measured/custom band lengths ('bands'), centroids ('auto'), or uniform ('even') */
   stopSpacing: GradientStopSpacing;
   /** Flip stop colors along the gradient direction */
   reversed: boolean;
+  /** Seam blend softness (0..100, default 65) used when `stopSpacing === 'bands'` */
+  blendSoftness?: number;
+  /** Optional manual band width weights keyed by ink ID (overrides auto-measured band lengths) */
+  bandWeights?: Record<string, number>;
 }
 
 export interface GradientStop {
@@ -29,9 +37,25 @@ export interface GradientStop {
   b: number;
 }
 
+export interface ResolvedBandStop {
+  inkId: string;
+  passIndex: number;
+  /** Normalized width share in [0, 1], summing to 1 across all bands */
+  widthShare: number;
+  /** Band interval [start, end] in [0, 1] along the gradient axis */
+  start: number;
+  end: number;
+  /** Band midpoint (start + end) / 2 */
+  center: number;
+}
+
 export interface CompiledRainbowRoll {
   id: string;
   memberIndices: number[];
+  /** Ordered band intervals along the gradient axis (reflecting width/length shares) */
+  bands: ResolvedBandStop[];
+  /** Resolved gradient color stops used to generate the LUT and UI preview */
+  stops: GradientStop[];
   /** Precomputed 256-entry RGB lookup tables */
   lutR: Uint8Array;
   lutG: Uint8Array;
@@ -218,6 +242,7 @@ const computeMemberCentroids = (
     for (let x = 0; x < width; x++) {
       const p = row + x;
       const editVal = hasEdits ? editLayer![p] : 0;
+      if (editVal === PAPER_EDIT_VALUE) continue;
       const idx = editVal > 0 && editVal - 1 < maxK ? editVal - 1 : labels[p];
       const slot = idx < memberSlot.length ? memberSlot[idx] : -1;
       if (slot >= 0) {
@@ -324,6 +349,7 @@ const computeRegionProjectionBounds = (
     for (let x = 0; x < width; x++) {
       const p = row + x;
       const editVal = hasEdits ? editLayer![p] : 0;
+      if (editVal === PAPER_EDIT_VALUE) continue;
       const idx = editVal > 0 && editVal - 1 < maxK ? editVal - 1 : labels[p];
       if (idx < memberSet.length && memberSet[idx]) {
         const proj = x * ux + yProj;
@@ -387,6 +413,137 @@ const computeRegionProjectionBounds = (
   }
 
   return { minProj: rawMin, maxProj: rawMax, count };
+};
+
+/**
+ * Measure each member pass's physical band length along the gradient axis using
+ * slice-normalized projection occupancy (256 bins from `minProj` to `maxProj`).
+ *
+ * Normalizing within each occupied slice measures true band length along the roll
+ * direction rather than raw pixel area, so foreground silhouettes (mountains, trees)
+ * cutting into a sky band don't artificially shrink that band's length.
+ */
+export const measureBandProjectionShares = (params: {
+  labels: Uint8Array;
+  width: number;
+  height: number;
+  memberIndices: number[];
+  ux: number;
+  uy: number;
+  minProj: number;
+  maxProj: number;
+  editLayer?: Uint8Array | null;
+  k?: number;
+}): { shares: number[]; meanProjs: number[] } => {
+  const { labels, width, height, memberIndices, ux, uy, minProj, maxProj, editLayer, k } = params;
+  const m = memberIndices.length;
+  if (m === 0) return { shares: [], meanProjs: [] };
+
+  const span = maxProj - minProj;
+  if (width <= 0 || height <= 0 || span <= 1e-6) {
+    return {
+      shares: memberIndices.map(() => 1 / m),
+      meanProjs: memberIndices.map((_, i) => (m > 1 ? i / (m - 1) : 0.5)),
+    };
+  }
+
+  const memberSlot = new Int16Array(Math.max(256, (k ?? 0) + 1));
+  memberSlot.fill(-1);
+  for (let slot = 0; slot < m; slot++) {
+    const idx = memberIndices[slot];
+    if (idx >= 0 && idx < memberSlot.length) {
+      memberSlot[idx] = slot;
+    }
+  }
+
+  const NUM_BINS = 256;
+  const binCounts = new Float64Array(NUM_BINS * m);
+  const binTotals = new Float64Array(NUM_BINS);
+  const pixCounts = new Float64Array(m);
+  const projSums = new Float64Array(m);
+  const hasEdits = Boolean(editLayer && editLayer.length === width * height);
+  const maxK = k ?? 255;
+  const invSpan = (NUM_BINS - 1) / span;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const yProj = y * uy;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const editVal = hasEdits ? editLayer![p] : 0;
+      if (editVal === PAPER_EDIT_VALUE) continue;
+      const idx = editVal > 0 && editVal - 1 < maxK ? editVal - 1 : labels[p];
+      const slot = idx < memberSlot.length ? memberSlot[idx] : -1;
+      if (slot < 0) continue;
+
+      const proj = x * ux + yProj;
+      pixCounts[slot]++;
+      projSums[slot] += proj;
+
+      const rawBin = Math.round((proj - minProj) * invSpan);
+      const bin = rawBin < 0 ? 0 : rawBin >= NUM_BINS ? NUM_BINS - 1 : rawBin;
+      binCounts[bin * m + slot]++;
+      binTotals[bin]++;
+    }
+  }
+
+  const rawLengths = new Float64Array(m);
+  let occupiedBins = 0;
+  for (let b = 0; b < NUM_BINS; b++) {
+    const total = binTotals[b];
+    if (total <= 0) continue;
+    occupiedBins++;
+    const base = b * m;
+    for (let slot = 0; slot < m; slot++) {
+      rawLengths[slot] += binCounts[base + slot] / total;
+    }
+  }
+
+  const shares: number[] = new Array(m);
+  const meanProjs: number[] = new Array(m);
+  for (let slot = 0; slot < m; slot++) {
+    shares[slot] = occupiedBins > 0 ? rawLengths[slot] / occupiedBins : 1 / m;
+    meanProjs[slot] =
+      pixCounts[slot] > 0
+        ? (projSums[slot] / pixCounts[slot] - minProj) / span
+        : m > 1
+        ? slot / (m - 1)
+        : 0.5;
+  }
+
+  return { shares, meanProjs };
+};
+
+/**
+ * Convert ordered band intervals + seam softness (0..100) into color stops for LUT / CSS rendering.
+ */
+export const buildBandGradientStops = (
+  bands: ResolvedBandStop[],
+  stackColors: Array<{ r: number; g: number; b: number }>,
+  blendSoftness: number = DEFAULT_BLEND_SOFTNESS
+): GradientStop[] => {
+  const m = bands.length;
+  if (m === 0) return [];
+
+  const s = clamp01(blendSoftness / 100);
+  const stops: GradientStop[] = [];
+
+  for (let i = 0; i < m; i++) {
+    const band = bands[i];
+    const color = stackColors[band.passIndex];
+    if (!color) continue;
+
+    const w = Math.max(0, band.end - band.start);
+    const hLeft = i === 0 ? 0 : clamp01(band.start + s * (w / 2));
+    const hRight = i === m - 1 ? 1 : clamp01(band.end - s * (w / 2));
+
+    stops.push({ t: hLeft, r: color.r, g: color.g, b: color.b });
+    if (hRight > hLeft + 1e-6) {
+      stops.push({ t: hRight, r: color.r, g: color.g, b: color.b });
+    }
+  }
+
+  return stops;
 };
 
 /**
@@ -464,50 +621,126 @@ export const compileRainbowRolls = (params: {
 
     const span = bounds.maxProj - bounds.minProj;
 
-    // Determine normalized stop positions
-    let stopPositions: number[];
-    if (roll.stopSpacing === 'auto' && span > 1e-3) {
-      const centroids = computeMemberCentroids(
+    let bands: ResolvedBandStop[];
+    let stops: GradientStop[];
+
+    if (roll.stopSpacing === 'bands') {
+      const measured = measureBandProjectionShares({
         labels,
-        baseWidth,
-        baseHeight,
+        width: baseWidth,
+        height: baseHeight,
         memberIndices,
+        ux,
+        uy,
+        minProj: bounds.minProj,
+        maxProj: bounds.maxProj,
         editLayer,
-        k
-      );
-      const rawT = centroids.map((c, m) =>
-        c.count > 0
-          ? clamp01((c.cx * ux + c.cy * uy - bounds.minProj) / span)
-          : m / (memberIndices.length - 1)
-      );
-      // Anchor endpoints cleanly while preserving interior centroid spacing
-      const minT = Math.min(...rawT);
-      const maxT = Math.max(...rawT);
-      if (maxT - minT > 0.05) {
-        stopPositions = rawT.map((t) => clamp01((t - minT) / (maxT - minT)));
+        k,
+      });
+
+      // Order members spatially along the gradient axis, then apply optional reversal
+      const ordered = memberIndices.map((passIndex, slot) => {
+        const inkId = inkIds[passIndex];
+        const manualWeight = roll.bandWeights?.[inkId];
+        const weight =
+          typeof manualWeight === 'number' && Number.isFinite(manualWeight) && manualWeight > 0
+            ? manualWeight
+            : measured.shares[slot];
+        return {
+          inkId,
+          passIndex,
+          meanProj: measured.meanProjs[slot],
+          weight,
+        };
+      });
+      ordered.sort((a, b) => a.meanProj - b.meanProj || a.passIndex - b.passIndex);
+      if (roll.reversed) {
+        ordered.reverse();
+      }
+
+      const totalWeight = ordered.reduce((acc, item) => acc + item.weight, 0);
+      const fallbackShare = 1 / ordered.length;
+      let cursor = 0;
+      bands = ordered.map((item, idx) => {
+        const widthShare = totalWeight > 1e-6 ? item.weight / totalWeight : fallbackShare;
+        const start = cursor;
+        const end = idx === ordered.length - 1 ? 1 : clamp01(cursor + widthShare);
+        cursor = end;
+        return {
+          inkId: item.inkId,
+          passIndex: item.passIndex,
+          widthShare: end - start,
+          start,
+          end,
+          center: (start + end) / 2,
+        };
+      });
+
+      const softness =
+        typeof roll.blendSoftness === 'number' && Number.isFinite(roll.blendSoftness)
+          ? roll.blendSoftness
+          : DEFAULT_BLEND_SOFTNESS;
+      stops = buildBandGradientStops(bands, stackColors, softness);
+    } else {
+      // Legacy 'auto' (centroid-stretched) or 'even' spacing
+      let stopPositions: number[];
+      if (roll.stopSpacing === 'auto' && span > 1e-3) {
+        const centroids = computeMemberCentroids(
+          labels,
+          baseWidth,
+          baseHeight,
+          memberIndices,
+          editLayer,
+          k
+        );
+        const rawT = centroids.map((c, m) =>
+          c.count > 0
+            ? clamp01((c.cx * ux + c.cy * uy - bounds.minProj) / span)
+            : m / (memberIndices.length - 1)
+        );
+        const minT = Math.min(...rawT);
+        const maxT = Math.max(...rawT);
+        if (maxT - minT > 0.05) {
+          stopPositions = rawT.map((t) => clamp01((t - minT) / (maxT - minT)));
+        } else {
+          stopPositions = memberIndices.map((_, m) => m / (memberIndices.length - 1));
+        }
       } else {
         stopPositions = memberIndices.map((_, m) => m / (memberIndices.length - 1));
       }
-    } else {
-      stopPositions = memberIndices.map((_, m) => m / (memberIndices.length - 1));
+
+      const pairs = memberIndices.map((idx, m) => ({
+        t: stopPositions[m],
+        passIndex: idx,
+        inkId: inkIds[idx],
+        color: stackColors[idx],
+      }));
+      pairs.sort((a, b) => a.t - b.t);
+
+      stops = pairs.map((pair, idx) => {
+        const colorSrc = roll.reversed ? pairs[pairs.length - 1 - idx].color : pair.color;
+        return {
+          t: pair.t,
+          r: colorSrc.r,
+          g: colorSrc.g,
+          b: colorSrc.b,
+        };
+      });
+
+      const orderedForBands = roll.reversed ? [...pairs].reverse() : pairs;
+      bands = orderedForBands.map((pair, idx) => {
+        const start = idx / orderedForBands.length;
+        const end = (idx + 1) / orderedForBands.length;
+        return {
+          inkId: pair.inkId,
+          passIndex: pair.passIndex,
+          widthShare: end - start,
+          start,
+          end,
+          center: (start + end) / 2,
+        };
+      });
     }
-
-    // Build color stops (sorted by position, then reversed if requested)
-    const pairs = memberIndices.map((idx, m) => ({
-      t: stopPositions[m],
-      color: stackColors[idx],
-    }));
-    pairs.sort((a, b) => a.t - b.t);
-
-    const stops: GradientStop[] = pairs.map((pair, idx) => {
-      const colorSrc = roll.reversed ? pairs[pairs.length - 1 - idx].color : pair.color;
-      return {
-        t: pair.t,
-        r: colorSrc.r,
-        g: colorSrc.g,
-        b: colorSrc.b,
-      };
-    });
 
     const { lutR, lutG, lutB } = buildRainbowRollLut(stops, roll.colorSpace);
 
@@ -529,6 +762,8 @@ export const compileRainbowRolls = (params: {
     compiled.push({
       id: roll.id,
       memberIndices,
+      bands,
+      stops,
       lutR,
       lutG,
       lutB,
@@ -555,15 +790,24 @@ export const remapRainbowRolls = (
 
   for (const roll of rolls) {
     const mappedIds: string[] = [];
+    let nextBandWeights: Record<string, number> | undefined;
     for (const oldId of roll.inkIds) {
       const mapped = idMap.get(oldId);
       if (mapped && !claimed.has(mapped) && !mappedIds.includes(mapped)) {
         mappedIds.push(mapped);
+        if (roll.bandWeights && typeof roll.bandWeights[oldId] === 'number') {
+          if (!nextBandWeights) nextBandWeights = {};
+          nextBandWeights[mapped] = roll.bandWeights[oldId];
+        }
       }
     }
     if (mappedIds.length >= 2) {
       for (const id of mappedIds) claimed.add(id);
-      nextRolls.push({ ...roll, inkIds: mappedIds });
+      nextRolls.push({
+        ...roll,
+        inkIds: mappedIds,
+        ...(nextBandWeights ? { bandWeights: nextBandWeights } : { bandWeights: undefined }),
+      });
     } else {
       droppedCount++;
     }
@@ -603,6 +847,41 @@ export const buildCssGradientPreview = (
   return `linear-gradient(${normalizeAngle(angleDeg)}deg${spaceVar}, ${stops})`;
 };
 
+/** Build a CSS linear-gradient string from explicit positioned `GradientStop[]`. */
+export const buildCssGradientPreviewFromStops = (
+  stops: GradientStop[],
+  angleDeg: number = 90,
+  colorSpace: GradientColorSpace = 'oklab'
+): string => {
+  if (stops.length === 0) return 'transparent';
+  if (stops.length === 1) return rgbToHex(stops[0].r, stops[0].g, stops[0].b);
+  const spaceVar =
+    colorSpace === 'oklab'
+      ? ' var(--in-oklab)'
+      : colorSpace === 'lab'
+      ? ' var(--in-lab)'
+      : '';
+  const formatted = stops
+    .map((s) => `${rgbToHex(s.r, s.g, s.b)} ${(clamp01(s.t) * 100).toFixed(1)}%`)
+    .join(', ');
+  return `linear-gradient(${normalizeAngle(angleDeg)}deg${spaceVar}, ${formatted})`;
+};
+
+const bandWeightsEqual = (
+  a?: Record<string, number>,
+  b?: Record<string, number>
+): boolean => {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+};
+
 /** Equality check for snapshot history comparison. */
 export const rainbowRollsEqual = (a: RainbowRoll[], b: RainbowRoll[]): boolean => {
   if (a === b) return true;
@@ -617,6 +896,9 @@ export const rainbowRollsEqual = (a: RainbowRoll[], b: RainbowRoll[]): boolean =
       ra.boundsMode !== rb.boundsMode ||
       ra.stopSpacing !== rb.stopSpacing ||
       ra.reversed !== rb.reversed ||
+      (ra.blendSoftness ?? DEFAULT_BLEND_SOFTNESS) !==
+        (rb.blendSoftness ?? DEFAULT_BLEND_SOFTNESS) ||
+      !bandWeightsEqual(ra.bandWeights, rb.bandWeights) ||
       ra.inkIds.length !== rb.inkIds.length
     ) {
       return false;

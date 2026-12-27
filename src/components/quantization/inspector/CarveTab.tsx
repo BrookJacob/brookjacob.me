@@ -8,7 +8,12 @@
 import { useMemo, type FC } from 'react';
 import type { AdjacentContrastPair } from '../../../lib/labels';
 import { REACH_ERROR_WARNING_DELTA_E } from '../../../lib/overprint';
-import { buildCssGradientPreview, formatPassRangeLabel } from '../../../lib/rainbowRoll';
+import {
+  buildCssGradientPreview,
+  buildCssGradientPreviewFromStops,
+  formatPassRangeLabel,
+  type CompiledRainbowRoll,
+} from '../../../lib/rainbowRoll';
 import { useStudio } from '../state/useStudio';
 import { InsightsPanel } from '../InsightsPanel';
 import { ContrastPanel, getPairKey } from '../ContrastPanel';
@@ -18,11 +23,15 @@ import { IconCheck, IconCopy } from '../../studios/shared/StudioIcons';
 export const CarveTab: FC = () => {
   const { snapshot, ui, worker, paint, analysis, io } = useStudio();
   const { rainbowRolls } = snapshot;
-  const { inks, swatches, overprintPlan } = worker;
+  const { inks, swatches, overprintPlan, compiledRainbowRolls } = worker;
 
   const passRollMap = useMemo(() => {
     const idToIdx = new Map<string, number>();
     inks.forEach((ink, i) => idToIdx.set(ink.id, i));
+    const compiledById = new Map<string, CompiledRainbowRoll>();
+    if (compiledRainbowRolls) {
+      for (const c of compiledRainbowRolls.rolls) compiledById.set(c.id, c);
+    }
     const map = new Map<number, { label: string; angle: number; gradientCss: string }>();
     for (const roll of rainbowRolls) {
       const indices = roll.inkIds
@@ -33,15 +42,19 @@ export const CarveTab: FC = () => {
       const colors = indices.map((i) => ({
         hex: overprintPlan?.stack[i]?.hex ?? swatches[i].hex,
       }));
+      const compiled = compiledById.get(roll.id);
       const entry = {
         label: formatPassRangeLabel(indices),
         angle: roll.angle,
-        gradientCss: buildCssGradientPreview(colors, 90, roll.reversed, roll.colorSpace),
+        gradientCss:
+          compiled && compiled.stops.length > 0
+            ? buildCssGradientPreviewFromStops(compiled.stops, 90, roll.colorSpace)
+            : buildCssGradientPreview(colors, 90, roll.reversed, roll.colorSpace),
       };
       for (const idx of indices) map.set(idx, entry);
     }
     return map;
-  }, [inks, overprintPlan, rainbowRolls, swatches]);
+  }, [compiledRainbowRolls, inks, overprintPlan, rainbowRolls, swatches]);
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-5">

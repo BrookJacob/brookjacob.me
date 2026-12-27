@@ -21,6 +21,7 @@ import {
 import {
   composeFinalLabels,
   computeInkCoverage,
+  PAPER_EDIT_VALUE,
   remapEditLayer,
   type DirtyRect,
 } from '../lib/labels';
@@ -206,22 +207,33 @@ export const renderLutToCanvas = (
         const i = p * 4;
         const baseP = baseRow + (is2x ? x >> 1 : x);
         const editVal = hasEdits ? editLayer![baseP] : 0;
-        const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[p];
-        let r = lutR[idx];
-        let g = lutG[idx];
-        let b = lutB[idx];
+        const isPaper = editVal === PAPER_EDIT_VALUE;
+        let r: number;
+        let g: number;
+        let b: number;
 
-        if (hasRolls && rolls && passToRoll) {
-          const tIdx = targetMap[idx];
-          if (tIdx >= 0 && tIdx < passToRoll.length) {
-            const rollIdx = passToRoll[tIdx];
-            if (rollIdx >= 0) {
-              const roll = rolls[rollIdx];
-              const rawT = x * roll.dx + y * roll.dy + roll.offset;
-              const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
-              r = roll.lutR[ti];
-              g = roll.lutG[ti];
-              b = roll.lutB[ti];
+        if (isPaper) {
+          r = plan.paper.r;
+          g = plan.paper.g;
+          b = plan.paper.b;
+        } else {
+          const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[p];
+          r = lutR[idx];
+          g = lutG[idx];
+          b = lutB[idx];
+
+          if (hasRolls && rolls && passToRoll) {
+            const tIdx = targetMap[idx];
+            if (tIdx >= 0 && tIdx < passToRoll.length) {
+              const rollIdx = passToRoll[tIdx];
+              if (rollIdx >= 0) {
+                const roll = rolls[rollIdx];
+                const rawT = x * roll.dx + y * roll.dy + roll.offset;
+                const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
+                r = roll.lutR[ti];
+                g = roll.lutG[ti];
+                b = roll.lutB[ti];
+              }
             }
           }
         }
@@ -316,22 +328,33 @@ export const renderDirtyRectToCanvas = (
       const x = x0 + dx;
       const baseP = baseRow + (is2x ? x >> 1 : x);
       const editVal = editLayer ? editLayer[baseP] : 0;
-      const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[srcRow + x];
-      let r = lutR[idx];
-      let g = lutG[idx];
-      let b = lutB[idx];
+      const isPaper = editVal === PAPER_EDIT_VALUE;
+      let r: number;
+      let g: number;
+      let b: number;
 
-      if (hasRolls && rolls && passToRoll) {
-        const tIdx = targetMap[idx];
-        if (tIdx >= 0 && tIdx < passToRoll.length) {
-          const rollIdx = passToRoll[tIdx];
-          if (rollIdx >= 0) {
-            const roll = rolls[rollIdx];
-            const rawT = x * roll.dx + y * roll.dy + roll.offset;
-            const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
-            r = roll.lutR[ti];
-            g = roll.lutG[ti];
-            b = roll.lutB[ti];
+      if (isPaper) {
+        r = plan.paper.r;
+        g = plan.paper.g;
+        b = plan.paper.b;
+      } else {
+        const idx = editVal > 0 && editVal - 1 < k ? editVal - 1 : indices[srcRow + x];
+        r = lutR[idx];
+        g = lutG[idx];
+        b = lutB[idx];
+
+        if (hasRolls && rolls && passToRoll) {
+          const tIdx = targetMap[idx];
+          if (tIdx >= 0 && tIdx < passToRoll.length) {
+            const rollIdx = passToRoll[tIdx];
+            if (rollIdx >= 0) {
+              const roll = rolls[rollIdx];
+              const rawT = x * roll.dx + y * roll.dy + roll.offset;
+              const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
+              r = roll.lutR[ti];
+              g = roll.lutG[ti];
+              b = roll.lutB[ti];
+            }
           }
         }
       }
@@ -393,6 +416,9 @@ export const useQuantizationWorker = ({
 }: UseQuantizationWorkerParams) => {
   const [inks, setInks] = useState<Ink[]>([]);
   const [overprintPlan, setOverprintPlan] = useState<OverprintPlan | null>(null);
+  const [compiledRainbowRolls, setCompiledRainbowRolls] = useState<
+    CompiledRainbowRollSet | undefined
+  >(undefined);
   const [smoothingStats, setSmoothingStats] = useState<SmoothingStats | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [hasOutput, setHasOutput] = useState<boolean>(false);
@@ -509,6 +535,7 @@ export const useQuantizationWorker = ({
             })
           : undefined;
       compiledRainbowRollsRef.current = compiledRolls;
+      setCompiledRainbowRolls(compiledRolls);
 
       let hiddenMask: Uint8Array | undefined;
       if (hiddenIds && hiddenIds.size > 0 && activeInks.length > 0) {
@@ -628,7 +655,10 @@ export const useQuantizationWorker = ({
           }
     );
     setRevision((r) => r + 1);
-  }, []);
+    if (rainbowRollsRef.current && rainbowRollsRef.current.length > 0) {
+      renderPassOutput(cache, activeInks);
+    }
+  }, [renderPassOutput]);
 
   // Reconcile new palette with previous overrides & edits using remapByNearestColor
   const reconcileInksAndEdits = useCallback(
@@ -1236,7 +1266,9 @@ export const useQuantizationWorker = ({
       const nextEdits = new Uint8Array(editLayerRef.current.length);
       for (let p = 0; p < editLayerRef.current.length; p++) {
         const e = editLayerRef.current[p];
-        if (e > 0) {
+        if (e === PAPER_EDIT_VALUE) {
+          nextEdits[p] = PAPER_EDIT_VALUE;
+        } else if (e > 0) {
           nextEdits[p] = oldToNew[e - 1] + 1;
         }
       }
@@ -1470,6 +1502,7 @@ export const useQuantizationWorker = ({
     swatches: enrichedSwatches,
     overprintPlan,
     overprintPlanRef,
+    compiledRainbowRolls,
     smoothingStats,
     isProcessing,
     setIsProcessing,

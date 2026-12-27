@@ -5,7 +5,7 @@
 import { rgbToHex, type ColorSwatch } from '../../../lib/colorMath';
 import type { Ink } from '../../../lib/color';
 import type { OverprintPlan } from '../../../lib/overprint';
-import { formatPassRangeLabel, type RainbowRoll } from '../../../lib/rainbowRoll';
+import { DEFAULT_BLEND_SOFTNESS, formatPassRangeLabel, type RainbowRoll } from '../../../lib/rainbowRoll';
 import type { ImageCoord } from '../../../lib/viewport';
 import type { StudioSettings } from '../studioSettings';
 
@@ -56,8 +56,12 @@ export const buildCarvingScriptText = (
       (overprintPlan?.inks[i]?.hex ?? swatches[i].inkHex ?? swatches[i].hex).toUpperCase()
     );
     const orderedHexes = roll.reversed ? [...hexes].reverse() : hexes;
+    const modeTag =
+      roll.stopSpacing === 'bands'
+        ? ` · Bands (${Math.round(roll.blendSoftness ?? DEFAULT_BLEND_SOFTNESS)}% blend)`
+        : '';
     rollNotes.push(
-      `Rainbow Roll (${formatPassRangeLabel(indices)} · ${roll.angle}° · ${roll.colorSpace.toUpperCase()}): ${orderedHexes.join(' → ')}`
+      `Rainbow Roll (${formatPassRangeLabel(indices)} · ${roll.angle}° · ${roll.colorSpace.toUpperCase()}${modeTag}): ${orderedHexes.join(' → ')}`
     );
     for (const idx of indices) {
       passRollMap.set(idx, { roll, indices });
