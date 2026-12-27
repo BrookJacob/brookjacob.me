@@ -40,13 +40,20 @@ const resendApiKeySecret = defineSecret('RESEND_API_KEY');
 const resendFromEmailSecret = defineSecret('RESEND_FROM_EMAIL');
 const googlePhotosOwnerEmailSecret = defineSecret('GOOGLE_PHOTOS_OWNER_EMAIL');
 
+// Dedicated least-privilege runtime service accounts per function group
+const HYGRAPH_SYNC_SA = 'fn-hygraph-sync@brookjacob-6aa1b.iam.gserviceaccount.com';
+const SITE_PUBLIC_SA = 'fn-site-public@brookjacob-6aa1b.iam.gserviceaccount.com';
+const GOOGLE_PHOTOS_SA = 'fn-google-photos@brookjacob-6aa1b.iam.gserviceaccount.com';
+
 const GITHUB_REPO = process.env.GITHUB_REPO || 'BrookJacob/brookjacob.me';
 const HYGRAPH_ENDPOINT = process.env.HYGRAPH_ENDPOINT || 'https://us-west-2.cdn.hygraph.com/content/cmleb20kj014707w90z5k39wb/master';
 
 /**
  * Hygraph Deploy Webhook Relay Function
  */
-exports.hygraphDeployWebhook = onRequest({ secrets: [githubPatSecret] }, async (req, res) => {
+exports.hygraphDeployWebhook = onRequest(
+  { secrets: [githubPatSecret], serviceAccount: HYGRAPH_SYNC_SA },
+  async (req, res) => {
   if (req.method !== 'POST') {
     logger.warn('Deploy Webhook received non-POST request:', req.method);
     res.status(405).send('Method Not Allowed');
@@ -248,7 +255,9 @@ async function updateHygraphAssetBlurhash(assetId, blurhash, token) {
 /**
  * Hygraph BlurHash Generator Webhook Function with Secret Manager Integration & Recursion Guard
  */
-exports.hygraphBlurhashWebhook = onRequest({ secrets: [hygraphTokenSecret] }, async (req, res) => {
+exports.hygraphBlurhashWebhook = onRequest(
+  { secrets: [hygraphTokenSecret], serviceAccount: HYGRAPH_SYNC_SA },
+  async (req, res) => {
   if (req.method !== 'POST') {
     logger.warn('Blurhash Webhook received non-POST request:', req.method);
     res.status(405).send('Method Not Allowed');
@@ -396,7 +405,13 @@ function escapeHtml(value) {
  * Callable function for multi-subdomain contact message submissions.
  * Validates, sanitizes payload, enforces App Check security, and writes to `contact_messages`.
  */
-exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEmailSecret], cors: ALLOWED_ORIGINS }, async (request) => {
+exports.submitContactForm = onCall(
+  {
+    secrets: [resendApiKeySecret, resendFromEmailSecret],
+    cors: ALLOWED_ORIGINS,
+    serviceAccount: SITE_PUBLIC_SA,
+  },
+  async (request) => {
   // 1. Security Check: Enforce App Check verification
   if (!request.app) {
     logger.warn('submitContactForm rejected: Missing App Check context');
@@ -691,7 +706,9 @@ exports.submitContactForm = onCall({ secrets: [resendApiKeySecret, resendFromEma
  * Enforces App Check and Anonymous Auth, checks for duplicate votes via transaction,
  * and atomically increments vote count for 'want_print' votes.
  */
-exports.castVote = onCall({ cors: ALLOWED_ORIGINS }, async (request) => {
+exports.castVote = onCall(
+  { cors: ALLOWED_ORIGINS, serviceAccount: SITE_PUBLIC_SA },
+  async (request) => {
   // 1. Security Check: Enforce App Check
   if (!request.app) {
     logger.warn('castVote rejected: Missing App Check context');
@@ -850,7 +867,11 @@ async function authenticateOwnerHttpRequest(req, res, ownerEmail) {
  *   - deleteSession
  */
 exports.googlePhotosPicker = onCall(
-  { secrets: [googlePhotosOwnerEmailSecret], cors: ALLOWED_ORIGINS },
+  {
+    secrets: [googlePhotosOwnerEmailSecret],
+    cors: ALLOWED_ORIGINS,
+    serviceAccount: GOOGLE_PHOTOS_SA,
+  },
   async (request) => {
     const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
     const check = verifyOwnerIdentity({
@@ -907,7 +928,12 @@ exports.googlePhotosPicker = onCall(
  * to avoid browser CORS blocks and JSON base64 bloat.
  */
 exports.googlePhotosFetchMedia = onRequest(
-  { secrets: [googlePhotosOwnerEmailSecret], memory: '512MiB', timeoutSeconds: 60 },
+  {
+    secrets: [googlePhotosOwnerEmailSecret],
+    serviceAccount: GOOGLE_PHOTOS_SA,
+    memory: '512MiB',
+    timeoutSeconds: 60,
+  },
   async (req, res) => {
     const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
     const owner = await authenticateOwnerHttpRequest(req, res, ownerEmail);
@@ -943,7 +969,12 @@ exports.googlePhotosFetchMedia = onRequest(
  * using photoslibrary.appendonly and organizes them into an app-created album.
  */
 exports.googlePhotosExportMedia = onRequest(
-  { secrets: [googlePhotosOwnerEmailSecret], memory: '512MiB', timeoutSeconds: 60 },
+  {
+    secrets: [googlePhotosOwnerEmailSecret],
+    serviceAccount: GOOGLE_PHOTOS_SA,
+    memory: '512MiB',
+    timeoutSeconds: 60,
+  },
   async (req, res) => {
     const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
     const owner = await authenticateOwnerHttpRequest(req, res, ownerEmail);
