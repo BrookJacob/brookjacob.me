@@ -11,18 +11,22 @@ import * as Tabs from '@radix-ui/react-tabs';
 import { useStudio } from '../state/useStudio';
 import { buildCarvingScriptText } from '../state/studioFileUtils';
 import { IconCheck, IconClose, IconCopy, IconExport, IconUpload } from '../../studios/shared/StudioIcons';
+import { GooglePhotosExportButton } from '../../studios/shared/GooglePhotosExportButton';
 
 const TAB_TRIGGER_CLS =
   'min-h-[36px] px-3 py-2 text-xs font-semibold border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';
 
 export const ExportDialog: FC = () => {
   const { refs, snapshot, passes, ui, image, worker, io } = useStudio();
-  const { settings, isMirrored, pinnedColors } = snapshot;
-  const { swatches, overprintPlan, hasOutput, isProcessing, imageSize } = worker;
+  const { settings, isMirrored, pinnedColors, rainbowRolls } = snapshot;
+  const { inks, swatches, overprintPlan, hasOutput, isProcessing, imageSize } = worker;
 
   const scriptPreview = useMemo(
-    () => (swatches.length > 0 ? buildCarvingScriptText(swatches, overprintPlan, settings) : ''),
-    [swatches, overprintPlan, settings]
+    () =>
+      swatches.length > 0
+        ? buildCarvingScriptText(swatches, overprintPlan, settings, rainbowRolls, inks)
+        : '',
+    [swatches, overprintPlan, settings, rainbowRolls, inks]
   );
 
   const passLabel = `Pass 1–${passes.currentStep} of ${passes.totalPasses}`;
@@ -134,6 +138,11 @@ export const ExportDialog: FC = () => {
                   </>
                 )}
               </button>
+
+              <GooglePhotosExportButton
+                disabled={!hasOutput || isProcessing}
+                getExportPayload={io.buildOutputPngPayload}
+              />
             </Tabs.Content>
 
             {/* 2. Palette */}

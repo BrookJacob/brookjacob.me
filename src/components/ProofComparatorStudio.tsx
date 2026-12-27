@@ -52,6 +52,8 @@ import {
 import { rgbToHex } from '../lib/colorMath';
 import type { ProofWorkerRequest, ProofWorkerResponse } from '../workers/proofComparator.worker';
 import {
+  GooglePhotosExportButton,
+  GooglePhotosImportButton,
   IconExport,
   IconUpload,
   IconWarn,
@@ -535,10 +537,8 @@ export const ProofComparatorStudio: FC = () => {
     return aligned;
   };
 
-  const handleScanUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file || !project) return;
+  const ingestProofScanFile = async (file: File) => {
+    if (!project) return;
     setErrorMsg(null);
     try {
       const decoded = await loadScanFile(file, 1400);
@@ -557,13 +557,23 @@ export const ProofComparatorStudio: FC = () => {
         alignedRgba,
       };
       decoded.dispose();
-      setScans((prev) => [...prev, entry]);
-      setSelectedScanIdx(scans.length);
+      setScans((prev) => {
+        const next = [...prev, entry];
+        setSelectedScanIdx(next.length - 1);
+        return next;
+      });
       setHeatmapOpacity(55);
       notify(`Aligned proof scan "${entry.fileName}". Drag fade sliders to inspect ΔE heatmap.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to decode proof scan.');
     }
+  };
+
+  const handleScanUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await ingestProofScanFile(file);
   };
 
   const handleGenerateSyntheticProof = () => {
@@ -714,15 +724,27 @@ export const ProofComparatorStudio: FC = () => {
     return c;
   };
 
+  const buildReportPngPayload = async () => {
+    const canvas = buildReportCanvas();
+    if (!canvas || !project) return null;
+    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
+    if (!blob) return null;
+    return {
+      blob,
+      fileName: `proof-report-pass-${activePass}.png`,
+      description: `Reduction Proof Comparator · ${project.name} · Pass ${activePass} comparison report`,
+    };
+  };
+
   const handleExportReport = async (format: 'png' | 'pdf') => {
     const canvas = buildReportCanvas();
     if (!canvas || !project) return;
     if (format === 'png') {
-      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, 'image/png'));
-      if (blob) {
+      const payload = await buildReportPngPayload();
+      if (payload) {
         const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = `proof-report-pass-${activePass}.png`;
+        link.href = URL.createObjectURL(payload.blob);
+        link.download = payload.fileName;
         link.click();
         setTimeout(() => URL.revokeObjectURL(link.href), 4000);
         notify('Exported comparison report (.png).');
@@ -816,7 +838,14 @@ export const ProofComparatorStudio: FC = () => {
                   Add Proof Scan (Pass {activePass})
                 </button>
                 <input ref={scanFileRef} type="file" accept="image/*" onChange={(e) => void handleScanUpload(e)} className="hidden" />
-                <div className="ml-auto flex items-center gap-2">
+                <GooglePhotosImportButton
+                  variant="compact"
+                  label={`Import Proof (Pass ${activePass})`}
+                  className="min-h-[36px] px-3 py-1.5 font-semibold"
+                  onSelectFile={ingestProofScanFile}
+                  onError={(msg) => setErrorMsg(msg)}
+                />
+                <div className="ml-auto flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     disabled={!simRgba}
@@ -833,6 +862,14 @@ export const ProofComparatorStudio: FC = () => {
                   >
                     <IconExport className="w-3 h-3" /> Report PDF
                   </button>
+                  <GooglePhotosExportButton
+                    variant="compact"
+                    label="Save Report"
+                    disabled={!simRgba}
+                    getExportPayload={buildReportPngPayload}
+                    onSuccess={(res) => notify(`Saved ${res.fileName} to Google Photos (${res.albumTitle}).`)}
+                    onError={(msg) => notify(msg, 'error')}
+                  />
                 </div>
               </>
             )}

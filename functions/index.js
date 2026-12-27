@@ -21,12 +21,24 @@ if (!admin.apps.length) {
 const db = admin.firestore();
 
 const { Resend } = require('resend');
+const {
+  MAX_MEDIA_BYTES,
+  verifyOwnerIdentity,
+  isOriginAllowed,
+  createPickerSession,
+  getPickerSession,
+  listPickerMediaItems,
+  deletePickerSession,
+  fetchGoogleMediaBytes,
+  exportMediaToGooglePhotos,
+} = require('./googlePhotos');
 
 // Define Cloud Secret Manager secret references
 const githubPatSecret = defineSecret('GITHUB_PAT');
 const hygraphTokenSecret = defineSecret('HYGRAPH_PAT_TOKEN');
 const resendApiKeySecret = defineSecret('RESEND_API_KEY');
 const resendFromEmailSecret = defineSecret('RESEND_FROM_EMAIL');
+const googlePhotosOwnerEmailSecret = defineSecret('GOOGLE_PHOTOS_OWNER_EMAIL');
 
 const GITHUB_REPO = process.env.GITHUB_REPO || 'BrookJacob/brookjacob.me';
 const HYGRAPH_ENDPOINT = process.env.HYGRAPH_ENDPOINT || 'https://us-west-2.cdn.hygraph.com/content/cmleb20kj014707w90z5k39wb/master';
@@ -757,4 +769,234 @@ exports.castVote = onCall({ cors: ALLOWED_ORIGINS }, async (request) => {
     throw new HttpsError('internal', 'Unable to cast vote. Please try again later.');
   }
 });
+
+/**
+ * Shared CORS + Firebase ID Token + App Check + Owner Email verifier for HTTP onRequest endpoints.
+ */
+async function authenticateOwnerHttpRequest(req, res, ownerEmail) {
+  const origin = req.headers.origin;
+  if (origin && isOriginAllowed(origin, ALLOWED_ORIGINS)) {
+    res.set('Access-Control-Allow-Origin', origin);
+    res.set('Vary', 'Origin');
+  }
+  res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
+  res.set(
+    'Access-Control-Allow-Headers',
+    'Authorization, Content-Type, X-Firebase-AppCheck, X-Google-Access-Token, X-File-Name, X-Description, X-Album-Title'
+  );
+  res.set('Access-Control-Max-Age', '3600');
+
+  if (req.method === 'OPTIONS') {
+    res.status(204).send('');
+    return null;
+  }
+
+  if (origin && !isOriginAllowed(origin, ALLOWED_ORIGINS)) {
+    res.status(403).json({ error: 'Origin not allowed.' });
+    return null;
+  }
+
+  if (req.method !== 'POST') {
+    res.status(405).json({ error: 'Method Not Allowed' });
+    return null;
+  }
+
+  // 1. Verify App Check token
+  const appCheckToken = req.header('X-Firebase-AppCheck') || '';
+  let appCheckPresent = false;
+  if (appCheckToken) {
+    try {
+      await admin.appCheck().verifyToken(appCheckToken);
+      appCheckPresent = true;
+    } catch (err) {
+      logger.warn('Google Photos HTTP request rejected: Invalid App Check token', err?.message);
+    }
+  }
+
+  // 2. Verify Firebase Auth ID token
+  const authHeader = req.header('Authorization') || '';
+  const idToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  let decodedAuthToken = null;
+  if (idToken) {
+    try {
+      decodedAuthToken = await admin.auth().verifyIdToken(idToken);
+    } catch (err) {
+      logger.warn('Google Photos HTTP request rejected: Invalid Firebase ID token', err?.message);
+    }
+  }
+
+  // 3. Enforce owner identity
+  const check = verifyOwnerIdentity({
+    authToken: decodedAuthToken,
+    appCheckPresent,
+    ownerEmail,
+  });
+  if (!check.ok) {
+    res.status(check.status).json({ error: check.message, code: check.code });
+    return null;
+  }
+
+  return check;
+}
+
+/**
+ * 3. googlePhotosPicker Cloud Function (Callable)
+ *
+ * Owner-only JSON bridge for Google Photos Picker API session management:
+ *   - verifyOwner
+ *   - createSession
+ *   - getSession
+ *   - listItems
+ *   - deleteSession
+ */
+exports.googlePhotosPicker = onCall(
+  { secrets: [googlePhotosOwnerEmailSecret], cors: ALLOWED_ORIGINS },
+  async (request) => {
+    const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
+    const check = verifyOwnerIdentity({
+      authToken: request.auth?.token || null,
+      appCheckPresent: Boolean(request.app),
+      ownerEmail,
+    });
+
+    if (!check.ok) {
+      logger.warn('googlePhotosPicker rejected:', { code: check.code, reason: check.message });
+      throw new HttpsError(check.code, check.message);
+    }
+
+    const { action, googleAccessToken, sessionId, maxItemCount, pageSize, pageToken } =
+      request.data || {};
+
+    if (action === 'verifyOwner') {
+      return { verified: true, email: check.email };
+    }
+
+    try {
+      switch (action) {
+        case 'createSession':
+          return await createPickerSession(googleAccessToken, maxItemCount);
+        case 'getSession':
+          return await getPickerSession(googleAccessToken, sessionId);
+        case 'listItems':
+          return await listPickerMediaItems(googleAccessToken, sessionId, pageSize, pageToken);
+        case 'deleteSession':
+          return await deletePickerSession(googleAccessToken, sessionId);
+        default:
+          throw new HttpsError('invalid-argument', `Unsupported picker action: ${String(action)}`);
+      }
+    } catch (error) {
+      if (error instanceof HttpsError) throw error;
+      logger.error(`googlePhotosPicker (${action}) failed:`, error?.message);
+      const status = error?.httpStatus;
+      if (status === 401 || status === 403) {
+        throw new HttpsError('unauthenticated', error.message || 'Google Photos authorization expired.');
+      }
+      if (status === 400 || status === 404) {
+        throw new HttpsError('invalid-argument', error.message || 'Invalid Picker request.');
+      }
+      throw new HttpsError('internal', error?.message || 'Google Photos Picker request failed.');
+    }
+  }
+);
+
+/**
+ * 4. googlePhotosFetchMedia Cloud Function (HTTP Binary Proxy)
+ *
+ * Owner-only binary proxy that fetches a picked Google Photos media item's bytes
+ * from an allowlisted *.googleusercontent.com baseUrl and streams raw image bytes back
+ * to avoid browser CORS blocks and JSON base64 bloat.
+ */
+exports.googlePhotosFetchMedia = onRequest(
+  { secrets: [googlePhotosOwnerEmailSecret], memory: '512MiB', timeoutSeconds: 60 },
+  async (req, res) => {
+    const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
+    const owner = await authenticateOwnerHttpRequest(req, res, ownerEmail);
+    if (!owner) return;
+
+    try {
+      const googleAccessToken = req.header('X-Google-Access-Token') || '';
+      const { baseUrl, sizeSuffix } = req.body || {};
+
+      const { buffer, contentType } = await fetchGoogleMediaBytes(
+        googleAccessToken,
+        baseUrl,
+        sizeSuffix || '=w4096-h4096'
+      );
+
+      res.set('Content-Type', contentType);
+      res.set('Cache-Control', 'no-store');
+      res.status(200).send(buffer);
+    } catch (error) {
+      logger.error('googlePhotosFetchMedia failed:', error?.message);
+      const status = error?.httpStatus || 400;
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: error?.message || 'Failed to download Google Photos media.',
+      });
+    }
+  }
+);
+
+/**
+ * 5. googlePhotosExportMedia Cloud Function (HTTP Binary Upload)
+ *
+ * Owner-only endpoint that uploads raw PNG/JPEG studio exports to Google Photos
+ * using photoslibrary.appendonly and organizes them into an app-created album.
+ */
+exports.googlePhotosExportMedia = onRequest(
+  { secrets: [googlePhotosOwnerEmailSecret], memory: '512MiB', timeoutSeconds: 60 },
+  async (req, res) => {
+    const ownerEmail = (googlePhotosOwnerEmailSecret.value() || process.env.GOOGLE_PHOTOS_OWNER_EMAIL || '').trim();
+    const owner = await authenticateOwnerHttpRequest(req, res, ownerEmail);
+    if (!owner) return;
+
+    try {
+      const googleAccessToken = req.header('X-Google-Access-Token') || '';
+      const mimeType = (req.header('Content-Type') || 'image/png').split(';')[0].trim();
+      const fileName = decodeURIComponent(req.header('X-File-Name') || 'studio-export.png');
+      const description = decodeURIComponent(req.header('X-Description') || '');
+      const albumTitle = decodeURIComponent(req.header('X-Album-Title') || '');
+
+      const buffer = Buffer.isBuffer(req.rawBody)
+        ? req.rawBody
+        : Buffer.isBuffer(req.body)
+          ? req.body
+          : Buffer.alloc(0);
+
+      if (buffer.byteLength === 0) {
+        res.status(400).json({ error: 'No image bytes received.' });
+        return;
+      }
+      if (buffer.byteLength > MAX_MEDIA_BYTES) {
+        res.status(413).json({ error: 'Image exceeds the 25 MB upload limit.' });
+        return;
+      }
+
+      const result = await exportMediaToGooglePhotos(db, googleAccessToken, {
+        buffer,
+        mimeType,
+        fileName,
+        description,
+        albumTitle,
+      });
+
+      logger.info('googlePhotosExportMedia succeeded:', {
+        owner: owner.email,
+        albumTitle: result.albumTitle,
+        fileName: result.fileName,
+        bytes: buffer.byteLength,
+      });
+
+      res.status(200).json({
+        success: true,
+        ...result,
+      });
+    } catch (error) {
+      logger.error('googlePhotosExportMedia failed:', error?.message);
+      const status = error?.httpStatus || 500;
+      res.status(status >= 400 && status < 600 ? status : 500).json({
+        error: error?.message || 'Failed to export image to Google Photos.',
+      });
+    }
+  }
+);
 

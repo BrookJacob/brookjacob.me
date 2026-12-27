@@ -5,9 +5,10 @@
  * (InsightsPanel + ContrastPanel) at the top with the step-by-step carving
  * script below (including a one-click Copy button).
  */
-import type { FC } from 'react';
+import { useMemo, type FC } from 'react';
 import type { AdjacentContrastPair } from '../../../lib/labels';
 import { REACH_ERROR_WARNING_DELTA_E } from '../../../lib/overprint';
+import { buildCssGradientPreview, formatPassRangeLabel } from '../../../lib/rainbowRoll';
 import { useStudio } from '../state/useStudio';
 import { InsightsPanel } from '../InsightsPanel';
 import { ContrastPanel, getPairKey } from '../ContrastPanel';
@@ -15,8 +16,32 @@ import { HelpTip } from '../HelpTip';
 import { IconCheck, IconCopy } from '../../studios/shared/StudioIcons';
 
 export const CarveTab: FC = () => {
-  const { ui, worker, paint, analysis, io } = useStudio();
+  const { snapshot, ui, worker, paint, analysis, io } = useStudio();
+  const { rainbowRolls } = snapshot;
   const { inks, swatches, overprintPlan } = worker;
+
+  const passRollMap = useMemo(() => {
+    const idToIdx = new Map<string, number>();
+    inks.forEach((ink, i) => idToIdx.set(ink.id, i));
+    const map = new Map<number, { label: string; angle: number; gradientCss: string }>();
+    for (const roll of rainbowRolls) {
+      const indices = roll.inkIds
+        .map((id) => idToIdx.get(id))
+        .filter((i): i is number => i !== undefined && i < swatches.length)
+        .sort((a, b) => a - b);
+      if (indices.length < 2) continue;
+      const colors = indices.map((i) => ({
+        hex: overprintPlan?.stack[i]?.hex ?? swatches[i].hex,
+      }));
+      const entry = {
+        label: formatPassRangeLabel(indices),
+        angle: roll.angle,
+        gradientCss: buildCssGradientPreview(colors, 90, roll.reversed, roll.colorSpace),
+      };
+      for (const idx of indices) map.set(idx, entry);
+    }
+    return map;
+  }, [inks, overprintPlan, rainbowRolls, swatches]);
 
   return (
     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-5">
@@ -107,6 +132,7 @@ export const CarveTab: FC = () => {
             const targetHex = swatch.hex.toUpperCase();
             const reachErr = overprintPlan?.reachError[idx] ?? 0;
             const isOverprintAdjusted = inkHex !== targetHex;
+            const rollInfo = passRollMap.get(idx);
 
             return (
               <li
@@ -118,6 +144,19 @@ export const CarveTab: FC = () => {
                     <strong className="font-mono text-paper-text dark:text-carbon-text">
                       Pass {swatch.inkPass} · {inkHex}
                     </strong>
+                    {rollInfo && (
+                      <span
+                        className="inline-flex items-center gap-1 text-[9px] font-mono uppercase px-1 rounded border border-paper-accent/40 dark:border-carbon-accent/40 bg-paper-accent/10 dark:bg-carbon-accent/15 text-paper-text dark:text-carbon-text"
+                        title={`Rainbow Roll: ${rollInfo.label} @ ${rollInfo.angle}°`}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className="w-2.5 h-1.5 rounded-[2px] border border-black/20"
+                          style={{ background: rollInfo.gradientCss, forcedColorAdjust: 'none' }}
+                        />
+                        <span>Roll {rollInfo.angle}°</span>
+                      </span>
+                    )}
                     {swatch.isPinned && (
                       <span className="text-[9px] font-mono uppercase px-1 rounded bg-paper-border/40 dark:bg-carbon-border/40 text-paper-muted dark:text-carbon-muted">
                         Pin

@@ -11,7 +11,7 @@
  * - Compact pass readout & Show All shortcut when scrubbed below top pass
  * - LayerRow list ordered from highest pass down to Pass 1 + Paper base row
  */
-import { useMemo, type FC } from 'react';
+import { useEffect, useMemo, useState, type FC } from 'react';
 import * as Toggle from '@radix-ui/react-toggle';
 import * as Popover from '@radix-ui/react-popover';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
@@ -21,11 +21,13 @@ import {
   isNeutralAdjustments,
 } from '../../../lib/color';
 import { NEAR_DUPLICATE_DELTA_E } from '../../../lib/colorMath';
+import { buildCssGradientPreview, formatPassRangeLabel } from '../../../lib/rainbowRoll';
 import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
 import { HelpTip } from '../HelpTip';
 import { LayerRow } from './LayerRow';
-import { IconMore, IconSliders } from '../../studios/shared/StudioIcons';
+import { RainbowRollCard, type RainbowRollMember } from './RainbowRollCard';
+import { IconGradient, IconMore, IconSliders } from '../../studios/shared/StudioIcons';
 import { PassTransport } from '../layout/PassTransport';
 
 export interface LayersTabProps {
@@ -37,11 +39,36 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
   const {
     settings,
     globalAdjustments,
+    rainbowRolls,
     handleGlobalAdjustmentsChange,
     handleSetInkOverride,
     handleResetAllInkOverrides,
+    handleCreateRainbowRoll,
+    handleUpdateRainbowRoll,
+    handleAutoDetectRainbowRollAngle,
+    handleRemoveRainbowRoll,
+    handleClearAllRainbowRolls,
   } = snapshot;
   const { inks, overprintPlan, smoothingStats, nearDuplicatePairs } = worker;
+
+  const [selectedInkIds, setSelectedInkIds] = useState<Set<string>>(() => new Set());
+  const [anchorIndex, setAnchorIndex] = useState<number | null>(null);
+  const [expandedRollId, setExpandedRollId] = useState<string | null>(null);
+
+  // Drop stale selected ink IDs when palette changes
+  useEffect(() => {
+    const validIds = new Set(inks.map((i) => i.id));
+    setSelectedInkIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [inks]);
 
   const hasGlobalChanges = !isNeutralAdjustments(globalAdjustments);
   const overrideCount = useMemo(
@@ -66,6 +93,107 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
       })),
     [inks, globalAdjustments]
   );
+
+  // Resolved active rainbow rolls + per-ink badge lookup
+  const { resolvedRolls, inkRollBadgeMap } = useMemo(() => {
+    const idToIdx = new Map<string, number>();
+    inks.forEach((ink, idx) => idToIdx.set(ink.id, idx));
+
+    const resolved: Array<{ roll: (typeof rainbowRolls)[number]; members: RainbowRollMember[] }> = [];
+    const badgeMap = new Map<string, { label: string; gradientCss: string }>();
+
+    for (const roll of rainbowRolls) {
+      const members: RainbowRollMember[] = [];
+      for (const id of roll.inkIds) {
+        const idx = idToIdx.get(id);
+        if (idx === undefined) continue;
+        const hex =
+          overprintPlan?.stack[idx]?.hex ??
+          getInkDisplayColor(inks[idx], globalAdjustments).hex;
+        members.push({ inkId: id, index: idx, hex });
+      }
+      members.sort((a, b) => a.index - b.index);
+      if (members.length < 2) continue;
+
+      resolved.push({ roll, members });
+      const label = `Rainbow Roll (${formatPassRangeLabel(members.map((m) => m.index))})`;
+      const gradientCss = buildCssGradientPreview(members, 90, roll.reversed, roll.colorSpace);
+      for (const m of members) {
+        badgeMap.set(m.inkId, { label, gradientCss });
+      }
+    }
+
+    return { resolvedRolls: resolved, inkRollBadgeMap: badgeMap };
+  }, [globalAdjustments, inks, overprintPlan, rainbowRolls]);
+
+  // Selected layers in ascending pass order for the inline Gradient action bar
+  const selectedMembers = useMemo(() => {
+    const list: Array<{ inkId: string; index: number; hex: string }> = [];
+    inks.forEach((ink, idx) => {
+      if (selectedInkIds.has(ink.id)) {
+        list.push({
+          inkId: ink.id,
+          index: idx,
+          hex:
+            overprintPlan?.stack[idx]?.hex ??
+            getInkDisplayColor(ink, globalAdjustments).hex,
+        });
+      }
+    });
+    return list;
+  }, [globalAdjustments, inks, overprintPlan, selectedInkIds]);
+
+  const isSelectionNonContiguous = useMemo(() => {
+    if (selectedMembers.length < 2) return false;
+    const minIdx = selectedMembers[0].index;
+    const maxIdx = selectedMembers[selectedMembers.length - 1].index;
+    return maxIdx - minIdx + 1 > selectedMembers.length;
+  }, [selectedMembers]);
+
+  const selectRangeBetween = (fromIdx: number, toIdx: number, additive: boolean) => {
+    const lo = Math.max(0, Math.min(fromIdx, toIdx));
+    const hi = Math.min(inks.length - 1, Math.max(fromIdx, toIdx));
+    setSelectedInkIds((prev) => {
+      const next = additive ? new Set(prev) : new Set<string>();
+      for (let i = lo; i <= hi; i++) {
+        const targetInk = inks[i];
+        if (targetInk) next.add(targetInk.id);
+      }
+      return next;
+    });
+  };
+
+  const handleToggleRowRangeSelect = (idx: number, shiftKey: boolean) => {
+    const ink = inks[idx];
+    if (!ink) return;
+    if (shiftKey && anchorIndex !== null) {
+      selectRangeBetween(anchorIndex, idx, true);
+      return;
+    }
+    setSelectedInkIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(ink.id)) next.delete(ink.id);
+      else next.add(ink.id);
+      return next;
+    });
+    setAnchorIndex(idx);
+  };
+
+  const handleCreateGradientFromSelection = () => {
+    if (selectedMembers.length < 2) return;
+    const createdId = handleCreateRainbowRoll(selectedMembers.map((m) => m.inkId));
+    if (createdId) {
+      setExpandedRollId(createdId);
+      setSelectedInkIds(new Set());
+    }
+  };
+
+  const handleFillSelectedRange = () => {
+    if (selectedMembers.length < 2) return;
+    const lo = selectedMembers[0].index;
+    const hi = selectedMembers[selectedMembers.length - 1].index;
+    selectRangeBetween(lo, hi, false);
+  };
 
   const paperHex = (overprintPlan?.paper.hex ?? settings.paperHex).toUpperCase();
 
@@ -233,6 +361,24 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
                   >
                     Sort passes by lightness
                   </DropdownMenu.Item>
+                  <DropdownMenu.Item
+                    disabled={inks.length < 2}
+                    onSelect={() => {
+                      setSelectedInkIds(new Set(inks.map((ink) => ink.id)));
+                      setAnchorIndex(0);
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg cursor-pointer text-paper-text dark:text-carbon-text hover:bg-paper-border/25 focus:bg-paper-border/25 focus:outline-none data-[disabled]:opacity-40 data-[disabled]:pointer-events-none"
+                  >
+                    Select all passes for gradient
+                  </DropdownMenu.Item>
+                  {resolvedRolls.length > 0 && (
+                    <DropdownMenu.Item
+                      onSelect={handleClearAllRainbowRolls}
+                      className="px-2.5 py-1.5 rounded-lg cursor-pointer text-red-700 dark:text-red-300 hover:bg-red-500/10 focus:bg-red-500/10 focus:outline-none"
+                    >
+                      Remove all gradients ({resolvedRolls.length})
+                    </DropdownMenu.Item>
+                  )}
                   {unusedCount > 0 && (
                     <DropdownMenu.Item
                       onSelect={worker.removeUnusedInks}
@@ -324,6 +470,77 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
         </div>
       </div>
 
+      {/* Inline Gradient Selection Action Bar */}
+      {selectedMembers.length >= 2 && (
+        <div
+          role="region"
+          aria-label="Create gradient from selected passes"
+          className="mx-2 mt-2 p-2.5 rounded-xl border border-paper-accent/55 dark:border-carbon-accent/55 bg-paper-accent/[0.07] dark:bg-carbon-accent/[0.1] space-y-2 shrink-0"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-paper-text dark:text-carbon-text">
+              <span>
+                {formatPassRangeLabel(selectedMembers.map((m) => m.index))} ({selectedMembers.length})
+              </span>
+              <HelpTip topic="rainbowRoll" />
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedInkIds(new Set())}
+              className="text-[10px] font-semibold text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:underline cursor-pointer"
+            >
+              Clear
+            </button>
+          </div>
+
+          <div
+            role="img"
+            aria-label={`Preview gradient across ${selectedMembers.length} selected passes`}
+            className="h-3 w-full rounded-md border border-black/25 shadow-2xs"
+            style={{
+              background: buildCssGradientPreview(selectedMembers, 90, false, 'oklab'),
+              forcedColorAdjust: 'none',
+            }}
+          />
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleCreateGradientFromSelection}
+              className="flex-1 min-h-[28px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-[11px] font-semibold hover:opacity-90 transition-opacity cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            >
+              <IconGradient className="w-3.5 h-3.5" />
+              <span>Create Gradient</span>
+            </button>
+            {isSelectionNonContiguous && (
+              <button
+                type="button"
+                onClick={handleFillSelectedRange}
+                title={`Select every pass from Pass ${selectedMembers[0].index + 1} through Pass ${selectedMembers[selectedMembers.length - 1].index + 1}`}
+                className="min-h-[28px] px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[10px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 cursor-pointer shrink-0"
+              >
+                Fill {selectedMembers[0].index + 1}–{selectedMembers[selectedMembers.length - 1].index + 1}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {selectedMembers.length === 1 && (
+        <div className="mx-2 mt-2 px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/20 text-[11px] text-paper-muted dark:text-carbon-muted flex items-center justify-between gap-2 shrink-0">
+          <span>
+            Pass {selectedMembers[0].index + 1} selected · Shift-click or check another pass for a gradient
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedInkIds(new Set())}
+            className="font-semibold text-paper-text dark:text-carbon-text hover:underline cursor-pointer shrink-0"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
       {/* Near-duplicate banner (only if present) */}
       {nearDuplicatePairs.length > 0 && (
         <div className="mx-2 mt-2 px-2.5 py-2 rounded-lg border border-amber-500/40 bg-amber-500/10 text-[11px] text-amber-900 dark:text-amber-200 flex items-center justify-between gap-2 shrink-0">
@@ -344,7 +561,41 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
       )}
 
       {/* Layer Stack (Last Pass on Top) */}
-      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-0.5">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
+        {/* Active Rainbow Rolls */}
+        {resolvedRolls.length > 0 && (
+          <div className="space-y-1.5 pb-1">
+            {resolvedRolls.map(({ roll, members }, rollIdx) => (
+              <RainbowRollCard
+                key={roll.id}
+                roll={roll}
+                rollNumber={rollIdx + 1}
+                members={members}
+                isExpanded={expandedRollId === roll.id}
+                onToggleExpand={() =>
+                  setExpandedRollId((prev) => (prev === roll.id ? null : roll.id))
+                }
+                onUpdate={(patch, coalesceKey) =>
+                  handleUpdateRainbowRoll(roll.id, patch, coalesceKey ?? null)
+                }
+                onAutoDetectAngle={() => handleAutoDetectRainbowRollAngle(roll.id)}
+                onRemove={() => {
+                  handleRemoveRainbowRoll(roll.id);
+                  if (expandedRollId === roll.id) setExpandedRollId(null);
+                }}
+                onRecolorMember={(inkId) => ui.setEditingStripInkId(inkId)}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Quiet discoverability hint when no gradient or selection is active */}
+        {resolvedRolls.length === 0 && selectedMembers.length === 0 && inks.length >= 2 && (
+          <p className="px-1.5 py-0.5 m-0 text-[10px] text-paper-muted dark:text-carbon-muted leading-snug">
+            Check or Shift-click 2+ passes to blend a rainbow roll gradient.
+          </p>
+        )}
+
         <div role="list" aria-label="Reduction ink layers (last pass on top)" className="space-y-0.5">
           {stackedIndices.map((idx) => {
             const ink = inks[idx];
@@ -371,6 +622,9 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
                 inkHex={inkHex}
                 coveragePct={coveragePct}
                 isSelected={paint.activeInkIndex === idx}
+                isRangeSelected={selectedInkIds.has(ink.id)}
+                hasAnyRangeSelection={selectedInkIds.size > 0}
+                rainbowRollBadge={inkRollBadgeMap.get(ink.id) ?? null}
                 isAboveStep={idx + 1 > passes.currentStep}
                 isHidden={isHidden}
                 isSolo={isSolo}
@@ -379,11 +633,20 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
                 similarPairs={similarPairs}
                 isPopoverOpen={ui.editingStripInkId === ink.id}
                 onPopoverOpenChange={(open) => ui.setEditingStripInkId(open ? ink.id : null)}
-                onSelect={() => {
+                onSelect={(shiftKey) => {
+                  if (shiftKey) {
+                    const start = anchorIndex ?? paint.activeInkIndex;
+                    if (anchorIndex === null) setAnchorIndex(start);
+                    selectRangeBetween(start, idx, false);
+                    return;
+                  }
                   passes.stopPlayPasses();
                   paint.setActiveInkIndex(idx);
                   passes.setCurrentStep(idx + 1);
+                  setAnchorIndex(idx);
+                  if (selectedInkIds.size > 0) setSelectedInkIds(new Set());
                 }}
+                onToggleRangeSelect={(shiftKey) => handleToggleRowRangeSelect(idx, shiftKey)}
                 onToggleHidden={() => passes.toggleInkHidden(ink.id)}
                 onToggleSolo={() => passes.toggleInkSolo(ink.id)}
                 onSetOverride={(hex) => handleSetInkOverride(ink.id, hex)}

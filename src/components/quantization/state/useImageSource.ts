@@ -123,31 +123,39 @@ export const useImageSource = ({
     return () => window.clearTimeout(timer);
   }, [maxDimension, drawLoadedImageToCanvas]);
 
+  // Handle a File from local input or Google Photos Picker
+  const handleFile = useCallback(
+    (file: File) => {
+      setSelectedPreset('custom');
+      setLoadError(null);
+      const reader = new FileReader();
+      reader.onerror = () => {
+        setLoadError('Could not read the selected file. Please try a different image.');
+        setIsProcessing(false);
+      };
+      reader.onload = (event) => {
+        const img = new Image();
+        img.onerror = () => {
+          setLoadError('Could not decode the selected image. Please try a PNG, JPEG, or WebP file.');
+          setIsProcessing(false);
+        };
+        img.onload = () => {
+          loadedImageRef.current = img;
+          drawLoadedImageToCanvas(img, maxDimensionRef.current);
+        };
+        img.src = event.target?.result as string;
+      };
+      reader.readAsDataURL(file);
+    },
+    [drawLoadedImageToCanvas]
+  );
+
   // Handle custom image upload
   const handleFileUpload = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    setSelectedPreset('custom');
-    setLoadError(null);
-    const reader = new FileReader();
-    reader.onerror = () => {
-      setLoadError('Could not read the selected file. Please try a different image.');
-      setIsProcessing(false);
-    };
-    reader.onload = (event) => {
-      const img = new Image();
-      img.onerror = () => {
-        setLoadError('Could not decode the selected image. Please try a PNG, JPEG, or WebP file.');
-        setIsProcessing(false);
-      };
-      img.onload = () => {
-        loadedImageRef.current = img;
-        drawLoadedImageToCanvas(img, maxDimensionRef.current);
-      };
-      img.src = event.target?.result as string;
-    };
-    reader.readAsDataURL(file);
+    handleFile(file);
+    e.target.value = '';
   };
 
   // Handle preset switching
@@ -176,6 +184,7 @@ export const useImageSource = ({
     hasInitialImage: Boolean(initialImageSrc),
     loadError,
     setLoadError,
+    handleFile,
     handleFileUpload,
     handlePresetChange,
   };

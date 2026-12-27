@@ -22,6 +22,9 @@ export interface LayerRowProps {
   inkHex: string;
   coveragePct: number;
   isSelected: boolean;
+  isRangeSelected: boolean;
+  hasAnyRangeSelection: boolean;
+  rainbowRollBadge?: { label: string; gradientCss: string } | null;
   isAboveStep: boolean;
   isHidden: boolean;
   isSolo: boolean;
@@ -30,7 +33,8 @@ export interface LayerRowProps {
   similarPairs: NearDuplicatePair[];
   isPopoverOpen: boolean;
   onPopoverOpenChange: (open: boolean) => void;
-  onSelect: () => void;
+  onSelect: (shiftKey: boolean) => void;
+  onToggleRangeSelect: (shiftKey: boolean) => void;
   onToggleHidden: () => void;
   onToggleSolo: () => void;
   onSetOverride: (hex: string | null) => void;
@@ -47,6 +51,9 @@ export const LayerRow: FC<LayerRowProps> = ({
   inkHex,
   coveragePct,
   isSelected,
+  isRangeSelected,
+  hasAnyRangeSelection,
+  rainbowRollBadge = null,
   isAboveStep,
   isHidden,
   isSolo,
@@ -56,6 +63,7 @@ export const LayerRow: FC<LayerRowProps> = ({
   isPopoverOpen,
   onPopoverOpenChange,
   onSelect,
+  onToggleRangeSelect,
   onToggleHidden,
   onToggleSolo,
   onSetOverride,
@@ -77,12 +85,32 @@ export const LayerRow: FC<LayerRowProps> = ({
   return (
     <div
       role="listitem"
-      className={`group flex items-center gap-1.5 px-2 py-1.5 rounded-lg border transition-colors ${
-        isSelected
-          ? 'border-paper-accent dark:border-carbon-accent bg-paper-accent/10 dark:bg-carbon-accent/15'
+      className={`group flex items-center gap-1 px-1.5 py-1.5 rounded-lg border transition-colors ${
+        isRangeSelected
+          ? 'border-paper-accent dark:border-carbon-accent bg-paper-accent/15 dark:bg-carbon-accent/20'
+          : isSelected
+          ? 'border-paper-accent/70 dark:border-carbon-accent/70 bg-paper-accent/10 dark:bg-carbon-accent/15'
           : 'border-transparent hover:border-paper-border dark:hover:border-carbon-border hover:bg-paper-border/15 dark:hover:bg-carbon-border/20'
       } ${visuallyDimmed ? 'opacity-55' : ''}`}
     >
+      {/* Range Selection Checkbox (for creating rainbow roll gradients) */}
+      <input
+        type="checkbox"
+        checked={isRangeSelected}
+        onChange={() => {}}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleRangeSelect(e.shiftKey);
+        }}
+        aria-label={`Select Pass ${index + 1} for gradient range`}
+        title="Select pass for gradient (Shift-click to select range)"
+        className={`w-3.5 h-3.5 accent-paper-accent dark:accent-carbon-accent rounded cursor-pointer shrink-0 transition-opacity focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent ${
+          hasAnyRangeSelection || isRangeSelected
+            ? 'opacity-100'
+            : 'opacity-45 group-hover:opacity-100'
+        }`}
+      />
+
       {/* Visibility (Eye) Toggle */}
       <button
         type="button"
@@ -107,7 +135,7 @@ export const LayerRow: FC<LayerRowProps> = ({
             aria-label={`Recolor Pass ${index + 1} (${displayHex.toUpperCase()})`}
             title={`Click to recolor Pass ${index + 1}${isOverridden ? ' (custom override)' : ''}`}
             className="relative w-7 h-7 rounded-md border border-black/25 shadow-2xs shrink-0 overflow-hidden cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
-            style={{ backgroundColor: displayHex }}
+            style={{ backgroundColor: displayHex, forcedColorAdjust: 'none' }}
           >
             {isOverprintAdjusted && (
               <span
@@ -187,16 +215,29 @@ export const LayerRow: FC<LayerRowProps> = ({
         </Popover.Portal>
       </Popover.Root>
 
-      {/* Main row button: selects active paint ink + scrubs to this pass */}
+      {/* Main row button: selects active paint ink + scrubs to this pass (Shift-click selects range) */}
       <button
         type="button"
-        onClick={onSelect}
+        onClick={(e) => onSelect(e.shiftKey)}
         className="flex-1 min-w-0 text-left px-1 py-0.5 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-xs font-semibold text-paper-text dark:text-carbon-text truncate">
             Pass {index + 1}
           </span>
+          {rainbowRollBadge && (
+            <span
+              className="inline-flex items-center gap-1 text-[9px] font-mono uppercase px-1 py-0.25 rounded border border-paper-accent/40 dark:border-carbon-accent/40 bg-paper-accent/10 dark:bg-carbon-accent/15 text-paper-text dark:text-carbon-text shrink-0"
+              title={`Part of ${rainbowRollBadge.label}`}
+            >
+              <span
+                aria-hidden="true"
+                className="w-2.5 h-1.5 rounded-[2px] border border-black/20"
+                style={{ background: rainbowRollBadge.gradientCss, forcedColorAdjust: 'none' }}
+              />
+              <span>Roll</span>
+            </span>
+          )}
           {ink.isPinned && (
             <span
               className="text-[9px] font-mono uppercase px-1 rounded bg-paper-border/40 dark:bg-carbon-border/40 text-paper-muted dark:text-carbon-muted shrink-0"
