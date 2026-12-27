@@ -202,7 +202,7 @@ async function getOwnerAuthHeaders(googleAccessToken: string): Promise<Record<st
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${idToken}`,
-    'X-Google-Access-Token': googleAccessToken,
+    'X-Photos-Access-Token': googleAccessToken,
   };
   if (appCheckToken) {
     headers['X-Firebase-AppCheck'] = appCheckToken;
@@ -293,7 +293,7 @@ async function fetchMediaBytesWithSuffix(
       ...headers,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ baseUrl, sizeSuffix }),
+    body: JSON.stringify({ baseUrl, sizeSuffix, googleAccessToken }),
   });
 }
 

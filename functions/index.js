@@ -802,7 +802,7 @@ async function authenticateOwnerHttpRequest(req, res, ownerEmail) {
   res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
   res.set(
     'Access-Control-Allow-Headers',
-    'Authorization, Content-Type, X-Firebase-AppCheck, X-Google-Access-Token, X-File-Name, X-Description, X-Album-Title'
+    'Authorization, Content-Type, X-Firebase-AppCheck, X-Photos-Access-Token, X-File-Name, X-Description, X-Album-Title'
   );
   res.set('Access-Control-Max-Age', '3600');
 
@@ -943,8 +943,11 @@ exports.googlePhotosFetchMedia = onRequest(
     if (!owner) return;
 
     try {
-      const googleAccessToken = req.header('X-Google-Access-Token') || '';
-      const { baseUrl, sizeSuffix } = req.body || {};
+      const { baseUrl, sizeSuffix, googleAccessToken: bodyToken } = req.body || {};
+      const googleAccessToken =
+        (typeof bodyToken === 'string' && bodyToken) ||
+        req.header('X-Photos-Access-Token') ||
+        '';
 
       const { buffer, contentType } = await fetchGoogleMediaBytes(
         googleAccessToken,
@@ -984,7 +987,7 @@ exports.googlePhotosExportMedia = onRequest(
     if (!owner) return;
 
     try {
-      const googleAccessToken = req.header('X-Google-Access-Token') || '';
+      const googleAccessToken = req.header('X-Photos-Access-Token') || '';
       const mimeType = (req.header('Content-Type') || 'image/png').split(';')[0].trim();
       const fileName = decodeURIComponent(req.header('X-File-Name') || 'studio-export.png');
       const description = decodeURIComponent(req.header('X-Description') || '');
