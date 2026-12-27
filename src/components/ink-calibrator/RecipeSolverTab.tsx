@@ -17,7 +17,7 @@ import {
   type ProjectPassRecipe,
   type RecipeCandidate,
 } from '../../lib/recipeSolver';
-import { downloadBlob, IconExport, IconUpload } from '../studios/shared';
+import { downloadBlob, GooglePhotosImportButton, IconExport, IconUpload } from '../studios/shared';
 
 export interface RecipeSolverTabProps {
   inks: InkRecord[];
@@ -112,10 +112,7 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pigmentInks.length]);
 
-  const handleSampleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const ingestSampleFile = async (file: File) => {
     try {
       const decoded = await loadScanFile(file, 640);
       setSampleImg({ rgba: decoded.previewRgba, w: decoded.previewWidth, h: decoded.previewHeight });
@@ -123,6 +120,13 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not decode image.', 'error');
     }
+  };
+
+  const handleSampleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await ingestSampleFile(file);
   };
 
   const handleSampleClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
@@ -271,6 +275,13 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
               Sample from image…
             </button>
             <input ref={sampleFileRef} type="file" accept="image/*" onChange={(e) => void handleSampleImageUpload(e)} className="hidden" />
+            <GooglePhotosImportButton
+              variant="compact"
+              label="From Google Photos…"
+              maxDim={2048}
+              onSelectFile={ingestSampleFile}
+              onError={(msg) => onNotify(msg, 'error')}
+            />
             {sampleImg && (
               <select
                 value={sampleTarget}

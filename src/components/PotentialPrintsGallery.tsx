@@ -19,6 +19,7 @@ import {
 } from '../lib/potentialPrints';
 import { voteOnPrint, subscribeToPrintVoteCount } from '../lib/voting';
 import { InProductionPrintCard } from './InProductionPrintCard';
+import { RecaptchaNotice } from './RecaptchaNotice';
 
 /**
  * Props for individual PotentialPrintCard subcomponent.
@@ -269,6 +270,8 @@ export const PotentialPrintsGallery: React.FC<PotentialPrintsGalleryProps> = ({ 
               <PotentialPrintCard key={print.id} print={print} />
             ))}
           </div>
+
+          <RecaptchaNotice className="mt-4" />
         </section>
       ) : inProductionPrint ? (
         <div className="py-8 px-6 rounded-xl border border-dashed border-paper-border dark:border-carbon-border text-center">

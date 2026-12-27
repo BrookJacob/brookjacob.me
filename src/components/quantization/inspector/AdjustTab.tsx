@@ -18,6 +18,7 @@ import { SliderField } from '../../studios/shared/SliderField';
 import { ColorField } from '../ColorField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
+import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
 
 const SELECT_CLS =
   'w-full min-h-[34px] text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent';
@@ -98,6 +99,11 @@ const ImageSection: FC = () => {
         >
           Upload Local Image
         </label>
+        <GooglePhotosImportButton
+          maxDim={4096}
+          onSelectFile={image.handleFile}
+          onError={(msg) => image.setLoadError(msg)}
+        />
         <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
           Processed locally in your browser.
         </p>

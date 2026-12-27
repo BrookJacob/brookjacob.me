@@ -41,6 +41,7 @@ import {
   StudioPreflightCard,
   StudioRecipePicker,
   StudioSection,
+  GooglePhotosImportButton,
   IconUpload,
   type BoilerplateStudioMode,
   type PreflightMetric,
@@ -68,6 +69,8 @@ export interface DotMatrixInspectorProps {
   onPresetChange: (preset: string) => void;
   onMaxDimensionChange: (maxDim: number) => void;
   onUploadClick: () => void;
+  onSelectFile: (file: File) => void;
+  onImportError?: (message: string) => void;
   onOpenExport: () => void;
 }
 
@@ -96,6 +99,8 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   onPresetChange,
   onMaxDimensionChange,
   onUploadClick,
+  onSelectFile,
+  onImportError,
   onOpenExport,
 }) => {
   const presetId = useId();
@@ -230,6 +235,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               Upload
             </button>
           </div>
+          <GooglePhotosImportButton
+            maxDim={4096}
+            onSelectFile={onSelectFile}
+            onError={onImportError}
+          />
           <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
             Drag &amp; drop onto canvas or press <kbd className="font-mono">Ctrl+V</kbd> to paste.
           </p>
@@ -314,6 +324,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               Upload
             </button>
           </div>
+          <GooglePhotosImportButton
+            maxDim={4096}
+            onSelectFile={onSelectFile}
+            onError={onImportError}
+          />
           <SliderField
             label="Working Max Size"
             value={maxDimension}

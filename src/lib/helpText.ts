@@ -21,7 +21,8 @@ export type HelpTopicId =
   | 'restore'
   | 'contrastCheck'
   | 'recolor'
-  | 'globalAdjustments';
+  | 'globalAdjustments'
+  | 'rainbowRoll';
 
 export interface HelpEntry {
   label: string;
@@ -124,5 +125,9 @@ export const HELP_TEXT: Record<HelpTopicId, HelpEntry> = {
   globalAdjustments: {
     label: 'Global Color Adjustments',
     body: 'Shifts hue, saturation, lightness, or warmth across all non-overridden inks in perceptual Lab/LCH space. Inks with a custom override stay locked.',
+  },
+  rainbowRoll: {
+    label: 'Rainbow Roll (Split Fountain)',
+    body: 'Blends a range of ink passes into one continuous spatial gradient across the block, like rolling multiple side-by-side inks with a single brayer. Adjust direction, bounds, and color space without re-clustering.',
   },
 };

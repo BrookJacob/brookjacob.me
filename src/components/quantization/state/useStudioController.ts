@@ -9,6 +9,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { GlobalColorAdjustments } from '../../../lib/color';
 import { countEditedPixels } from '../../../lib/labels';
 import type { InsightActionId } from '../../../lib/insights';
+import {
+  estimateRainbowRollAngle,
+  formatPassRangeLabel,
+  normalizeAngle,
+  rainbowRollsEqual,
+  type RainbowRoll,
+} from '../../../lib/rainbowRoll';
 import type { StartingRecipe } from '../../../lib/recipes';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useQuantizationWorker } from '../../../hooks/useQuantizationWorker';
@@ -51,8 +58,15 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     clearFuture: clearStudioFuture,
   } = useStudioHistory();
 
-  const { settings, pinnedColors, isCumulativeMode, isMirrored, globalAdjustments, inkOverrides } =
-    historyState;
+  const {
+    settings,
+    pinnedColors,
+    isCumulativeMode,
+    isMirrored,
+    globalAdjustments,
+    inkOverrides,
+    rainbowRolls,
+  } = historyState;
 
   // ---------------------------------------------------------------------------
   // Canvas + hidden input refs
@@ -158,6 +172,19 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     [updateSnapshot]
   );
 
+  const rainbowRollsRef = useRef(rainbowRolls);
+  rainbowRollsRef.current = rainbowRolls;
+
+  const handleRainbowRollsRemapped = useCallback(
+    (remapped: RainbowRoll[]) => {
+      if (rainbowRollsEqual(rainbowRollsRef.current, remapped)) return;
+      // Sync remapped rainbow rolls silently into current snapshot without adding an extra undo step
+      isUndoingRedoingRef.current = true;
+      updateSnapshot((prev) => ({ ...prev, rainbowRolls: remapped }));
+    },
+    [updateSnapshot]
+  );
+
   // ---------------------------------------------------------------------------
   // Quantization worker
   // ---------------------------------------------------------------------------
@@ -187,6 +214,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     globalAdjustments,
     inkOverrides,
     onInkOverridesRemapped: handleInkOverridesRemapped,
+    rainbowRolls,
+    onRainbowRollsRemapped: handleRainbowRollsRemapped,
     renderRawComparison: canvasViewMode === 'split' && splitCompareBase === 'raw',
     hiddenInkIds,
     soloInkId,
@@ -195,6 +224,134 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   setIsProcessingRef.current = worker.setIsProcessing;
 
   const { clusterAssignmentsRef, editLayerRef } = worker;
+  const rollSeqRef = useRef<number>(1);
+
+  const handleCreateRainbowRoll = useCallback(
+    (selectedInkIds: string[]): string | null => {
+      const currentInks = worker.inks;
+      const idToIndex = new Map<string, number>();
+      currentInks.forEach((ink, idx) => idToIndex.set(ink.id, idx));
+
+      const uniqueValidIds = Array.from(new Set(selectedInkIds)).filter((id) => idToIndex.has(id));
+      if (uniqueValidIds.length < 2) return null;
+
+      uniqueValidIds.sort((a, b) => idToIndex.get(a)! - idToIndex.get(b)!);
+      const memberIndices = uniqueValidIds.map((id) => idToIndex.get(id)!);
+
+      let angle = 180;
+      const cache = clusterAssignmentsRef.current;
+      if (cache) {
+        angle = estimateRainbowRollAngle(
+          cache.indices,
+          cache.width,
+          cache.height,
+          memberIndices,
+          editLayerRef.current,
+          currentInks.length
+        );
+      }
+
+      const id = `roll-${rollSeqRef.current++}`;
+      const newRoll: RainbowRoll = {
+        id,
+        inkIds: uniqueValidIds,
+        angle,
+        colorSpace: 'oklab',
+        boundsMode: 'region',
+        stopSpacing: 'auto',
+        reversed: false,
+      };
+
+      const claimed = new Set(uniqueValidIds);
+      updateSnapshot((prev) => {
+        const pruned = prev.rainbowRolls
+          .map((roll) => ({
+            ...roll,
+            inkIds: roll.inkIds.filter((inkId) => !claimed.has(inkId)),
+          }))
+          .filter((roll) => roll.inkIds.length >= 2);
+        return { ...prev, rainbowRolls: [...pruned, newRoll] };
+      });
+
+      const label = formatPassRangeLabel(memberIndices);
+      announce(`Created rainbow roll gradient for ${label} at ${angle} degrees`);
+      return id;
+    },
+    [announce, clusterAssignmentsRef, editLayerRef, updateSnapshot, worker.inks]
+  );
+
+  const handleUpdateRainbowRoll = useCallback(
+    (
+      rollId: string,
+      patch: Partial<Omit<RainbowRoll, 'id'>>,
+      coalesceKey: string | null = null
+    ) => {
+      updateSnapshot(
+        (prev) => ({
+          ...prev,
+          rainbowRolls: prev.rainbowRolls.map((roll) => {
+            if (roll.id !== rollId) return roll;
+            return {
+              ...roll,
+              ...patch,
+              angle: patch.angle !== undefined ? normalizeAngle(patch.angle) : roll.angle,
+            };
+          }),
+        }),
+        coalesceKey
+      );
+    },
+    [updateSnapshot]
+  );
+
+  const handleAutoDetectRainbowRollAngle = useCallback(
+    (rollId: string) => {
+      const roll = rainbowRolls.find((r) => r.id === rollId);
+      const cache = clusterAssignmentsRef.current;
+      if (!roll || !cache) return;
+      const idToIndex = new Map<string, number>();
+      worker.inks.forEach((ink, idx) => idToIndex.set(ink.id, idx));
+      const memberIndices = roll.inkIds
+        .map((id) => idToIndex.get(id))
+        .filter((i): i is number => i !== undefined)
+        .sort((a, b) => a - b);
+      if (memberIndices.length < 2) return;
+      const angle = estimateRainbowRollAngle(
+        cache.indices,
+        cache.width,
+        cache.height,
+        memberIndices,
+        editLayerRef.current,
+        worker.inks.length
+      );
+      handleUpdateRainbowRoll(rollId, { angle });
+      announce(`Auto-fitted gradient direction to ${angle} degrees`);
+    },
+    [
+      announce,
+      clusterAssignmentsRef,
+      editLayerRef,
+      handleUpdateRainbowRoll,
+      rainbowRolls,
+      worker.inks,
+    ]
+  );
+
+  const handleRemoveRainbowRoll = useCallback(
+    (rollId: string) => {
+      updateSnapshot((prev) => ({
+        ...prev,
+        rainbowRolls: prev.rainbowRolls.filter((roll) => roll.id !== rollId),
+      }));
+      announce('Removed rainbow roll gradient');
+    },
+    [announce, updateSnapshot]
+  );
+
+  const handleClearAllRainbowRolls = useCallback(() => {
+    updateSnapshot((prev) => ({ ...prev, rainbowRolls: [] }));
+    announce('Removed all rainbow roll gradients');
+  }, [announce, updateSnapshot]);
 
   const ensureEditLayer = useCallback((): Uint8Array | null => {
     const cache = clusterAssignmentsRef.current;
@@ -249,6 +406,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     worker,
     settings,
     pinnedColors,
+    rainbowRolls,
     isCumulativeMode,
     isMirrored,
     currentStep,
@@ -331,11 +489,16 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     }));
   };
 
-  // Reset layer visibility / solo when loading a new image
+  // Reset layer visibility / solo (and clear image-specific rainbow rolls on new image load)
+  const prevImageVersionRef = useRef<number>(image.imageVersion);
   useEffect(() => {
     setHiddenInkIds((prev) => (prev.size === 0 ? prev : new Set()));
     setSoloInkId(null);
-  }, [image.imageVersion]);
+    if (prevImageVersionRef.current > 0 && prevImageVersionRef.current !== image.imageVersion) {
+      handleRainbowRollsRemapped([]);
+    }
+    prevImageVersionRef.current = image.imageVersion;
+  }, [handleRainbowRollsRemapped, image.imageVersion]);
 
   // Drop stale IDs if inks are removed or merged
   useEffect(() => {
@@ -650,7 +813,10 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const totalPasses = worker.swatches.length || settings.paletteSize;
   const editedPixelCount =
     worker.revision >= 0 && unified.editHistoryVersion >= 0 ? countEditedPixels(editLayerRef.current) : 0;
-  const hasEditsOrOverrides = editedPixelCount > 0 || worker.inks.some((i) => Boolean(i.overrideColor));
+  const hasEditsOrOverrides =
+    editedPixelCount > 0 ||
+    worker.inks.some((i) => Boolean(i.overrideColor)) ||
+    rainbowRolls.length > 0;
 
   return {
     refs: {
@@ -670,6 +836,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       isMirrored,
       globalAdjustments,
       inkOverrides,
+      rainbowRolls,
       dispatchSettings,
       setPaletteSize,
       toggleCumulative,
@@ -677,6 +844,11 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       handleGlobalAdjustmentsChange,
       handleSetInkOverride,
       handleResetAllInkOverrides,
+      handleCreateRainbowRoll,
+      handleUpdateRainbowRoll,
+      handleAutoDetectRainbowRollAngle,
+      handleRemoveRainbowRoll,
+      handleClearAllRainbowRolls,
       handleApplyRecipe,
       customTargetSeed,
       addPinnedColor,

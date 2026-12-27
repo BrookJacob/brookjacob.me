@@ -30,6 +30,12 @@ import {
   type OverprintPlan,
 } from '../lib/overprint';
 import {
+  compileRainbowRolls,
+  remapRainbowRolls,
+  type CompiledRainbowRollSet,
+  type RainbowRoll,
+} from '../lib/rainbowRoll';
+import {
   applyLabPreFilter,
   labBufferToRgba,
   type PreFilterMode,
@@ -70,6 +76,8 @@ export interface UseQuantizationWorkerParams {
   globalAdjustments?: GlobalColorAdjustments;
   inkOverrides?: Record<string, string>;
   onInkOverridesRemapped?: (nextOverrides: Record<string, string>) => void;
+  rainbowRolls?: RainbowRoll[];
+  onRainbowRollsRemapped?: (nextRolls: RainbowRoll[]) => void;
   renderRawComparison: boolean;
   hiddenInkIds?: ReadonlySet<string>;
   soloInkId?: string | null;
@@ -96,23 +104,19 @@ export interface RenderCounters {
   fast: number;
 }
 
-const buildPassLuts = (
-  plan: OverprintPlan,
+const buildPassTargetMap = (
+  k: number,
   step: number,
   cumulative: boolean,
   hiddenMask?: Uint8Array,
   soloIndex?: number | null
-): { lutR: Uint8Array; lutG: Uint8Array; lutB: Uint8Array } => {
-  const k = plan.stack.length;
+): Int16Array => {
   const stepIdx = Math.max(0, Math.min(step - 1, k - 1));
-  const lutR = new Uint8Array(k);
-  const lutG = new Uint8Array(k);
-  const lutB = new Uint8Array(k);
+  const targetMap = new Int16Array(k);
 
   for (let j = 0; j < k; j++) {
-    let color = plan.paper;
     if (soloIndex !== null && soloIndex !== undefined && soloIndex >= 0 && soloIndex < k) {
-      color = j === soloIndex ? plan.stack[j] : plan.paper;
+      targetMap[j] = j === soloIndex ? j : -1;
     } else if (cumulative) {
       let target = Math.min(j, stepIdx);
       if (hiddenMask) {
@@ -120,16 +124,37 @@ const buildPassLuts = (
           target--;
         }
       }
-      color = target >= 0 ? plan.stack[target] : plan.paper;
+      targetMap[j] = target;
     } else {
-      color = j <= stepIdx && !(hiddenMask && hiddenMask[j]) ? plan.stack[j] : plan.paper;
+      targetMap[j] = j <= stepIdx && !(hiddenMask && hiddenMask[j]) ? j : -1;
     }
+  }
+
+  return targetMap;
+};
+
+const buildPassLuts = (
+  plan: OverprintPlan,
+  step: number,
+  cumulative: boolean,
+  hiddenMask?: Uint8Array,
+  soloIndex?: number | null
+): { lutR: Uint8Array; lutG: Uint8Array; lutB: Uint8Array; targetMap: Int16Array } => {
+  const k = plan.stack.length;
+  const targetMap = buildPassTargetMap(k, step, cumulative, hiddenMask, soloIndex);
+  const lutR = new Uint8Array(k);
+  const lutG = new Uint8Array(k);
+  const lutB = new Uint8Array(k);
+
+  for (let j = 0; j < k; j++) {
+    const target = targetMap[j];
+    const color = target >= 0 ? plan.stack[target] : plan.paper;
     lutR[j] = color.r;
     lutG[j] = color.g;
     lutB[j] = color.b;
   }
 
-  return { lutR, lutG, lutB };
+  return { lutR, lutG, lutB, targetMap };
 };
 
 export const renderLutToCanvas = (
@@ -145,7 +170,8 @@ export const renderLutToCanvas = (
   editLayer?: Uint8Array | null,
   showEditedOverlay?: boolean,
   hiddenMask?: Uint8Array,
-  soloIndex?: number | null
+  soloIndex?: number | null,
+  compiledRolls?: CompiledRainbowRollSet
 ) => {
   if (!canvas) return;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -160,13 +186,17 @@ export const renderLutToCanvas = (
   const outputImgData = ctx.createImageData(width, height);
   const outData = outputImgData.data;
 
-  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
+  const { lutR, lutG, lutB, targetMap } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
   const hasEdits = Boolean(editLayer && baseWidth && baseWidth > 0);
   const hasChanged = Boolean(changedMask && baseWidth && baseWidth > 0);
+  const hasRolls = Boolean(compiledRolls && compiledRolls.rolls.length > 0);
 
-  if (hasChanged || hasEdits) {
-    const bw = baseWidth!;
+  if (hasChanged || hasEdits || hasRolls) {
+    const bw = baseWidth && baseWidth > 0 ? baseWidth : width;
     const is2x = width === bw * 2;
+    const rolls = compiledRolls?.rolls;
+    const passToRoll = compiledRolls?.passToRoll;
+
     for (let y = 0; y < height; y++) {
       const by = is2x ? y >> 1 : y;
       const baseRow = by * bw;
@@ -180,6 +210,21 @@ export const renderLutToCanvas = (
         let r = lutR[idx];
         let g = lutG[idx];
         let b = lutB[idx];
+
+        if (hasRolls && rolls && passToRoll) {
+          const tIdx = targetMap[idx];
+          if (tIdx >= 0 && tIdx < passToRoll.length) {
+            const rollIdx = passToRoll[tIdx];
+            if (rollIdx >= 0) {
+              const roll = rolls[rollIdx];
+              const rawT = x * roll.dx + y * roll.dy + roll.offset;
+              const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
+              r = roll.lutR[ti];
+              g = roll.lutG[ti];
+              b = roll.lutB[ti];
+            }
+          }
+        }
 
         if (hasChanged && changedMask![baseP]) {
           // Highlight reassigned pixels in magenta tint (55% blend)
@@ -233,7 +278,8 @@ export const renderDirtyRectToCanvas = (
   changedMask?: Uint8Array,
   showEditedOverlay?: boolean,
   hiddenMask?: Uint8Array,
-  soloIndex?: number | null
+  soloIndex?: number | null,
+  compiledRolls?: CompiledRainbowRollSet
 ) => {
   if (!canvas) return;
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -255,7 +301,10 @@ export const renderDirtyRectToCanvas = (
 
   const imgData = ctx.createImageData(rw, rh);
   const outData = imgData.data;
-  const { lutR, lutG, lutB } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
+  const { lutR, lutG, lutB, targetMap } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
+  const rolls = compiledRolls?.rolls;
+  const passToRoll = compiledRolls?.passToRoll;
+  const hasRolls = Boolean(rolls && rolls.length > 0 && passToRoll);
 
   for (let dy = 0; dy < rh; dy++) {
     const y = y0 + dy;
@@ -271,6 +320,21 @@ export const renderDirtyRectToCanvas = (
       let r = lutR[idx];
       let g = lutG[idx];
       let b = lutB[idx];
+
+      if (hasRolls && rolls && passToRoll) {
+        const tIdx = targetMap[idx];
+        if (tIdx >= 0 && tIdx < passToRoll.length) {
+          const rollIdx = passToRoll[tIdx];
+          if (rollIdx >= 0) {
+            const roll = rolls[rollIdx];
+            const rawT = x * roll.dx + y * roll.dy + roll.offset;
+            const ti = rawT <= 0 ? 0 : rawT >= 255 ? 255 : Math.round(rawT);
+            r = roll.lutR[ti];
+            g = roll.lutG[ti];
+            b = roll.lutB[ti];
+          }
+        }
+      }
 
       if (changedMask && changedMask[baseP]) {
         r = Math.round(r * 0.45 + 236 * 0.55);
@@ -320,6 +384,8 @@ export const useQuantizationWorker = ({
   globalAdjustments = DEFAULT_GLOBAL_ADJUSTMENTS,
   inkOverrides,
   onInkOverridesRemapped,
+  rainbowRolls,
+  onRainbowRollsRemapped,
   renderRawComparison,
   hiddenInkIds,
   soloInkId = null,
@@ -346,6 +412,7 @@ export const useQuantizationWorker = ({
   const quantizeRequestIdRef = useRef<number>(0);
   const smoothRequestIdRef = useRef<number>(0);
   const overprintPlanRef = useRef<OverprintPlan | null>(null);
+  const compiledRainbowRollsRef = useRef<CompiledRainbowRollSet | undefined>(undefined);
   const renderCountersRef = useRef<RenderCounters>({ heavy: 0, medium: 0, fast: 0 });
 
   const inksRef = useRef<Ink[]>(inks);
@@ -358,6 +425,10 @@ export const useQuantizationWorker = ({
   inkOverridesRef.current = inkOverrides;
   const onInkOverridesRemappedRef = useRef(onInkOverridesRemapped);
   onInkOverridesRemappedRef.current = onInkOverridesRemapped;
+  const rainbowRollsRef = useRef<RainbowRoll[] | undefined>(rainbowRolls);
+  rainbowRollsRef.current = rainbowRolls;
+  const onRainbowRollsRemappedRef = useRef(onRainbowRollsRemapped);
+  onRainbowRollsRemappedRef.current = onRainbowRollsRemapped;
 
   const currentStepRef = useRef<number>(currentStep);
   const isCumulativeModeRef = useRef<boolean>(isCumulativeMode);
@@ -406,7 +477,8 @@ export const useQuantizationWorker = ({
       adj: GlobalColorAdjustments = globalAdjustmentsRef.current,
       showEdited: boolean = showEditedOverlayRef.current,
       hiddenIds: ReadonlySet<string> | undefined = hiddenInkIdsRef.current,
-      soloId: string | null = soloInkIdRef.current
+      soloId: string | null = soloInkIdRef.current,
+      activeRolls: RainbowRoll[] | undefined = rainbowRollsRef.current
     ) => {
       const displaySwatches =
         activeInks.length > 0 ? inksToDisplaySwatches(activeInks, adj) : cache.swatches;
@@ -421,6 +493,22 @@ export const useQuantizationWorker = ({
       });
       overprintPlanRef.current = plan;
       setOverprintPlan(plan);
+
+      const compiledRolls =
+        activeRolls && activeRolls.length > 0 && activeInks.length > 0
+          ? compileRainbowRolls({
+              rolls: activeRolls,
+              inkIds: activeInks.map((ink) => ink.id),
+              stackColors: plan.stack,
+              labels: cache.indices,
+              baseWidth: cache.width,
+              baseHeight: cache.height,
+              outputWidth: cache.previewWidth,
+              outputHeight: cache.previewHeight,
+              editLayer: editLayerRef.current,
+            })
+          : undefined;
+      compiledRainbowRollsRef.current = compiledRolls;
 
       let hiddenMask: Uint8Array | undefined;
       if (hiddenIds && hiddenIds.size > 0 && activeInks.length > 0) {
@@ -447,7 +535,8 @@ export const useQuantizationWorker = ({
         editLayerRef.current,
         showEdited,
         hiddenMask,
-        soloIndex >= 0 ? soloIndex : null
+        soloIndex >= 0 ? soloIndex : null,
+        compiledRolls
       );
 
       if (renderRaw && rawOutputCanvasRef.current && cache.rawSwatches.length > 0) {
@@ -510,7 +599,8 @@ export const useQuantizationWorker = ({
         showChangedOverlayRef.current ? cache.changedMask : undefined,
         showEditedOverlayRef.current,
         hiddenMask,
-        soloIndex >= 0 ? soloIndex : null
+        soloIndex >= 0 ? soloIndex : null,
+        compiledRainbowRollsRef.current
       );
     },
     [outputCanvasRef]
@@ -556,8 +646,10 @@ export const useQuantizationWorker = ({
 
       const hasOverrides = prevInks.some((ink) => Boolean(ink.overrideColor));
       const hasEdits = Boolean(editLayerRef.current);
+      const prevRolls = rainbowRollsRef.current ?? [];
+      const hasRolls = prevRolls.length > 0;
 
-      if (!hasOverrides && !hasEdits) {
+      if (!hasOverrides && !hasEdits && !hasRolls) {
         return nextInks;
       }
 
@@ -582,6 +674,14 @@ export const useQuantizationWorker = ({
         onInkOverridesRemappedRef.current?.(remappedMap);
       }
 
+      let droppedRolls = 0;
+      if (hasRolls) {
+        const remappedRolls = remapRainbowRolls(prevRolls, remap.idMap);
+        rainbowRollsRef.current = remappedRolls.nextRolls;
+        droppedRolls = remappedRolls.droppedCount;
+        onRainbowRollsRemappedRef.current?.(remappedRolls.nextRolls);
+      }
+
       let droppedEditPixels = 0;
       if (editLayerRef.current) {
         if (editLayerRef.current.length !== numPixels) {
@@ -597,6 +697,11 @@ export const useQuantizationWorker = ({
       if (droppedOverrides > 0) {
         notices.push(
           `${droppedOverrides} recolor override${droppedOverrides === 1 ? '' : 's'} dropped (no close ink match)`
+        );
+      }
+      if (droppedRolls > 0) {
+        notices.push(
+          `${droppedRolls} gradient${droppedRolls === 1 ? '' : 's'} removed (fewer than 2 matching inks)`
         );
       }
       if (droppedEditPixels > 0) {
@@ -1033,7 +1138,8 @@ export const useQuantizationWorker = ({
         globalAdjustments,
         showEditedOverlay,
         hiddenInkIds,
-        soloInkId
+        soloInkId,
+        rainbowRolls
       );
     }
   }, [
@@ -1048,6 +1154,7 @@ export const useQuantizationWorker = ({
     renderRawComparison,
     hiddenInkIds,
     soloInkId,
+    rainbowRolls,
     renderPassOutput,
   ]);
 

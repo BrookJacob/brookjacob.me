@@ -12,7 +12,7 @@ import {
 import type { InkRecord } from '../../lib/inkLibrary';
 import { injectPngDpi } from '../../lib/pngExport';
 import { rgbaToPngBlob } from '../../lib/imageLoader';
-import { downloadBlob, IconExport, SliderField } from '../studios/shared';
+import { downloadBlob, GooglePhotosExportButton, IconExport, SliderField } from '../studios/shared';
 
 export interface CalibrationCardTabProps {
   pigmentInks: InkRecord[];
@@ -101,15 +101,24 @@ export const CalibrationCardTab: FC<CalibrationCardTabProps> = ({
     onNotify(`Downloaded physical-scale PDF (${layout.widthMm}×${layout.heightMm} mm). Print at 100% scale.`);
   };
 
+  const buildCalibrationCardPngPayload = async () => {
+    const rendered = renderCalibrationCardToRgba(layout, 200, { filledPreview: false });
+    const blob = await rgbaToPngBlob(rendered.rgba, rendered.width, rendered.height);
+    const tagged = injectPngDpi(new Uint8Array(await blob.arrayBuffer()), 200);
+    const copy = new Uint8Array(tagged.byteLength);
+    copy.set(tagged);
+    return {
+      blob: new Blob([copy], { type: 'image/png' }),
+      fileName: `calibration-card-${layout.layoutSignature}-200dpi.png`,
+      description: `Ink Calibrator Studio · Calibration Card ${layout.layoutSignature} (${layout.widthMm}×${layout.heightMm} mm · 200 DPI)`,
+    };
+  };
+
   const handleDownloadPng = async () => {
     setExportingPng(true);
     try {
-      const rendered = renderCalibrationCardToRgba(layout, 200, { filledPreview: false });
-      const blob = await rgbaToPngBlob(rendered.rgba, rendered.width, rendered.height);
-      const tagged = injectPngDpi(new Uint8Array(await blob.arrayBuffer()), 200);
-      const copy = new Uint8Array(tagged.byteLength);
-      copy.set(tagged);
-      downloadBlob(new Blob([copy], { type: 'image/png' }), `calibration-card-${layout.layoutSignature}-200dpi.png`);
+      const payload = await buildCalibrationCardPngPayload();
+      downloadBlob(payload.blob, payload.fileName);
       onNotify('Downloaded 200 DPI PNG calibration card.');
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'PNG export failed.', 'error');
@@ -248,6 +257,13 @@ export const CalibrationCardTab: FC<CalibrationCardTabProps> = ({
               <IconExport className="w-3.5 h-3.5" /> PNG
             </button>
           </div>
+          <GooglePhotosExportButton
+            disabled={exportingPng}
+            label="Save Card PNG to Google Photos"
+            getExportPayload={buildCalibrationCardPngPayload}
+            onSuccess={(res) => onNotify(`Saved ${res.fileName} to Google Photos (${res.albumTitle}).`)}
+            onError={(msg) => onNotify(msg, 'error')}
+          />
         </section>
 
         {/* Zero-print synthetic scan testing */}

@@ -22,7 +22,7 @@ import type {
   InkStudioWorkerRequest,
   InkStudioWorkerResponse,
 } from '../../workers/inkFitting.worker';
-import { IconUpload, IconWarn, SliderField } from '../studios/shared';
+import { GooglePhotosImportButton, IconUpload, IconWarn, SliderField } from '../studios/shared';
 
 export interface ScanSourceBuffer {
   rgba: Uint8ClampedArray;
@@ -281,10 +281,7 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
     }
   }, [warped, showCorrected, showOverlay, lighting, whiteStrength, grayStrength, layout, samples, patchOffsets, selectedPatchNum]);
 
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
+  const ingestScanFile = async (file: File) => {
     try {
       const decoded = await loadScanFile(file, 1600);
       const buf: ScanSourceBuffer = {
@@ -305,6 +302,13 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to load scan file.');
     }
+  };
+
+  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    await ingestScanFile(file);
   };
 
   const handleRawCanvasClick = (e: ReactMouseEvent<HTMLCanvasElement>) => {
@@ -460,6 +464,13 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
           Upload Card Scan / Photo
         </button>
         <input ref={fileRef} type="file" accept="image/*" onChange={(e) => void handleUpload(e)} className="hidden" />
+        <GooglePhotosImportButton
+          variant="compact"
+          label="Import Scan from Google Photos"
+          className="min-h-[36px] px-3 py-1.5 font-semibold"
+          onSelectFile={ingestScanFile}
+          onError={(msg) => setErrorMsg(msg)}
+        />
 
         {scan && (
           <>

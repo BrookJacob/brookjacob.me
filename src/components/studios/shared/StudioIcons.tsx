@@ -221,3 +221,43 @@ export const IconStepForward: FC<IconProps> = ({ className }) => (
     <rect x="17" y="5" width="2" height="14" rx="0.5" fill="currentColor" stroke="none" />
   </svg>
 );
+
+export const IconGradient: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <line x1="8.5" y1="4.5" x2="8.5" y2="19.5" strokeOpacity="0.45" />
+    <line x1="13" y1="4.5" x2="13" y2="19.5" strokeOpacity="0.7" />
+    <line x1="17" y1="4.5" x2="17" y2="19.5" />
+  </svg>
+);
+
+export const IconSwap: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M7 16V4m0 0-3 3m3-3 3 3" />
+    <path d="M17 8v12m0 0 3-3m-3 3-3-3" />
+  </svg>
+);
+
+export const IconPhotos: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="3" y="4" width="18" height="16" rx="2.5" />
+    <circle cx="8.5" cy="9.5" r="1.5" />
+    <path d="m21 15-4.5-4.5a1.5 1.5 0 0 0-2.12 0L6 19" />
+  </svg>
+);
+
+export const IconCloudUpload: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 13v8" />
+    <path d="m8.5 16.5 3.5-3.5 3.5 3.5" />
+    <path d="M20 16.58A5 5 0 0 0 18 7h-1.26A8 8 0 1 0 4 15.25" />
+  </svg>
+);
+
+export const IconExternalLink: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M15 3h6v6" />
+    <path d="M10 14 21 3" />
+    <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  </svg>
+);

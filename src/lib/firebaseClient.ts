@@ -4,10 +4,24 @@
  */
 
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, signInAnonymously, type Auth, type User } from 'firebase/auth';
+import {
+  getAuth,
+  signInAnonymously,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signOut,
+  type Auth,
+  type User,
+} from 'firebase/auth';
 import { getFirestore, type Firestore } from 'firebase/firestore';
 import { getFunctions, type Functions } from 'firebase/functions';
 import { initializeAppCheck, ReCaptchaEnterpriseProvider, ReCaptchaV3Provider, getToken, type AppCheck } from 'firebase/app-check';
+
+/** OAuth scopes for owner-only Google Photos Picker import and Library append-only export. */
+export const GOOGLE_PHOTOS_SCOPES = [
+  'https://www.googleapis.com/auth/photospicker.mediaitems.readonly',
+  'https://www.googleapis.com/auth/photoslibrary.appendonly',
+] as const;
 
 /**
  * Firebase Client SDK Configuration.
@@ -134,4 +148,69 @@ export async function ensureAnonymousAuth(): Promise<User> {
 
   const userCredential = await signInAnonymously(authInstance);
   return userCredential.user;
+}
+
+/**
+ * Retrieves the current Firebase App Check token for HTTP Cloud Functions calls.
+ */
+export async function getFirebaseAppCheckToken(forceRefresh = false): Promise<string | null> {
+  getFirebaseApp();
+  if (!appCheck) return null;
+  try {
+    const result = await getToken(appCheck, forceRefresh);
+    return result.token || null;
+  } catch (err) {
+    console.warn('[FirebaseClient] Failed to fetch App Check token:', err);
+    return null;
+  }
+}
+
+/**
+ * Builds the HTTPS endpoint URL for a Gen 2 Cloud Function in us-central1.
+ * Supports optional PUBLIC_FIREBASE_FUNCTIONS_EMULATOR_URL for local emulator testing.
+ */
+export function getFunctionEndpointUrl(functionName: string): string {
+  const emulatorBase = (import.meta.env.PUBLIC_FIREBASE_FUNCTIONS_EMULATOR_URL || '').trim().replace(/\/+$/, '');
+  if (emulatorBase) {
+    return `${emulatorBase}/${firebaseConfig.projectId}/us-central1/${functionName}`;
+  }
+  return `https://us-central1-${firebaseConfig.projectId}.cloudfunctions.net/${functionName}`;
+}
+
+/**
+ * Signs in the site owner via Google popup requesting Google Photos Picker + append-only scopes.
+ * Returns both the authenticated Firebase User and the short-lived Google OAuth access token.
+ */
+export async function signInOwnerWithGooglePhotos(
+  forceConsent = false
+): Promise<{ user: User; googleAccessToken: string }> {
+  const authInstance = getFirebaseAuth();
+  const provider = new GoogleAuthProvider();
+  for (const scope of GOOGLE_PHOTOS_SCOPES) {
+    provider.addScope(scope);
+  }
+  provider.setCustomParameters({
+    prompt: forceConsent ? 'consent select_account' : 'select_account',
+  });
+
+  const result = await signInWithPopup(authInstance, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  const googleAccessToken = credential?.accessToken || '';
+
+  if (!googleAccessToken) {
+    throw new Error('Google sign-in succeeded but no Google Photos access token was returned.');
+  }
+
+  return {
+    user: result.user,
+    googleAccessToken,
+  };
+}
+
+/**
+ * Signs out the current Firebase Auth user (owner Google session).
+ */
+export async function signOutOwner(): Promise<void> {
+  const authInstance = getFirebaseAuth();
+  await signOut(authInstance);
 }

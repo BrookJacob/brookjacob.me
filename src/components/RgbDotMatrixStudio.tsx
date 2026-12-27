@@ -618,6 +618,8 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           onPresetChange={image.handlePresetChange}
           onMaxDimensionChange={setMaxDimension}
           onUploadClick={() => fileInputRef.current?.click()}
+          onSelectFile={image.handleFile}
+          onImportError={(msg) => notify(msg, 'error')}
           onOpenExport={() => setIsExportOpen(true)}
         />
       }

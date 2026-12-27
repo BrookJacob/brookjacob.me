@@ -17,6 +17,7 @@ import {
   buildProjectBundleZip,
   type LinocutProjectManifest,
 } from '../../../lib/projectExport';
+import type { RainbowRoll } from '../../../lib/rainbowRoll';
 import { studioSettingsReducer, type StudioSettings } from '../studioSettings';
 import type { StudioSnapshot } from '../useStudioHistory';
 import { buildCarvingScriptText, downloadBlob, parseSettingsImport } from './studioFileUtils';
@@ -33,6 +34,7 @@ export interface UseStudioIOParams {
   >;
   settings: StudioSettings;
   pinnedColors: string[];
+  rainbowRolls: RainbowRoll[];
   isCumulativeMode: boolean;
   isMirrored: boolean;
   currentStep: number;
@@ -57,6 +59,7 @@ export const useStudioIO = ({
   worker,
   settings,
   pinnedColors,
+  rainbowRolls,
   isCumulativeMode,
   isMirrored,
   currentStep,
@@ -74,12 +77,19 @@ export const useStudioIO = ({
   const [importFeedback, setImportFeedback] = useState<boolean>(false);
   const [bundleExporting, setBundleExporting] = useState<boolean>(false);
 
-  // Encode PNG Blob on demand (baking in mirror flip if active)
-  const handleSaveImage = async () => {
+  // Build PNG Blob + metadata on demand (baking in mirror flip if active)
+  const buildOutputPngPayload = async (): Promise<{
+    blob: Blob;
+    fileName: string;
+    description: string;
+  } | null> => {
     const sourceCanvas = outputCanvasRef.current;
-    if (!sourceCanvas || !hasOutput || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) return;
+    if (!sourceCanvas || !hasOutput || sourceCanvas.width <= 0 || sourceCanvas.height <= 0) {
+      return null;
+    }
 
-    const passSuffix = `pass-${currentStep}-of-${swatches.length || settings.paletteSize}`;
+    const totalPasses = swatches.length || settings.paletteSize;
+    const passSuffix = `pass-${currentStep}-of-${totalPasses}`;
     const modeSuffix =
       settings.overprintMode === 'opaque' ? '-opaque' : `-${settings.overprintMode}${settings.inkOpacity}`;
     const mirrorSuffix = isMirrored ? '-mirrored' : '';
@@ -104,11 +114,25 @@ export const useStudioIO = ({
     const blob = await new Promise<Blob | null>((resolve) =>
       exportCanvas.toBlob((b) => resolve(b), 'image/png')
     );
-    if (!blob) return;
+    if (!blob) return null;
 
-    downloadBlob(blob, fileName);
+    const modeDesc =
+      settings.overprintMode === 'opaque'
+        ? 'Opaque'
+        : `${settings.overprintMode} ${settings.inkOpacity}%`;
+    const description = `Quantization Studio · ${selectedPresetLabel} · Pass 1–${currentStep} of ${totalPasses} · ${modeDesc}${isMirrored ? ' · Mirrored' : ''}`;
+
+    return { blob, fileName, description };
+  };
+
+  // Encode PNG Blob on demand and trigger local download
+  const handleSaveImage = async () => {
+    const payload = await buildOutputPngPayload();
+    if (!payload) return;
+
+    downloadBlob(payload.blob, payload.fileName);
     flash(setSaveFeedback);
-    showNotice(`Saved ${fileName}.`);
+    showNotice(`Saved ${payload.fileName}.`);
   };
 
   // Download current displayed palette as JSON or GIMP (.gpl)
@@ -174,6 +198,7 @@ export const useStudioIO = ({
         ...prev,
         pinnedColors: matched,
         inkOverrides: {},
+        rainbowRolls: [],
         settings: studioSettingsReducer(prev.settings, {
           type: 'SET_PALETTE_SIZE',
           value: nextPaletteSize,
@@ -250,7 +275,9 @@ export const useStudioIO = ({
   const handleCopyCarvingScript = async () => {
     if (swatches.length === 0) return;
     try {
-      await navigator.clipboard.writeText(buildCarvingScriptText(swatches, overprintPlan, settings));
+      await navigator.clipboard.writeText(
+        buildCarvingScriptText(swatches, overprintPlan, settings, rainbowRolls, inks)
+      );
       flash(setScriptCopyFeedback);
       showNotice('Carving script copied to clipboard.');
     } catch {
@@ -261,7 +288,7 @@ export const useStudioIO = ({
   // Download plain-text carving script
   const handleDownloadCarvingScript = () => {
     if (swatches.length === 0) return;
-    const text = buildCarvingScriptText(swatches, overprintPlan, settings);
+    const text = buildCarvingScriptText(swatches, overprintPlan, settings, rainbowRolls, inks);
     downloadBlob(new Blob([text], { type: 'text/plain;charset=utf-8' }), `linocut-carving-script-${selectedPreset}.txt`);
     showNotice('Downloaded carving script (.txt).');
   };
@@ -384,6 +411,7 @@ export const useStudioIO = ({
     scriptCopyFeedback,
     importFeedback,
     bundleExporting,
+    buildOutputPngPayload,
     handleSaveImage,
     handleDownloadPalette,
     handleUploadPaletteFile,

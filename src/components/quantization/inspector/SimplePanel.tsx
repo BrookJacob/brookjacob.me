@@ -12,6 +12,7 @@ import { SliderField } from '../../studios/shared/SliderField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
 import { IconCheck, IconExport } from '../../studios/shared/StudioIcons';
+import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
 import { PassTransport } from '../layout/PassTransport';
 
 export const SimplePanel: FC = () => {
@@ -59,6 +60,12 @@ export const SimplePanel: FC = () => {
         >
           Upload Your Own Image
         </label>
+
+        <GooglePhotosImportButton
+          maxDim={4096}
+          onSelectFile={image.handleFile}
+          onError={(msg) => image.setLoadError(msg)}
+        />
       </section>
 
       {/* 2. Recipe */}

@@ -9,6 +9,7 @@ import {
   DEFAULT_GLOBAL_ADJUSTMENTS,
   type GlobalColorAdjustments,
 } from '../../lib/color';
+import { rainbowRollsEqual, type RainbowRoll } from '../../lib/rainbowRoll';
 
 export interface StudioSnapshot {
   settings: StudioSettings;
@@ -17,6 +18,7 @@ export interface StudioSnapshot {
   isMirrored: boolean;
   globalAdjustments: GlobalColorAdjustments;
   inkOverrides: Record<string, string>;
+  rainbowRolls: RainbowRoll[];
 }
 
 interface HistoryState {
@@ -72,6 +74,7 @@ const snapshotsEqual = (a: StudioSnapshot, b: StudioSnapshot): boolean => {
     return false;
   }
   if (!overridesEqual(a.inkOverrides, b.inkOverrides)) return false;
+  if (!rainbowRollsEqual(a.rainbowRolls, b.rainbowRolls)) return false;
 
   const sa = a.settings;
   const sb = b.settings;
@@ -176,6 +179,7 @@ export const useStudioHistory = () => {
       isMirrored: false,
       globalAdjustments: DEFAULT_GLOBAL_ADJUSTMENTS,
       inkOverrides: {},
+      rainbowRolls: [],
     },
     future: [],
     lastCoalesceKey: null,

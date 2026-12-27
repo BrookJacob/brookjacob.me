@@ -8,6 +8,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { submitContactMessage } from '../lib/contact';
+import { RecaptchaNotice } from './RecaptchaNotice';
 
 export interface ContactFormModalProps {
   isOpen?: boolean;
@@ -224,6 +225,8 @@ export const ContactFormModal: React.FC<ContactFormModalProps> = ({
             )}
           </button>
         </div>
+
+        <RecaptchaNotice className="pt-1" />
       </form>
     </div>
   );

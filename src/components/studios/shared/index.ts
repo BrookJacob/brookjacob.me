@@ -28,3 +28,6 @@ export * from './useSnapshotHistory';
 export * from './useDraftPersistence';
 export * from './settingsIO';
 export * from './downloadUtils';
+export * from './GooglePhotosOwnerBar';
+export * from './GooglePhotosImportButton';
+export * from './GooglePhotosExportButton';

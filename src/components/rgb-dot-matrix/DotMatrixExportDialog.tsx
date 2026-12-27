@@ -39,6 +39,7 @@ import {
   IconExport,
   IconUpload,
   IconWarn,
+  GooglePhotosExportButton,
   downloadBlob,
   exportPlainText,
   exportSettingsJson,
@@ -259,21 +260,29 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
     }
   };
 
+  const buildCompositePngPayload = async () => {
+    const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
+    if (!exportRes) throw new Error('No halftone ready to export.');
+    const canvas = document.createElement('canvas');
+    renderCompositeToCanvas(canvas, exportRes, {
+      blendMode: params.blendMode,
+      substrateHex: params.substrateHex,
+      inkColors: params.inkColors,
+      inkThickness: params.inkThickness,
+      alphaEnabled: params.alphaEnabled,
+      opacityPercent: params.opacityPercent,
+      layout: compositeLayout,
+    });
+    const blob = bytesToBlob(await canvasToDpiPngBytes(canvas, compositeLayout.dpi), 'image/png');
+    const fileName = `${cleanStem}_${params.colorModel}_composite.png`;
+    const description = `RGB Dot Matrix Studio · ${params.colorModel.toUpperCase()} Composite Proof · ${compositeLayout.dpi} DPI · ${params.printWidthIn}" wide`;
+    return { blob, fileName, description };
+  };
+
   const exportCompositePng = () =>
     runExport(async () => {
-      const exportRes = await onResolveExportResult(useNativeRes && isDownscaled);
-      if (!exportRes) throw new Error('No halftone ready to export.');
-      const canvas = document.createElement('canvas');
-      renderCompositeToCanvas(canvas, exportRes, {
-        blendMode: params.blendMode,
-        substrateHex: params.substrateHex,
-        inkColors: params.inkColors,
-        inkThickness: params.inkThickness,
-        alphaEnabled: params.alphaEnabled,
-        opacityPercent: params.opacityPercent,
-        layout: compositeLayout,
-      });
-      downloadBlob(bytesToBlob(await canvasToDpiPngBytes(canvas, compositeLayout.dpi), 'image/png'), `${cleanStem}_${params.colorModel}_composite.png`);
+      const payload = await buildCompositePngPayload();
+      downloadBlob(payload.blob, payload.fileName);
     }, `Exported ${cleanStem}_${params.colorModel}_composite.png (${compositeLayout.dpi} DPI)`);
 
   const exportCompositeSvg = () =>
@@ -633,6 +642,13 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                   <button type="button" disabled={!result || isExporting} onClick={exportCompositeSvg} className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border font-semibold disabled:opacity-40 cursor-pointer hover:bg-paper-border/25">
                     <IconExport className="w-3.5 h-3.5" /> Composite SVG
                   </button>
+                  <GooglePhotosExportButton
+                    disabled={!result || isExporting || compTooLarge}
+                    label="Save Composite to Photos"
+                    getExportPayload={buildCompositePngPayload}
+                    onSuccess={(res) => onNotify(`Saved ${res.fileName} to Google Photos (${res.albumTitle}).`, 'info')}
+                    onError={(msg) => onNotify(msg, 'error')}
+                  />
                 </div>
 
                 <div className="p-3.5 rounded-xl border border-paper-border space-y-2.5">
