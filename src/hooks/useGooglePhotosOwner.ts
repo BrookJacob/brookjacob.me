@@ -154,18 +154,28 @@ function ensureInitialized() {
   }
 
   // Secret keyboard shortcut: Ctrl+Shift+Alt+P (or Cmd+Shift+Opt+P on macOS)
-  window.addEventListener('keydown', (e: KeyboardEvent) => {
-    if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.altKey && e.key.toLowerCase() === 'p') {
-      e.preventDefault();
-      const next = !state.isOwnerUiVisible;
-      writeStoredOwnerUiFlag(next);
-      setState({
-        isOwnerUiVisible: next,
-        error: null,
-        hasActiveToken: Boolean(getCachedGooglePhotosToken()),
-      });
-    }
-  });
+  // Check `e.code === 'KeyP'` because macOS Option+Shift+P emits '∏' for `e.key`.
+  window.addEventListener(
+    'keydown',
+    (e: KeyboardEvent) => {
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        e.altKey &&
+        (e.code === 'KeyP' || e.key.toLowerCase() === 'p')
+      ) {
+        e.preventDefault();
+        const next = !state.isOwnerUiVisible;
+        writeStoredOwnerUiFlag(next);
+        setState({
+          isOwnerUiVisible: next,
+          error: null,
+          hasActiveToken: Boolean(getCachedGooglePhotosToken()),
+        });
+      }
+    },
+    true
+  );
 
   // Subscribe to Firebase Auth state (only reveals/verifies for non-anonymous Google users)
   try {
