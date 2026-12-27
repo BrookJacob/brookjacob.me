@@ -15,18 +15,21 @@ import {
 import { rgbToLab } from '../../../lib/colorMath';
 import { getInkDisplayColor, type GlobalColorAdjustments } from '../../../lib/color';
 import {
+  carveLassoPolygonToPreviousPass,
+  carveRegionToPreviousPass,
   clearAllEditsAsDiff,
   fillLassoPolygon,
   floodFillRegion,
   replaceInkAsEdit,
   stampBrushSegment,
+  stampCarveBrushSegment,
   type EdgeAwareContext,
   type Point2D,
   type StrokeRecorder,
 } from '../../../lib/labels';
 import { createEditDiff, finalizeStrokeDiff, type EditDiff } from '../../../lib/history';
 import type { ImageCoord } from '../../../lib/viewport';
-import type { PaintTool, QuantizationWorkerApi } from './types';
+import type { CarveMode, PaintTool, QuantizationWorkerApi } from './types';
 
 export interface UsePaintToolsParams {
   worker: Pick<
@@ -41,6 +44,8 @@ export interface UsePaintToolsParams {
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   overlayCanvasRef: RefObject<HTMLCanvasElement>;
   globalAdjustments: GlobalColorAdjustments;
+  currentStep: number;
+  isCumulativeMode: boolean;
   ensureEditLayer: () => Uint8Array | null;
   pushEditDiff: (diff: EditDiff) => void;
   announce: (msg: string) => void;
@@ -52,6 +57,7 @@ const TOOL_ANNOUNCEMENTS: Record<PaintTool, string> = {
   brush: 'Brush tool selected',
   fill: 'Region fill tool selected',
   lasso: 'Lasso tool selected',
+  carve: 'Carve back tool selected',
   sample: 'Sample ink tool selected',
   restore: 'Restore tool selected',
 };
@@ -61,6 +67,8 @@ export const usePaintTools = ({
   originalCanvasRef,
   overlayCanvasRef,
   globalAdjustments,
+  currentStep,
+  isCumulativeMode,
   ensureEditLayer,
   pushEditDiff,
   announce,
@@ -77,17 +85,25 @@ export const usePaintTools = ({
 
   const [activeInkIndex, setActiveInkIndex] = useState<number>(0);
   const [paintTool, setPaintTool] = useState<PaintTool>('none');
+  const [carveMode, setCarveMode] = useState<CarveMode>('region');
   const [brushSize, setBrushSize] = useState<number>(24);
   const [edgeAware, setEdgeAware] = useState<boolean>(false);
 
   const activeStrokeRef = useRef<{
     active: boolean;
+    kind: 'paint' | 'carve';
     lastX: number;
     lastY: number;
     recorder: StrokeRecorder;
     edgeAware?: EdgeAwareContext;
+    maxVisiblePassIndex: number;
+    isCumulativeMode: boolean;
   } | null>(null);
-  const activeLassoRef = useRef<{ active: boolean; points: Point2D[] } | null>(null);
+  const activeLassoRef = useRef<{
+    active: boolean;
+    kind: 'fill' | 'carve';
+    points: Point2D[];
+  } | null>(null);
 
   const clearLassoOverlay = useCallback(() => {
     const overlay = overlayCanvasRef.current;
@@ -219,6 +235,89 @@ export const usePaintTools = ({
       const layer = ensureEditLayer();
       if (!layer) return;
 
+      const maxVisiblePassIndex = Math.max(0, Math.min(currentStep - 1, inks.length - 1));
+
+      if (paintTool === 'carve') {
+        if (carveMode === 'region') {
+          const res = carveRegionToPreviousPass(
+            cache.indices,
+            layer,
+            cache.width,
+            cache.height,
+            coord.x,
+            coord.y,
+            inks.length,
+            maxVisiblePassIndex,
+            isCumulativeMode
+          );
+          if (res.indices.length > 0) {
+            const targetLabel = res.toPass >= 0 ? `Pass ${res.toPass + 1}` : 'Paper';
+            const fromLabel = `Pass ${res.fromPass + 1}`;
+            pushEditDiff(
+              createEditDiff(
+                res.indices,
+                res.oldValues,
+                res.newValues,
+                `Carve ${fromLabel} → ${targetLabel}`
+              )
+            );
+            if (res.dirtyRect) {
+              repaintDirtyRect(res.dirtyRect);
+            } else {
+              triggerFastRepaint();
+            }
+            commitEditStats();
+            announce(`Carved ${fromLabel} region to ${targetLabel}`);
+          }
+          return;
+        }
+
+        if (carveMode === 'lasso') {
+          activeLassoRef.current = {
+            active: true,
+            kind: 'carve',
+            points: [{ x: coord.x, y: coord.y }],
+          };
+          drawLassoOverlay(activeLassoRef.current.points);
+          return;
+        }
+
+        // carveMode === 'brush'
+        const recorder: StrokeRecorder = {
+          originalValues: new Map(),
+          newValue: 0,
+        };
+        activeStrokeRef.current = {
+          active: true,
+          kind: 'carve',
+          lastX: coord.x,
+          lastY: coord.y,
+          recorder,
+          maxVisiblePassIndex,
+          isCumulativeMode,
+        };
+
+        const dirty = stampCarveBrushSegment(
+          cache.indices,
+          layer,
+          cache.width,
+          cache.height,
+          coord.x,
+          coord.y,
+          coord.x,
+          coord.y,
+          brushSize,
+          inks.length,
+          maxVisiblePassIndex,
+          isCumulativeMode,
+          recorder
+        );
+        if (dirty) {
+          repaintDirtyRect(dirty);
+        }
+        return;
+      }
+
       const targetEditValue = paintTool === 'restore' ? 0 : activeInkIndex + 1;
 
       if (paintTool === 'fill') {
@@ -246,6 +345,7 @@ export const usePaintTools = ({
       if (paintTool === 'lasso') {
         activeLassoRef.current = {
           active: true,
+          kind: 'fill',
           points: [{ x: coord.x, y: coord.y }],
         };
         drawLassoOverlay(activeLassoRef.current.points);
@@ -276,10 +376,13 @@ export const usePaintTools = ({
         };
         activeStrokeRef.current = {
           active: true,
+          kind: 'paint',
           lastX: coord.x,
           lastY: coord.y,
           recorder,
           edgeAware: edgeCtx,
+          maxVisiblePassIndex,
+          isCumulativeMode,
         };
 
         const dirty = stampBrushSegment(
@@ -304,13 +407,16 @@ export const usePaintTools = ({
       activeInkIndex,
       announce,
       brushSize,
+      carveMode,
       clusterAssignmentsRef,
       commitEditStats,
+      currentStep,
       drawLassoOverlay,
       edgeAware,
       editLayerRef,
       ensureEditLayer,
       inks.length,
+      isCumulativeMode,
       originalCanvasRef,
       paintTool,
       pushEditDiff,
@@ -338,19 +444,36 @@ export const usePaintTools = ({
         const layer = editLayerRef.current;
         if (!layer) return;
         const stroke = activeStrokeRef.current;
-        const dirty = stampBrushSegment(
-          layer,
-          cache.width,
-          cache.height,
-          stroke.lastX,
-          stroke.lastY,
-          coord.x,
-          coord.y,
-          brushSize,
-          stroke.recorder.newValue,
-          stroke.recorder,
-          stroke.edgeAware
-        );
+        const dirty =
+          stroke.kind === 'carve'
+            ? stampCarveBrushSegment(
+                cache.indices,
+                layer,
+                cache.width,
+                cache.height,
+                stroke.lastX,
+                stroke.lastY,
+                coord.x,
+                coord.y,
+                brushSize,
+                inks.length,
+                stroke.maxVisiblePassIndex,
+                stroke.isCumulativeMode,
+                stroke.recorder
+              )
+            : stampBrushSegment(
+                layer,
+                cache.width,
+                cache.height,
+                stroke.lastX,
+                stroke.lastY,
+                coord.x,
+                coord.y,
+                brushSize,
+                stroke.recorder.newValue,
+                stroke.recorder,
+                stroke.edgeAware
+              );
         stroke.lastX = coord.x;
         stroke.lastY = coord.y;
         if (dirty) {
@@ -358,28 +481,51 @@ export const usePaintTools = ({
         }
       }
     },
-    [brushSize, clusterAssignmentsRef, drawLassoOverlay, editLayerRef, repaintDirtyRect]
+    [brushSize, clusterAssignmentsRef, drawLassoOverlay, editLayerRef, inks.length, repaintDirtyRect]
   );
 
   const handlePaintPointerUp = useCallback(() => {
     const cache = clusterAssignmentsRef.current;
 
     if (activeLassoRef.current?.active) {
-      const pts = activeLassoRef.current.points;
+      const { points: pts, kind } = activeLassoRef.current;
       activeLassoRef.current = null;
       clearLassoOverlay();
       if (cache && pts.length >= 3) {
         const layer = ensureEditLayer();
         if (layer) {
-          const res = fillLassoPolygon(layer, cache.width, cache.height, pts, activeInkIndex + 1);
+          const maxVisiblePassIndex = Math.max(0, Math.min(currentStep - 1, inks.length - 1));
+          const res =
+            kind === 'carve'
+              ? carveLassoPolygonToPreviousPass(
+                  cache.indices,
+                  layer,
+                  cache.width,
+                  cache.height,
+                  pts,
+                  inks.length,
+                  maxVisiblePassIndex,
+                  isCumulativeMode
+                )
+              : fillLassoPolygon(layer, cache.width, cache.height, pts, activeInkIndex + 1);
           if (res.indices.length > 0) {
-            pushEditDiff(createEditDiff(res.indices, res.oldValues, res.newValues, 'Lasso fill'));
+            pushEditDiff(
+              createEditDiff(
+                res.indices,
+                res.oldValues,
+                res.newValues,
+                kind === 'carve' ? 'Carve lasso' : 'Lasso fill'
+              )
+            );
             if (res.dirtyRect) {
               repaintDirtyRect(res.dirtyRect);
             } else {
               triggerFastRepaint();
             }
             commitEditStats();
+            if (kind === 'carve') {
+              announce('Carved lasso selection to previous pass');
+            }
           }
         }
       }
@@ -391,7 +537,11 @@ export const usePaintTools = ({
       activeStrokeRef.current = null;
       const layer = editLayerRef.current;
       if (layer) {
-        const diff = finalizeStrokeDiff(stroke.recorder, layer, 'Brush stroke');
+        const diff = finalizeStrokeDiff(
+          stroke.recorder,
+          layer,
+          stroke.kind === 'carve' ? 'Carve brush stroke' : 'Brush stroke'
+        );
         if (diff) {
           pushEditDiff(diff);
           commitEditStats();
@@ -400,11 +550,15 @@ export const usePaintTools = ({
     }
   }, [
     activeInkIndex,
+    announce,
     clearLassoOverlay,
     clusterAssignmentsRef,
     commitEditStats,
+    currentStep,
     editLayerRef,
     ensureEditLayer,
+    inks.length,
+    isCumulativeMode,
     pushEditDiff,
     repaintDirtyRect,
     triggerFastRepaint,
@@ -426,6 +580,8 @@ export const usePaintTools = ({
     setActiveInkIndex,
     activeInkColor,
     paintTool,
+    carveMode,
+    setCarveMode,
     brushSize,
     setBrushSize,
     edgeAware,

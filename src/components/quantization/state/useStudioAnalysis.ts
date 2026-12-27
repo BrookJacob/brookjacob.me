@@ -2,14 +2,13 @@
  * Review analysis: debounced adjacent-region contrast, speck detection,
  * deterministic insights, and the contrast/speck highlight overlay.
  */
-import { useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { getInkDisplayColor, type GlobalColorAdjustments } from '../../../lib/color';
 import {
   computeAdjacencyContrast,
   computeInkCoverage,
   detectIsolatedSpecks,
   type AdjacencyContrastResult,
-  type Point2D,
 } from '../../../lib/labels';
 import { computeInsights, type Insight } from '../../../lib/insights';
 import { getPairKey } from '../ContrastPanel';
@@ -29,7 +28,7 @@ export interface UseStudioAnalysisParams {
   settings: StudioSettings;
   globalAdjustments: GlobalColorAdjustments;
   overlayCanvasRef: RefObject<HTMLCanvasElement>;
-  activeLassoRef: MutableRefObject<{ active: boolean; points: Point2D[] } | null>;
+  activeLassoRef: RefObject<{ active: boolean } | null>;
 }
 
 export const useStudioAnalysis = ({
@@ -204,10 +203,11 @@ export const useStudioAnalysis = ({
           for (let x = 0; x < width; x++) {
             const p = rowOff + x;
             const a = finalLabels[p];
+            if (a >= k) continue;
 
             if (x + 1 < width) {
               const b = finalLabels[p + 1];
-              if (b !== a) {
+              if (b !== a && b < k) {
                 const lo = a < b ? a : b;
                 const hi = a < b ? b : a;
                 const rgb = pairColor.get(lo * k + hi);
@@ -219,7 +219,7 @@ export const useStudioAnalysis = ({
             }
             if (hasBottom) {
               const b = finalLabels[nextRowOff + x];
-              if (b !== a) {
+              if (b !== a && b < k) {
                 const lo = a < b ? a : b;
                 const hi = a < b ? b : a;
                 const rgb = pairColor.get(lo * k + hi);

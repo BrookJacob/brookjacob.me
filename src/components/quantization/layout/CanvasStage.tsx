@@ -90,9 +90,14 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
     }
   };
 
+  const isBrushCursorTool =
+    paint.paintTool === 'brush' ||
+    paint.paintTool === 'restore' ||
+    (paint.paintTool === 'carve' && paint.carveMode === 'brush');
+
   const toolCursorClass = view.isEyedropperActive
     ? 'cursor-crosshair ring-2 ring-inset ring-paper-accent dark:ring-carbon-accent'
-    : paint.paintTool === 'brush' || paint.paintTool === 'restore'
+    : isBrushCursorTool
     ? 'cursor-none'
     : isPaintToolActive
     ? 'cursor-crosshair'
@@ -141,8 +146,11 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
             viewMode !== 'source' && !view.isEyedropperActive && !view.isZoomToolActive
               ? {
                   diameterPx: paint.brushSize,
-                  colorHex: paint.paintTool === 'restore' ? '#ffffff' : paint.activeInkColor,
-                  visible: paint.paintTool === 'brush' || paint.paintTool === 'restore',
+                  colorHex:
+                    paint.paintTool === 'restore' || paint.paintTool === 'carve'
+                      ? '#ffffff'
+                      : paint.activeInkColor,
+                  visible: isBrushCursorTool,
                 }
               : undefined
           }

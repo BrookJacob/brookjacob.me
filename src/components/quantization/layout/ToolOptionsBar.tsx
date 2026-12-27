@@ -11,9 +11,10 @@ import type { FC } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import * as Slider from '@radix-ui/react-slider';
 import * as Toggle from '@radix-ui/react-toggle';
+import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import { getInkDisplayColor } from '../../../lib/color';
 import { useStudio } from '../state/useStudio';
-import type { PaintTool } from '../state/types';
+import type { CarveMode, PaintTool } from '../state/types';
 import { HelpTip } from '../HelpTip';
 import { IconClose } from '../../studios/shared/StudioIcons';
 
@@ -22,6 +23,7 @@ const TOOL_LABELS: Record<PaintTool, string> = {
   brush: 'Brush',
   fill: 'Fill bucket',
   lasso: 'Lasso',
+  carve: 'Carve back',
   sample: 'Sample ink',
   restore: 'Restore',
 };
@@ -35,7 +37,10 @@ export const ToolOptionsBar: FC = () => {
   if (ui.studioMode !== 'pro') return null;
   if (activeTool === 'none' && history.editedPixelCount === 0) return null;
 
-  const isBrushLike = activeTool === 'brush' || activeTool === 'restore';
+  const isBrushLike =
+    activeTool === 'brush' ||
+    activeTool === 'restore' ||
+    (activeTool === 'carve' && paint.carveMode === 'brush');
   const showInkPicker =
     activeTool === 'brush' || activeTool === 'fill' || activeTool === 'lasso' || activeTool === 'sample';
 
@@ -54,7 +59,45 @@ export const ToolOptionsBar: FC = () => {
           <span>{TOOL_LABELS[activeTool]}</span>
           {activeTool === 'brush' && <HelpTip topic="brush" />}
           {activeTool === 'fill' && <HelpTip topic="regionFill" />}
+          {activeTool === 'carve' && <HelpTip topic="carve" />}
         </span>
+
+        {/* Carve Back Mode Selector */}
+        {activeTool === 'carve' && (
+          <>
+            <ToggleGroup.Root
+              type="single"
+              value={paint.carveMode}
+              onValueChange={(next) => {
+                if (next === 'region' || next === 'brush' || next === 'lasso') {
+                  paint.cancelActiveStroke();
+                  paint.setCarveMode(next as CarveMode);
+                }
+              }}
+              aria-label="Carve back mode"
+              className="inline-flex items-center rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 p-0.5 shrink-0"
+            >
+              {(
+                [
+                  { id: 'region', label: 'Region' },
+                  { id: 'brush', label: 'Brush' },
+                  { id: 'lasso', label: 'Lasso' },
+                ] as const
+              ).map((mode) => (
+                <ToggleGroup.Item
+                  key={mode.id}
+                  value={mode.id}
+                  className="min-h-[24px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+                >
+                  {mode.label}
+                </ToggleGroup.Item>
+              ))}
+            </ToggleGroup.Root>
+            <span className="hidden @md/studio:inline font-mono text-[10px] text-paper-muted dark:text-carbon-muted shrink-0">
+              → Prev pass / Paper
+            </span>
+          </>
+        )}
 
         {/* Active Ink Swatch Picker */}
         {showInkPicker && inks.length > 0 && (

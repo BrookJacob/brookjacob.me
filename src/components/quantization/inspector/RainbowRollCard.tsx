@@ -6,10 +6,14 @@
  * spatial bounds, and stop spacing in the fast render tier (instant repaint,
  * undoable via StudioSnapshot).
  */
-import type { FC } from 'react';
+import { useRef, useState, type FC, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   buildCssGradientPreview,
+  buildCssGradientPreviewFromStops,
+  DEFAULT_BLEND_SOFTNESS,
   formatPassRangeLabel,
+  MIN_BAND_WIDTH_SHARE,
+  type CompiledRainbowRoll,
   type GradientBoundsMode,
   type GradientColorSpace,
   type GradientStopSpacing,
@@ -29,6 +33,7 @@ export interface RainbowRollCardProps {
   roll: RainbowRoll;
   rollNumber: number;
   members: RainbowRollMember[];
+  compiled?: CompiledRainbowRoll;
   isExpanded: boolean;
   onToggleExpand: () => void;
   onUpdate: (patch: Partial<Omit<RainbowRoll, 'id'>>, coalesceKey?: string | null) => void;
@@ -57,7 +62,12 @@ const BOUNDS_OPTIONS: Array<{ value: GradientBoundsMode; label: string; title: s
 ];
 
 const SPACING_OPTIONS: Array<{ value: GradientStopSpacing; label: string; title: string }> = [
-  { value: 'auto', label: 'Auto', title: 'Place color stops at each layer’s natural centroid' },
+  {
+    value: 'bands',
+    label: 'Bands',
+    title: 'Represent each color band’s measured length along the gradient (with draggable seams)',
+  },
+  { value: 'auto', label: 'Auto', title: 'Place color stops at each layer’s centroid' },
   { value: 'even', label: 'Even', title: 'Distribute color stops uniformly' },
 ];
 
@@ -65,6 +75,7 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
   roll,
   rollNumber,
   members,
+  compiled,
   isExpanded,
   onToggleExpand,
   onUpdate,
@@ -72,18 +83,112 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
   onRemove,
   onRecolorMember,
 }) => {
+  const rampRef = useRef<HTMLDivElement>(null);
+  const [draggingSeamIdx, setDraggingSeamIdx] = useState<number | null>(null);
+
   const passIndices = members.map((m) => m.index);
   const rangeLabel = formatPassRangeLabel(passIndices);
-  const directionalCss = buildCssGradientPreview(
-    members,
-    roll.angle,
-    roll.reversed,
-    roll.colorSpace
-  );
-  const horizontalCss = buildCssGradientPreview(members, 90, roll.reversed, roll.colorSpace);
+  const hasCompiledStops = Boolean(compiled && compiled.stops.length > 0);
 
-  const orderedMembers = roll.reversed ? [...members].reverse() : members;
-  const hexSummary = orderedMembers.map((m) => m.hex.toUpperCase()).join(' → ');
+  const directionalCss = hasCompiledStops
+    ? buildCssGradientPreviewFromStops(compiled!.stops, roll.angle, roll.colorSpace)
+    : buildCssGradientPreview(members, roll.angle, roll.reversed, roll.colorSpace);
+  const horizontalCss = hasCompiledStops
+    ? buildCssGradientPreviewFromStops(compiled!.stops, 90, roll.colorSpace)
+    : buildCssGradientPreview(members, 90, roll.reversed, roll.colorSpace);
+
+  const memberById = new Map<string, RainbowRollMember>();
+  for (const m of members) memberById.set(m.inkId, m);
+
+  const resolvedBands = compiled?.bands ?? [];
+  const isBandsMode = roll.stopSpacing === 'bands';
+  const blendSoftness = roll.blendSoftness ?? DEFAULT_BLEND_SOFTNESS;
+  const hasManualBandWeights = Boolean(roll.bandWeights && Object.keys(roll.bandWeights).length > 0);
+
+  // Visual stop chip order matches compiled band order when available
+  const orderedChips: Array<{ member: RainbowRollMember; widthPct: number | null }> =
+    resolvedBands.length === members.length
+      ? resolvedBands
+          .map((band) => {
+            const member = memberById.get(band.inkId);
+            if (!member) return null;
+            return {
+              member,
+              widthPct: isBandsMode ? Math.round(band.widthShare * 100) : null,
+            };
+          })
+          .filter((item): item is { member: RainbowRollMember; widthPct: number | null } => item !== null)
+      : (roll.reversed ? [...members].reverse() : members).map((member) => ({
+          member,
+          widthPct: null,
+        }));
+
+  const hexSummary = orderedChips.map((c) => c.member.hex.toUpperCase()).join(' → ');
+
+  const commitSeamPosition = (seamIdx: number, nextPos: number) => {
+    if (resolvedBands.length < 2 || seamIdx < 0 || seamIdx >= resolvedBands.length - 1) return;
+    const leftBand = resolvedBands[seamIdx];
+    const rightBand = resolvedBands[seamIdx + 1];
+    const minPos = leftBand.start + MIN_BAND_WIDTH_SHARE;
+    const maxPos = rightBand.end - MIN_BAND_WIDTH_SHARE;
+    if (maxPos <= minPos) return;
+
+    const clamped = Math.max(minPos, Math.min(maxPos, nextPos));
+    const nextWeights: Record<string, number> = {};
+    for (let i = 0; i < resolvedBands.length; i++) {
+      const band = resolvedBands[i];
+      let share = band.widthShare;
+      if (i === seamIdx) {
+        share = clamped - band.start;
+      } else if (i === seamIdx + 1) {
+        share = band.end - clamped;
+      }
+      nextWeights[band.inkId] = Math.round(Math.max(MIN_BAND_WIDTH_SHARE, share) * 10000) / 10000;
+    }
+
+    onUpdate({ bandWeights: nextWeights }, `RAINBOW_ROLL_BANDS_${roll.id}`);
+  };
+
+  const updateSeamFromClientX = (seamIdx: number, clientX: number) => {
+    const el = rampRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = (clientX - rect.left) / rect.width;
+    commitSeamPosition(seamIdx, ratio);
+  };
+
+  const handleSeamPointerDown = (seamIdx: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDraggingSeamIdx(seamIdx);
+    updateSeamFromClientX(seamIdx, e.clientX);
+  };
+
+  const handleSeamPointerMove = (seamIdx: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (draggingSeamIdx !== seamIdx) return;
+    e.stopPropagation();
+    updateSeamFromClientX(seamIdx, e.clientX);
+  };
+
+  const handleSeamPointerUp = (seamIdx: number, e: ReactPointerEvent<HTMLDivElement>) => {
+    if (draggingSeamIdx !== seamIdx) return;
+    e.stopPropagation();
+    setDraggingSeamIdx(null);
+  };
+
+  const handleSeamKeyDown = (seamIdx: number, e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (seamIdx < 0 || seamIdx >= resolvedBands.length - 1) return;
+    const step = e.shiftKey ? 0.05 : 0.01;
+    const curPos = resolvedBands[seamIdx].end;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      commitSeamPosition(seamIdx, curPos - step);
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      commitSeamPosition(seamIdx, curPos + step);
+    }
+  };
 
   return (
     <div
@@ -143,34 +248,92 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
       {/* Expanded Controls */}
       {isExpanded && (
         <div className="px-2.5 pb-2.5 pt-1.5 border-t border-paper-border/60 dark:border-carbon-border/60 space-y-2.5 text-xs">
-          {/* Horizontal Ramp Preview Strip */}
+          {/* Horizontal Ramp Preview Strip (with draggable seam handles in Bands mode) */}
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1 text-[10px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
                 <span>Rainbow Roll Ramp</span>
                 <HelpTip topic="rainbowRoll" />
               </span>
-              <button
-                type="button"
-                onClick={() => onUpdate({ reversed: !roll.reversed })}
-                aria-pressed={roll.reversed}
-                title="Reverse gradient color order"
-                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent ${
-                  roll.reversed
-                    ? 'border-paper-accent dark:border-carbon-accent bg-paper-accent/15 text-paper-accent dark:text-carbon-accent'
-                    : 'border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                }`}
-              >
-                <IconSwap className="w-3 h-3" />
-                <span>Reverse</span>
-              </button>
+              <div className="inline-flex items-center gap-1">
+                {isBandsMode && hasManualBandWeights && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdate({ bandWeights: undefined })}
+                    title="Reset band widths back to auto-measured sky lengths"
+                    className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border text-[10px] font-semibold text-paper-accent dark:text-carbon-accent hover:bg-paper-accent/10 cursor-pointer transition-colors"
+                  >
+                    Auto widths
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onUpdate({ reversed: !roll.reversed })}
+                  aria-pressed={roll.reversed}
+                  title="Reverse gradient color order"
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold cursor-pointer transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent ${
+                    roll.reversed
+                      ? 'border-paper-accent dark:border-carbon-accent bg-paper-accent/15 text-paper-accent dark:text-carbon-accent'
+                      : 'border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                  }`}
+                >
+                  <IconSwap className="w-3 h-3" />
+                  <span>Reverse</span>
+                </button>
+              </div>
             </div>
-            <div
-              role="img"
-              aria-label={`Gradient stops: ${hexSummary}`}
-              className="h-3.5 w-full rounded-md border border-black/25 shadow-2xs"
-              style={{ background: horizontalCss, forcedColorAdjust: 'none' }}
-            />
+            <div className="relative py-1">
+              <div
+                ref={rampRef}
+                role="img"
+                aria-label={`Gradient stops: ${hexSummary}`}
+                className="relative h-4 w-full rounded-md border border-black/25 shadow-2xs select-none"
+                style={{ background: horizontalCss, forcedColorAdjust: 'none' }}
+              >
+                {isBandsMode &&
+                  resolvedBands.length >= 2 &&
+                  resolvedBands.slice(0, -1).map((band, seamIdx) => {
+                    const nextBand = resolvedBands[seamIdx + 1];
+                    const posPct = band.end * 100;
+                    const minPct = Math.round((band.start + MIN_BAND_WIDTH_SHARE) * 100);
+                    const maxPct = Math.round((nextBand.end - MIN_BAND_WIDTH_SHARE) * 100);
+                    const active = draggingSeamIdx === seamIdx;
+                    return (
+                      <div
+                        key={`${band.inkId}-${nextBand.inkId}`}
+                        role="slider"
+                        tabIndex={0}
+                        aria-label={`Band seam between Pass ${band.passIndex + 1} and Pass ${nextBand.passIndex + 1}`}
+                        aria-valuemin={minPct}
+                        aria-valuemax={maxPct}
+                        aria-valuenow={Math.round(posPct)}
+                        title={`Drag to adjust Pass ${band.passIndex + 1} / Pass ${nextBand.passIndex + 1} width (${Math.round(posPct)}%)`}
+                        onPointerDown={(e) => handleSeamPointerDown(seamIdx, e)}
+                        onPointerMove={(e) => handleSeamPointerMove(seamIdx, e)}
+                        onPointerUp={(e) => handleSeamPointerUp(seamIdx, e)}
+                        onPointerCancel={() => setDraggingSeamIdx(null)}
+                        onKeyDown={(e) => handleSeamKeyDown(seamIdx, e)}
+                        style={{ left: `${posPct}%` }}
+                        className="absolute -inset-y-1.5 -ml-2 w-4 flex items-center justify-center cursor-ew-resize touch-none group focus:outline-none z-10"
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={`w-1.5 h-5 rounded-full border border-black/60 bg-white shadow-sm transition-transform ${
+                            active
+                              ? 'scale-125 ring-2 ring-paper-accent dark:ring-carbon-accent'
+                              : 'group-hover:scale-110 group-focus-visible:ring-2 group-focus-visible:ring-paper-accent dark:group-focus-visible:ring-carbon-accent'
+                          }`}
+                        />
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+            {isBandsMode && resolvedBands.length >= 2 && (
+              <p className="text-[10px] text-paper-muted dark:text-carbon-muted m-0 leading-tight">
+                Drag handles on the ramp to adjust color band lengths.
+              </p>
+            )}
           </div>
 
           {/* Direction / Angle Slider + Quick Presets */}
@@ -242,12 +405,12 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
           </div>
 
           {/* Fit + Stop Spacing */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <span className="block text-[10px] font-medium text-paper-muted dark:text-carbon-muted">
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-paper-muted dark:text-carbon-muted">
                 Fit
               </span>
-              <div role="group" aria-label="Gradient spatial bounds" className="grid grid-cols-2 rounded-md border border-paper-border dark:border-carbon-border overflow-hidden">
+              <div role="group" aria-label="Gradient spatial bounds" className="inline-flex rounded-md border border-paper-border dark:border-carbon-border overflow-hidden">
                 {BOUNDS_OPTIONS.map((opt) => {
                   const active = roll.boundsMode === opt.value;
                   return (
@@ -257,7 +420,7 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
                       aria-pressed={active}
                       title={opt.title}
                       onClick={() => onUpdate({ boundsMode: opt.value })}
-                      className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors truncate ${
+                      className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
                         active
                           ? 'bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg'
                           : 'bg-paper-bg dark:bg-carbon-bg text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
@@ -270,11 +433,11 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
               </div>
             </div>
 
-            <div className="space-y-1">
-              <span className="block text-[10px] font-medium text-paper-muted dark:text-carbon-muted">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-paper-muted dark:text-carbon-muted">
                 Stops
               </span>
-              <div role="group" aria-label="Gradient stop spacing" className="grid grid-cols-2 rounded-md border border-paper-border dark:border-carbon-border overflow-hidden">
+              <div role="group" aria-label="Gradient stop spacing" className="inline-flex rounded-md border border-paper-border dark:border-carbon-border overflow-hidden">
                 {SPACING_OPTIONS.map((opt) => {
                   const active = roll.stopSpacing === opt.value;
                   return (
@@ -284,7 +447,7 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
                       aria-pressed={active}
                       title={opt.title}
                       onClick={() => onUpdate({ stopSpacing: opt.value })}
-                      className={`px-1.5 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors truncate ${
+                      className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer transition-colors ${
                         active
                           ? 'bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg'
                           : 'bg-paper-bg dark:bg-carbon-bg text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
@@ -296,16 +459,31 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
                 })}
               </div>
             </div>
+
+            {isBandsMode && (
+              <SliderField
+                label="Seam Blend"
+                value={blendSoftness}
+                min={0}
+                max={100}
+                valueDisplay={`${blendSoftness}%`}
+                onChange={(nextSoftness) =>
+                  onUpdate({ blendSoftness: nextSoftness }, `RAINBOW_ROLL_BLEND_${roll.id}`)
+                }
+              />
+            )}
           </div>
 
-          {/* Clickable Stop Chips (jump to recolor any stop ink) */}
+          {/* Clickable Stop Chips (jump to recolor any stop ink; shows band % in Bands mode) */}
           <div className="flex items-center gap-1 flex-wrap pt-0.5">
-            {orderedMembers.map((m) => (
+            {orderedChips.map(({ member: m, widthPct }) => (
               <button
                 key={m.inkId}
                 type="button"
                 onClick={() => onRecolorMember(m.inkId)}
-                title={`Click to recolor Pass ${m.index + 1} (${m.hex.toUpperCase()})`}
+                title={`Click to recolor Pass ${m.index + 1} (${m.hex.toUpperCase()})${
+                  widthPct !== null ? ` · ${widthPct}% of roll length` : ''
+                }`}
                 className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg hover:border-paper-accent dark:hover:border-carbon-accent text-[10px] font-mono text-paper-text dark:text-carbon-text cursor-pointer"
               >
                 <span
@@ -313,6 +491,9 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
                   style={{ backgroundColor: m.hex, forcedColorAdjust: 'none' }}
                 />
                 <span>P{m.index + 1}</span>
+                {widthPct !== null && (
+                  <span className="text-paper-muted dark:text-carbon-muted">{widthPct}%</span>
+                )}
               </button>
             ))}
           </div>

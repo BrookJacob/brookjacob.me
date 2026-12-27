@@ -63,6 +63,14 @@ export const IconLasso: FC<IconProps> = ({ className }) => (
   </svg>
 );
 
+export const IconCarve: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 3 3 8l9 5 9-5-9-5Z" />
+    <path d="m3 13 9 5 9-5" />
+    <path d="m3 18 9 5 9-5" strokeOpacity="0.45" />
+  </svg>
+);
+
 export const IconRestore: FC<IconProps> = ({ className }) => (
   <svg {...base(className)}>
     <path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21" />

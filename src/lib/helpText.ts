@@ -18,6 +18,7 @@ export type HelpTopicId =
   | 'brush'
   | 'regionFill'
   | 'lasso'
+  | 'carve'
   | 'restore'
   | 'contrastCheck'
   | 'recolor'
@@ -110,6 +111,10 @@ export const HELP_TEXT: Record<HelpTopicId, HelpEntry> = {
     label: 'Lasso Tool',
     body: 'Draws a freehand loop and reassigns everything inside to the active ink. Useful for blocking out large background areas or simplifying busy passages.',
   },
+  carve: {
+    label: 'Carve Back (Previous Pass)',
+    body: 'Removes a region of color to reveal the previous pass behind it—or bare paper from Pass 1. Use Region to click whole shapes, Brush to peel back one pass per stroke, or Lasso to carve a custom area.',
+  },
   restore: {
     label: 'Restore Tool',
     body: 'Paints edited pixels back to their automatic clustered assignment so you can undo local touch-ups without clearing the rest of your hand edits.',
@@ -128,6 +133,6 @@ export const HELP_TEXT: Record<HelpTopicId, HelpEntry> = {
   },
   rainbowRoll: {
     label: 'Rainbow Roll (Split Fountain)',
-    body: 'Blends a range of ink passes into one continuous spatial gradient across the block, like rolling multiple side-by-side inks with a single brayer. Adjust direction, bounds, and color space without re-clustering.',
+    body: 'Blends a range of ink passes into one continuous spatial gradient across the block, like rolling side-by-side inks with a single brayer. Bands mode preserves each color band’s measured length along the gradient—drag the seam dividers on the ramp or tune Seam Blend to dial in the transition.',
   },
 };

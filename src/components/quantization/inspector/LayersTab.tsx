@@ -21,7 +21,12 @@ import {
   isNeutralAdjustments,
 } from '../../../lib/color';
 import { NEAR_DUPLICATE_DELTA_E } from '../../../lib/colorMath';
-import { buildCssGradientPreview, formatPassRangeLabel } from '../../../lib/rainbowRoll';
+import {
+  buildCssGradientPreview,
+  buildCssGradientPreviewFromStops,
+  formatPassRangeLabel,
+  type CompiledRainbowRoll,
+} from '../../../lib/rainbowRoll';
 import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
 import { HelpTip } from '../HelpTip';
@@ -99,7 +104,18 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
     const idToIdx = new Map<string, number>();
     inks.forEach((ink, idx) => idToIdx.set(ink.id, idx));
 
-    const resolved: Array<{ roll: (typeof rainbowRolls)[number]; members: RainbowRollMember[] }> = [];
+    const compiledById = new Map<string, CompiledRainbowRoll>();
+    if (worker.compiledRainbowRolls) {
+      for (const compiled of worker.compiledRainbowRolls.rolls) {
+        compiledById.set(compiled.id, compiled);
+      }
+    }
+
+    const resolved: Array<{
+      roll: (typeof rainbowRolls)[number];
+      members: RainbowRollMember[];
+      compiled?: CompiledRainbowRoll;
+    }> = [];
     const badgeMap = new Map<string, { label: string; gradientCss: string }>();
 
     for (const roll of rainbowRolls) {
@@ -115,16 +131,20 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
       members.sort((a, b) => a.index - b.index);
       if (members.length < 2) continue;
 
-      resolved.push({ roll, members });
+      const compiled = compiledById.get(roll.id);
+      resolved.push({ roll, members, compiled });
       const label = `Rainbow Roll (${formatPassRangeLabel(members.map((m) => m.index))})`;
-      const gradientCss = buildCssGradientPreview(members, 90, roll.reversed, roll.colorSpace);
+      const gradientCss =
+        compiled && compiled.stops.length > 0
+          ? buildCssGradientPreviewFromStops(compiled.stops, 90, roll.colorSpace)
+          : buildCssGradientPreview(members, 90, roll.reversed, roll.colorSpace);
       for (const m of members) {
         badgeMap.set(m.inkId, { label, gradientCss });
       }
     }
 
     return { resolvedRolls: resolved, inkRollBadgeMap: badgeMap };
-  }, [globalAdjustments, inks, overprintPlan, rainbowRolls]);
+  }, [globalAdjustments, inks, overprintPlan, rainbowRolls, worker.compiledRainbowRolls]);
 
   // Selected layers in ascending pass order for the inline Gradient action bar
   const selectedMembers = useMemo(() => {
@@ -565,12 +585,13 @@ export const LayersTab: FC<LayersTabProps> = ({ isCompact = false }) => {
         {/* Active Rainbow Rolls */}
         {resolvedRolls.length > 0 && (
           <div className="space-y-1.5 pb-1">
-            {resolvedRolls.map(({ roll, members }, rollIdx) => (
+            {resolvedRolls.map(({ roll, members, compiled }, rollIdx) => (
               <RainbowRollCard
                 key={roll.id}
                 roll={roll}
                 rollNumber={rollIdx + 1}
                 members={members}
+                compiled={compiled}
                 isExpanded={expandedRollId === roll.id}
                 onToggleExpand={() =>
                   setExpandedRollId((prev) => (prev === roll.id ? null : roll.id))

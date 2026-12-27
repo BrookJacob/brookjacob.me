@@ -234,7 +234,7 @@ export function simulateProofState(opts: ProofSimulationOptions): {
     } else {
       rawMask = new Uint8Array(numPixels);
       for (let p = 0; p < numPixels; p++) {
-        rawMask[p] = labels[p] >= i ? 255 : 0;
+        rawMask[p] = labels[p] !== 255 && labels[p] >= i ? 255 : 0;
       }
     }
     masks.push(inkGainPx !== 0 ? applyMaskGain(rawMask, width, height, inkGainPx) : rawMask);
@@ -624,7 +624,11 @@ export function analyzeProofDiscrepancy(params: {
     const passInfo = passes[idx];
     regions.push({
       passIndex: idx,
-      label: passInfo ? `Pass ${passInfo.pass} (${passInfo.label})` : `Region ${idx + 1}`,
+      label: passInfo
+        ? `Pass ${passInfo.pass} (${passInfo.label})`
+        : idx === 255
+        ? 'Paper (Step 0)'
+        : `Region ${idx + 1}`,
       expectedHex: rgbToHex(acc.expR / acc.count, acc.expG / acc.count, acc.expB / acc.count),
       measuredMeanHex: rgbToHex(acc.sumR / acc.count, acc.sumG / acc.count, acc.sumB / acc.count),
       pixelCount: acc.count,
