@@ -12,13 +12,16 @@ const { defineSecret } = require('firebase-functions/params');
 const logger = require('firebase-functions/logger');
 const sharp = require('sharp');
 const { encode } = require('blurhash');
-const admin = require('firebase-admin');
+const { getApps, initializeApp } = require('firebase-admin/app');
+const { getFirestore, FieldValue } = require('firebase-admin/firestore');
+const { getAuth } = require('firebase-admin/auth');
+const { getAppCheck } = require('firebase-admin/app-check');
 
 // Initialize Firebase Admin SDK if not already initialized
-if (!admin.apps.length) {
-  admin.initializeApp();
+if (getApps().length === 0) {
+  initializeApp();
 }
-const db = admin.firestore();
+const db = getFirestore();
 
 const { Resend } = require('resend');
 const {
@@ -450,7 +453,7 @@ exports.submitContactForm = onCall(
       senderName: cleanName,
       senderEmail: cleanEmail,
       message: cleanMessage,
-      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      createdAt: FieldValue.serverTimestamp(),
       status: 'unread',
     };
     if (cleanPrintName) docData.printName = cleanPrintName;
@@ -754,19 +757,19 @@ exports.castVote = onCall(
       if (!printDoc.exists) {
         transaction.set(printRef, {
           voteCount: voteType === 'want_print' ? 1 : 0,
-          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+          createdAt: FieldValue.serverTimestamp(),
           votingGroup: votingGroup && typeof votingGroup === 'string' ? votingGroup.trim() : null,
         });
       } else if (voteType === 'want_print') {
         transaction.update(printRef, {
-          voteCount: admin.firestore.FieldValue.increment(1),
+          voteCount: FieldValue.increment(1),
         });
       }
 
       // Record individual vote in subcollection
       transaction.set(voteRef, {
         voteType,
-        votedAt: admin.firestore.FieldValue.serverTimestamp(),
+        votedAt: FieldValue.serverTimestamp(),
         votingGroup: votingGroup && typeof votingGroup === 'string' ? votingGroup.trim() : null,
       });
     });
@@ -823,7 +826,7 @@ async function authenticateOwnerHttpRequest(req, res, ownerEmail) {
   let appCheckPresent = false;
   if (appCheckToken) {
     try {
-      await admin.appCheck().verifyToken(appCheckToken);
+      await getAppCheck().verifyToken(appCheckToken);
       appCheckPresent = true;
     } catch (err) {
       logger.warn('Google Photos HTTP request rejected: Invalid App Check token', err?.message);
@@ -836,7 +839,7 @@ async function authenticateOwnerHttpRequest(req, res, ownerEmail) {
   let decodedAuthToken = null;
   if (idToken) {
     try {
-      decodedAuthToken = await admin.auth().verifyIdToken(idToken);
+      decodedAuthToken = await getAuth().verifyIdToken(idToken);
     } catch (err) {
       logger.warn('Google Photos HTTP request rejected: Invalid Firebase ID token', err?.message);
     }
