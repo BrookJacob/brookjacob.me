@@ -18,12 +18,13 @@ import {
   type InkOpticsMode,
   type SpectralInkSpec,
 } from './inkBlending';
+import { hexToRgb } from './colorMath';
 
-export type ColorModel = 'rgb' | 'cmyk';
-export type DotShape = 'circle' | 'ellipse' | 'square';
+export type ColorModel = 'rgb' | 'cmyk' | 'spot';
+export type DotShape = 'circle' | 'ellipse' | 'square' | 'diamond' | 'line' | 'crosshatch';
 export type DotBlendMode = 'spectral-km' | 'multiply' | 'source-over' | 'additive';
 export type DotSamplingMode = 'cell-average' | 'center-pixel';
-export type DotPlacementMode = 'triangle' | 'subsample' | 'angled-grid';
+export type DotPlacementMode = 'triangle' | 'subsample' | 'angled-grid' | 'fm-stochastic';
 export type HalftoneCurve = 'area-linear' | 'radius-linear';
 export type MinDotPolicy = 'keep' | 'drop' | 'clamp';
 export type PlatePolarity = 'positive' | 'negative';
@@ -31,8 +32,8 @@ export type PhysicalUnit = 'in' | 'mm';
 export type SheetPresetId = 'custom' | 'letter' | 'tabloid' | 'super-b';
 export type MeshCount = 110 | 156 | 200 | 230 | 305 | 355;
 
-export type ChannelKey = 'r' | 'g' | 'b' | 'w' | 'c' | 'm' | 'y' | 'k';
-export type DotViewMode = 'composite' | 'plates' | ChannelKey;
+export type ChannelKey = 'r' | 'g' | 'b' | 'w' | 'c' | 'm' | 'y' | 'k' | 's1' | 's2' | 's3';
+export type DotViewMode = 'composite' | 'plates' | 'tac-heatmap' | ChannelKey;
 
 export interface MeshPresetInfo {
   mesh: MeshCount;
@@ -82,6 +83,9 @@ export const CHANNEL_META: Record<
   m: { label: 'Magenta', plateName: 'MAGENTA', shortLabel: 'M', defaultColor: '#e6007e' },
   y: { label: 'Yellow', plateName: 'YELLOW', shortLabel: 'Y', defaultColor: '#ffdd00' },
   k: { label: 'Black (K)', plateName: 'BLACK', shortLabel: 'K', defaultColor: '#1c1b1a' },
+  s1: { label: 'Spot 1', plateName: 'SPOT 1', shortLabel: 'S1', defaultColor: '#0b4f8a' },
+  s2: { label: 'Spot 2', plateName: 'SPOT 2', shortLabel: 'S2', defaultColor: '#c83e2b' },
+  s3: { label: 'Spot 3', plateName: 'SPOT 3', shortLabel: 'S3', defaultColor: '#f0c419' },
 };
 
 export const CLASSIC_ANGLES_RGB: Record<'r' | 'g' | 'b' | 'w', number> = {
@@ -98,6 +102,12 @@ export const CLASSIC_ANGLES_CMYK: Record<'c' | 'm' | 'y' | 'k', number> = {
   k: 45,
 };
 
+export const CLASSIC_ANGLES_SPOT: Record<'s1' | 's2' | 's3', number> = {
+  s1: 15,
+  s2: 45,
+  s3: 75,
+};
+
 export const DEFAULT_INK_COLORS: Record<ChannelKey, string> = {
   r: CHANNEL_META.r.defaultColor,
   g: CHANNEL_META.g.defaultColor,
@@ -107,6 +117,9 @@ export const DEFAULT_INK_COLORS: Record<ChannelKey, string> = {
   m: CHANNEL_META.m.defaultColor,
   y: CHANNEL_META.y.defaultColor,
   k: CHANNEL_META.k.defaultColor,
+  s1: CHANNEL_META.s1.defaultColor,
+  s2: CHANNEL_META.s2.defaultColor,
+  s3: CHANNEL_META.s3.defaultColor,
 };
 
 export const DEFAULT_SUBSTRATE_RGB = '#141413';
@@ -128,6 +141,10 @@ export interface HalftoneParams {
   jitterPercent: number; // 0..100 deterministic stochastic offset
   angles: Record<ChannelKey, number>; // degrees 0..180
   gcrAmount: number; // 0..1 for CMYK black generation
+  /** Soft Total Ink Coverage (TAC) cap % (180..400, default 280) to prevent pooling on uncoated rag. */
+  tacLimitPercent?: number;
+  /** Number of custom spot inks when colorModel === 'spot' (2 = duotone, 3 = tritone). */
+  spotCount?: 2 | 3;
   whiteUnderbase: boolean; // RGB dark-stock 4th plate
   underbaseChokeMm: number; // 0..0.8 mm inward choke for W plate
   trapChokeMm: number; // -0.5..+0.5 mm plate spread (+) or choke (-)
@@ -159,13 +176,18 @@ export type DotGeometryParams = Pick<
   | 'jitterPercent'
   | 'angles'
   | 'gcrAmount'
+  | 'tacLimitPercent'
+  | 'spotCount'
   | 'whiteUnderbase'
   | 'underbaseChokeMm'
   | 'trapChokeMm'
   | 'meshCount'
   | 'printWidthIn'
   | 'minDotPolicy'
->;
+> & {
+  /** Optional ink colors used when colorModel === 'spot' for subtractive tone unmixing. */
+  inkColors?: Partial<Record<ChannelKey, string>>;
+};
 
 export const DEFAULT_HALFTONE_PARAMS: HalftoneParams = {
   colorModel: 'cmyk',
@@ -184,8 +206,11 @@ export const DEFAULT_HALFTONE_PARAMS: HalftoneParams = {
   angles: {
     ...CLASSIC_ANGLES_RGB,
     ...CLASSIC_ANGLES_CMYK,
+    ...CLASSIC_ANGLES_SPOT,
   },
   gcrAmount: 0.7,
+  tacLimitPercent: 280,
+  spotCount: 2,
   whiteUnderbase: false,
   underbaseChokeMm: 0.2,
   trapChokeMm: 0,
@@ -355,9 +380,72 @@ const DISTINCT_QUADRANT_PERMUTATIONS: ReadonlyArray<readonly [number, number, nu
 })();
 
 /** Active channels in physical composite print order (bottom layer first). */
-export function getChannelOrder(colorModel: ColorModel, whiteUnderbase: boolean): ChannelKey[] {
+export function getChannelOrder(
+  colorModel: ColorModel,
+  whiteUnderbase: boolean,
+  spotCount: 2 | 3 = 2
+): ChannelKey[] {
   if (colorModel === 'cmyk') return ['y', 'm', 'c', 'k'];
+  if (colorModel === 'spot') return spotCount === 3 ? ['s3', 's2', 's1'] : ['s2', 's1'];
   return whiteUnderbase ? ['w', 'r', 'g', 'b'] : ['r', 'g', 'b'];
+}
+
+/**
+ * Unmix an RGB color (0..255) into 2 or 3 arbitrary spot-ink tones (0..1) via
+ * non-negative projected least-squares in subtractive absorption space (1 - rgb).
+ */
+export function rgbToSpotTones(
+  r: number,
+  g: number,
+  b: number,
+  spotHexes: ReadonlyArray<string>
+): number[] {
+  const k = spotHexes.length;
+  if (k === 0) return [];
+  const targetAbs: [number, number, number] = [
+    Math.max(0, Math.min(1, 1 - r / 255)),
+    Math.max(0, Math.min(1, 1 - g / 255)),
+    Math.max(0, Math.min(1, 1 - b / 255)),
+  ];
+  const bases = spotHexes.map((hex) => {
+    const rgb = hexToRgb(hex);
+    return [
+      Math.max(0.02, 1 - rgb.r / 255),
+      Math.max(0.02, 1 - rgb.g / 255),
+      Math.max(0.02, 1 - rgb.b / 255),
+    ] as [number, number, number];
+  });
+
+  // Coordinate-descent NNLS (8 iterations is exact & sub-microsecond for 2..3 bases)
+  const w = new Array<number>(k).fill(0);
+  for (let iter = 0; iter < 8; iter++) {
+    for (let j = 0; j < k; j++) {
+      let resR = targetAbs[0];
+      let resG = targetAbs[1];
+      let resB = targetAbs[2];
+      for (let m = 0; m < k; m++) {
+        if (m === j) continue;
+        resR -= w[m] * bases[m][0];
+        resG -= w[m] * bases[m][1];
+        resB -= w[m] * bases[m][2];
+      }
+      const bj = bases[j];
+      const dot = resR * bj[0] + resG * bj[1] + resB * bj[2];
+      const normSq = bj[0] * bj[0] + bj[1] * bj[1] + bj[2] * bj[2];
+      w[j] = Math.max(0, Math.min(1, normSq > 1e-6 ? dot / normSq : 0));
+    }
+  }
+  return w;
+}
+
+/** Soft-clamp total ink coverage across channels when exceeding `tacLimitPercent`. */
+function applyTacLimit(tones: number[], tacLimitPercent = 400): number[] {
+  const cap = Math.max(1.2, Math.min(4.0, tacLimitPercent / 100));
+  let sum = 0;
+  for (let i = 0; i < tones.length; i++) sum += tones[i];
+  if (sum <= cap || sum <= 1e-6) return tones;
+  const scale = cap / sum;
+  return tones.map((t) => t * scale);
 }
 
 /** Round-half-to-even (Python 3 `round()` parity). */
@@ -667,11 +755,27 @@ function generateRotatedChannel(
       let tone = 0;
 
       if (params.colorModel === 'cmyk') {
-        const cmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
-        const totalPct = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
-        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
+        const rawCmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
+        const rawTotalPct = (rawCmyk[0] + rawCmyk[1] + rawCmyk[2] + rawCmyk[3]) * 100;
+        if (rawTotalPct > peakInkTracker.value) peakInkTracker.value = rawTotalPct;
+        const cmyk =
+          params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
+            ? applyTacLimit(rawCmyk, params.tacLimitPercent)
+            : rawCmyk;
         tone =
           channelKey === 'c' ? cmyk[0] : channelKey === 'm' ? cmyk[1] : channelKey === 'y' ? cmyk[2] : cmyk[3];
+      } else if (params.colorModel === 'spot') {
+        const spotChannels: ChannelKey[] = (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
+        const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
+        const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
+        const rawTotalPct = rawSpots.reduce((acc, v) => acc + v, 0) * 100;
+        if (rawTotalPct > peakInkTracker.value) peakInkTracker.value = rawTotalPct;
+        const clamped =
+          params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
+            ? applyTacLimit(rawSpots, params.tacLimitPercent)
+            : rawSpots;
+        const idx = spotChannels.indexOf(channelKey);
+        tone = idx >= 0 ? clamped[idx] : 0;
       } else {
         const rn = sr / 255;
         const gn = sg / 255;
@@ -759,7 +863,11 @@ export function generateDotMatrix(
     params.allowOverlap
   );
 
-  const channelOrder = getChannelOrder(params.colorModel, params.whiteUnderbase);
+  const channelOrder = getChannelOrder(
+    params.colorModel,
+    params.whiteUnderbase,
+    params.spotCount ?? 2
+  );
   const printWidthIn = Math.max(0.5, params.printWidthIn);
   const pxPerIn = safeW > 0 ? safeW / printWidthIn : 100;
   const pxPerMm = pxPerIn / 25.4;
@@ -816,8 +924,137 @@ export function generateDotMatrix(
   let activeDotCount = 0;
   let minDiaPx = Infinity;
 
-  // Angled halftone grid mode (works for BOTH RGB+W and CMYK!)
-  if (params.placementMode === 'angled-grid') {
+  // FM Stochastic Atkinson error-diffusion screening (moiré-free micro-dots)
+  if (params.placementMode === 'fm-stochastic') {
+    const cellStep = Math.max(3, Math.round(gridSpacing * 0.55));
+    const cols = Math.ceil(safeW / cellStep);
+    const rows = Math.ceil(safeH / cellStep);
+    const fmRadius = Math.max(minPrintableRadiusPx, Math.min(maxRadius, cellStep * 0.48));
+    const spotChannels: ChannelKey[] =
+      (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
+    const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
+
+    const toneGrids: Partial<Record<ChannelKey, Float32Array>> = {};
+    for (const ch of channelOrder) toneGrids[ch] = new Float32Array(cols * rows);
+
+    for (let gy = 0; gy < rows; gy++) {
+      const y0 = gy * cellStep;
+      const y1 = Math.min(safeH, y0 + cellStep);
+      const cy = (y0 + y1) * 0.5;
+      for (let gx = 0; gx < cols; gx++) {
+        const x0 = gx * cellStep;
+        const x1 = Math.min(safeW, x0 + cellStep);
+        const cx = (x0 + x1) * 0.5;
+        const [sr, sg, sb] = samplePointRgb(
+          pixels,
+          integral,
+          safeW,
+          safeH,
+          cx,
+          cy,
+          cellStep * 0.5,
+          params.samplingMode
+        );
+        const idx = gy * cols + gx;
+        if (params.colorModel === 'cmyk') {
+          const rawCmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
+          const tot = (rawCmyk[0] + rawCmyk[1] + rawCmyk[2] + rawCmyk[3]) * 100;
+          if (tot > peakInkTracker.value) peakInkTracker.value = tot;
+          const cmyk = applyTacLimit(rawCmyk, params.tacLimitPercent ?? 280);
+          toneGrids.c![idx] = cmyk[0];
+          toneGrids.m![idx] = cmyk[1];
+          toneGrids.y![idx] = cmyk[2];
+          toneGrids.k![idx] = cmyk[3];
+        } else if (params.colorModel === 'spot') {
+          const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
+          const tot = rawSpots.reduce((a, b) => a + b, 0) * 100;
+          if (tot > peakInkTracker.value) peakInkTracker.value = tot;
+          const spots = applyTacLimit(rawSpots, params.tacLimitPercent ?? 280);
+          spotChannels.forEach((ch, ci) => {
+            if (toneGrids[ch]) toneGrids[ch]![idx] = spots[ci] ?? 0;
+          });
+        } else {
+          const rn = sr / 255;
+          const gn = sg / 255;
+          const bn = sb / 255;
+          const tot = (rn + gn + bn) * 100;
+          if (tot > peakInkTracker.value) peakInkTracker.value = tot;
+          if (toneGrids.r) toneGrids.r[idx] = rn;
+          if (toneGrids.g) toneGrids.g[idx] = gn;
+          if (toneGrids.b) toneGrids.b[idx] = bn;
+          if (toneGrids.w) toneGrids.w[idx] = Math.max(rn, gn, bn);
+        }
+      }
+    }
+
+    // Atkinson error diffusion per channel with deterministic sub-cell micro-jitter
+    channelOrder.forEach((ch, chIdx) => {
+      const grid = toneGrids[ch]!;
+      const xs: number[] = [];
+      const ys: number[] = [];
+      const rs: number[] = [];
+      for (let gy = 0; gy < rows; gy++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const idx = gy * cols + gx;
+          const oldVal = applyDotGainCompensation(grid[idx], params.dotGainPercent);
+          const newVal = oldVal >= 0.5 ? 1 : 0;
+          const err = (oldVal - newVal) / 8; // Atkinson diffuses 6/8 of error for crisp highlights
+          if (gx + 1 < cols) grid[idx + 1] += err;
+          if (gx + 2 < cols) grid[idx + 2] += err;
+          if (gy + 1 < rows) {
+            if (gx - 1 >= 0) grid[idx + cols - 1] += err;
+            grid[idx + cols] += err;
+            if (gx + 1 < cols) grid[idx + cols + 1] += err;
+          }
+          if (gy + 2 < rows) grid[idx + cols * 2] += err;
+
+          if (newVal === 1) {
+            const jx = hashToSignedUnit(gx, gy, (chIdx + 1) * 53) * cellStep * 0.28;
+            const jy = hashToSignedUnit(gx, gy, (chIdx + 1) * 97) * cellStep * 0.28;
+            const r = Math.max(0.5, fmRadius + (ch === 'w' ? -underbaseChokePx : trapPx));
+            xs.push(gx * cellStep + cellStep * 0.5 + jx);
+            ys.push(gy * cellStep + cellStep * 0.5 + jy);
+            rs.push(r);
+            activeDotCount++;
+            if (r * 2 < minDiaPx) minDiaPx = r * 2;
+          }
+        }
+      }
+      channels[ch] = {
+        key: ch,
+        angleDeg: 0,
+        x: new Float32Array(xs),
+        y: new Float32Array(ys),
+        radius: new Float32Array(rs),
+      };
+    });
+
+    return {
+      width: safeW,
+      height: safeH,
+      colorModel: params.colorModel,
+      gridSpacing: cellStep,
+      dotShape: params.dotShape,
+      channelOrder,
+      channels,
+      cellCount: cols * rows,
+      activeDotCount,
+      preflight: {
+        meshCount: params.meshCount,
+        effectiveLpi: pxPerIn / cellStep,
+        minPrintableDiameterMm: meshInfo.minDotMm,
+        minPrintableRadiusPx,
+        subPrintableCount: 0,
+        droppedCount: 0,
+        clampedCount: 0,
+        peakInkCoveragePct: Math.round(peakInkTracker.value),
+        minDotDiameterMm: Number.isFinite(minDiaPx) ? minDiaPx / pxPerMm : 0,
+      },
+    };
+  }
+
+  // Angled halftone grid mode (works for RGB+W, CMYK, and Custom Spot!)
+  if (params.placementMode === 'angled-grid' || params.colorModel === 'spot') {
     channelOrder.forEach((ch, idx) => {
       const res = generateRotatedChannel(
         ch,
@@ -1232,6 +1469,39 @@ function drawChannelDots(
       );
       ctx.fill();
     }
+  } else if (dotShape === 'diamond') {
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale * 1.25;
+      if (r <= 0) continue;
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      ctx.beginPath();
+      ctx.moveTo(cx + r * cos, cy + r * sin);
+      ctx.lineTo(cx - r * sin, cy + r * cos);
+      ctx.lineTo(cx - r * cos, cy - r * sin);
+      ctx.lineTo(cx + r * sin, cy - r * cos);
+      ctx.closePath();
+      ctx.fill();
+    }
+  } else if (dotShape === 'line' || dotShape === 'crosshatch') {
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale;
+      if (r <= 0) continue;
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      const len = Math.max(r * 2.4, 2 * scale);
+      const thick = Math.max(0.8, r * 1.15);
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(angleRad);
+      ctx.fillRect(-len * 0.5, -thick * 0.5, len, thick);
+      if (dotShape === 'crosshatch') {
+        ctx.fillRect(-thick * 0.5, -len * 0.5, thick, len);
+      }
+      ctx.restore();
+    }
   } else {
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;
@@ -1390,7 +1660,8 @@ export function renderCompositeToCanvas(
       // Render pure grayscale coverage alpha per channel, then run exact 16-band spectral KM
       const alphaMasks: Uint8Array[] = [];
       const inkSpecs: SpectralInkSpec[] = [];
-      const optics: InkOpticsMode = result.colorModel === 'cmyk' ? 'transparent' : 'opaque-km';
+      const optics: InkOpticsMode =
+        result.colorModel === 'cmyk' || result.colorModel === 'spot' ? 'transparent' : 'opaque-km';
       const thickness = options.alphaEnabled
         ? options.inkThickness * (options.opacityPercent / 100)
         : options.inkThickness;
@@ -1497,7 +1768,12 @@ export function renderSingleChannelToCanvas(
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  const bg = channel === 'w' ? '#141413' : result.colorModel === 'cmyk' ? substrateHex : '#000000';
+  const bg =
+    channel === 'w'
+      ? '#141413'
+      : result.colorModel === 'cmyk' || result.colorModel === 'spot'
+      ? substrateHex
+      : '#000000';
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, result.width, result.height);
   if (geom) {
@@ -1661,6 +1937,43 @@ function serializeDotElements(
       const rot = angleDeg !== 0 ? ` transform="rotate(${fmt(angleDeg)} ${cx} ${cy})"` : '';
       parts.push(`<ellipse cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"${rot}/>`);
     }
+  } else if (dotShape === 'diamond') {
+    const rad = (angleDeg * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale * 1.25;
+      if (r <= 0) continue;
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      parts.push(
+        `<polygon points="${fmt(cx + r * cos)},${fmt(cy + r * sin)} ${fmt(cx - r * sin)},${fmt(
+          cy + r * cos
+        )} ${fmt(cx - r * cos)},${fmt(cy - r * sin)} ${fmt(cx + r * sin)},${fmt(cy - r * cos)}"/>`
+      );
+    }
+  } else if (dotShape === 'line' || dotShape === 'crosshatch') {
+    for (let i = 0; i < radius.length; i++) {
+      const r = radius[i] * scale;
+      if (r <= 0) continue;
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      const len = Math.max(r * 2.4, 2 * scale);
+      const thick = Math.max(0.8, r * 1.15);
+      const rot = angleDeg !== 0 ? ` transform="rotate(${fmt(angleDeg)} ${fmt(cx)} ${fmt(cy)})"` : '';
+      parts.push(
+        `<rect x="${fmt(cx - len * 0.5)}" y="${fmt(cy - thick * 0.5)}" width="${fmt(
+          len
+        )}" height="${fmt(thick)}"${rot}/>`
+      );
+      if (dotShape === 'crosshatch') {
+        parts.push(
+          `<rect x="${fmt(cx - thick * 0.5)}" y="${fmt(cy - len * 0.5)}" width="${fmt(
+            thick
+          )}" height="${fmt(len)}"${rot}/>`
+        );
+      }
+    }
   } else {
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;
@@ -1795,6 +2108,72 @@ export function buildCompositeSvg(
     marks,
     '</svg>',
   ].join('');
+}
+
+/**
+ * Render a spatial Total Ink Coverage (TAC) heatmap showing where overlapping
+ * plates approach or exceed `tacLimitPercent` (blue = safe, amber = near cap, crimson = pooling risk).
+ */
+export function renderTacHeatmapToCanvas(
+  canvas: HTMLCanvasElement,
+  result: DotMatrixResult,
+  tacLimitPercent = 280,
+  layerPool?: Partial<Record<ChannelKey, HTMLCanvasElement>>
+): void {
+  const w = result.width;
+  const h = result.height;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx || w === 0 || h === 0) return;
+
+  const sumCov = new Float32Array(w * h);
+  for (const ch of result.channelOrder) {
+    if (ch === 'w') continue;
+    const geom = result.channels[ch];
+    if (!geom) continue;
+    const lc = getPoolCanvas(ch, w, h, layerPool);
+    const lctx = lc.getContext('2d', { willReadFrequently: true });
+    if (!lctx) continue;
+    drawChannelDots(lctx, geom, '#000000', result.dotShape);
+    const data = lctx.getImageData(0, 0, w, h).data;
+    for (let p = 0, i = 3; p < sumCov.length; p++, i += 4) {
+      sumCov[p] += data[i] / 255;
+    }
+  }
+
+  const out = ctx.createImageData(w, h);
+  const cap = Math.max(1.5, tacLimitPercent / 100);
+  for (let p = 0, i = 0; p < sumCov.length; p++, i += 4) {
+    const cov = sumCov[p]; // 0..4
+    if (cov <= 0.02) {
+      out.data[i] = 246;
+      out.data[i + 1] = 245;
+      out.data[i + 2] = 240;
+      out.data[i + 3] = 255;
+      continue;
+    }
+    const ratio = cov / cap;
+    if (ratio < 0.65) {
+      out.data[i] = 30;
+      out.data[i + 1] = 115;
+      out.data[i + 2] = 190;
+    } else if (ratio < 0.92) {
+      out.data[i] = 42;
+      out.data[i + 1] = 168;
+      out.data[i + 2] = 122;
+    } else if (ratio < 1.05) {
+      out.data[i] = 238;
+      out.data[i + 1] = 178;
+      out.data[i + 2] = 38;
+    } else {
+      out.data[i] = 215;
+      out.data[i + 1] = 32;
+      out.data[i + 2] = 68;
+    }
+    out.data[i + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
 }
 
 /** Generate a press-ready vector film-positive (or negative) SVG for one channel. */

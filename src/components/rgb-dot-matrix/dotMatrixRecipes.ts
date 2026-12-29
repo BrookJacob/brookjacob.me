@@ -3,18 +3,26 @@
  * validation helpers for RGB Dot Matrix Studio.
  */
 import {
+  validateImageTransforms,
+  type ImageTransforms,
+} from '../../lib/imageTransforms';
+import {
   CLASSIC_ANGLES_CMYK,
   CLASSIC_ANGLES_RGB,
+  CLASSIC_ANGLES_SPOT,
   DEFAULT_HALFTONE_PARAMS,
   DEFAULT_INK_COLORS,
   DEFAULT_SUBSTRATE_CMYK,
   DEFAULT_SUBSTRATE_RGB,
   MESH_PRESETS,
+  type DotViewMode,
   type HalftoneParams,
   type MeshCount,
   type PlatePolarity,
 } from '../../lib/rgbDotMatrix';
 import type {
+  BoilerplateCompareMode,
+  BoilerplateStudioMode,
   CoachMarkStep,
   StudioRecipeItem,
   StudioShortcutItem,
@@ -26,6 +34,14 @@ export interface DotMatrixSnapshot {
   isMirrored: boolean;
 }
 
+export interface DotMatrixDraft extends DotMatrixSnapshot {
+  imageTransforms: ImageTransforms;
+  maxDimension: number;
+  studioMode: BoilerplateStudioMode;
+  viewMode: DotViewMode;
+  compareMode: BoilerplateCompareMode;
+}
+
 export const INITIAL_DOT_MATRIX_SNAPSHOT: DotMatrixSnapshot = {
   params: DEFAULT_HALFTONE_PARAMS,
   platePolarity: 'positive',
@@ -33,6 +49,7 @@ export const INITIAL_DOT_MATRIX_SNAPSHOT: DotMatrixSnapshot = {
 };
 
 export const DOT_MATRIX_DRAFT_KEY = 'rgb-dot-matrix-studio:draft:v1';
+export const DOT_MATRIX_PHOTO_DRAFT_KEY = 'rgb-dot-matrix';
 export const DOT_MATRIX_COACH_KEY = 'rgb-dot-matrix-studio:coach-dismissed:v1';
 
 export const DOT_MATRIX_COACH_STEPS: ReadonlyArray<CoachMarkStep> = [
@@ -107,7 +124,7 @@ export const DOT_MATRIX_RECIPES: ReadonlyArray<StudioRecipeItem<Partial<Halftone
       substrateHex: DEFAULT_SUBSTRATE_CMYK,
       inkColors: { ...DEFAULT_INK_COLORS },
       placementMode: 'angled-grid',
-      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK },
+      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK, ...CLASSIC_ANGLES_SPOT },
       dotShape: 'ellipse',
       gridSpacing: 12,
       maxRadius: 5.5,
@@ -133,7 +150,7 @@ export const DOT_MATRIX_RECIPES: ReadonlyArray<StudioRecipeItem<Partial<Halftone
       substrateHex: '#f4efe6',
       inkColors: { ...DEFAULT_INK_COLORS },
       placementMode: 'angled-grid',
-      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK },
+      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK, ...CLASSIC_ANGLES_SPOT },
       dotShape: 'circle',
       gridSpacing: 22,
       maxRadius: 9.5,
@@ -160,7 +177,7 @@ export const DOT_MATRIX_RECIPES: ReadonlyArray<StudioRecipeItem<Partial<Halftone
       substrateHex: DEFAULT_SUBSTRATE_RGB,
       inkColors: { ...DEFAULT_INK_COLORS },
       placementMode: 'angled-grid',
-      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK },
+      angles: { ...CLASSIC_ANGLES_RGB, ...CLASSIC_ANGLES_CMYK, ...CLASSIC_ANGLES_SPOT },
       dotShape: 'circle',
       gridSpacing: 16,
       maxRadius: 6.5,
@@ -230,7 +247,7 @@ export function validateDotMatrixSnapshot(raw: unknown): DotMatrixSnapshot | nul
   if (!(merged.meshCount in MESH_PRESETS)) {
     merged.meshCount = 230 as MeshCount;
   }
-  if (merged.colorModel !== 'rgb' && merged.colorModel !== 'cmyk') {
+  if (merged.colorModel !== 'rgb' && merged.colorModel !== 'cmyk' && merged.colorModel !== 'spot') {
     merged.colorModel = 'cmyk';
   }
   const platePolarity: PlatePolarity =
@@ -238,6 +255,62 @@ export function validateDotMatrixSnapshot(raw: unknown): DotMatrixSnapshot | nul
   const isMirrored = typeof obj.isMirrored === 'boolean' ? obj.isMirrored : false;
 
   return { params: merged, platePolarity, isMirrored };
+}
+
+const VALID_DOT_VIEW_MODES = new Set<string>([
+  'composite',
+  'plates',
+  'tac-heatmap',
+  'r',
+  'g',
+  'b',
+  'c',
+  'm',
+  'y',
+  'k',
+  'w',
+  's1',
+  's2',
+  's3',
+]);
+
+export function validateDotMatrixDraft(raw: unknown): DotMatrixDraft | null {
+  const snapshot = validateDotMatrixSnapshot(raw);
+  if (!snapshot) return null;
+  const obj = raw as Record<string, unknown>;
+
+  const maxDimension =
+    typeof obj.maxDimension === 'number' && Number.isFinite(obj.maxDimension)
+      ? Math.min(2000, Math.max(400, Math.round(obj.maxDimension)))
+      : 800;
+
+  const studioMode: BoilerplateStudioMode =
+    obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'pro';
+
+  const viewMode: DotViewMode =
+    typeof obj.viewMode === 'string' && VALID_DOT_VIEW_MODES.has(obj.viewMode)
+      ? (obj.viewMode as DotViewMode)
+      : 'composite';
+
+  let compareMode: BoilerplateCompareMode =
+    obj.compareMode === 'output' || obj.compareMode === 'source' || obj.compareMode === 'split'
+      ? obj.compareMode
+      : 'output';
+
+  if (viewMode === 'plates' && compareMode === 'split') {
+    compareMode = 'output';
+  }
+
+  const imageTransforms = validateImageTransforms(obj.imageTransforms);
+
+  return {
+    ...snapshot,
+    imageTransforms,
+    maxDimension,
+    studioMode,
+    viewMode,
+    compareMode,
+  };
 }
 
 export function buildPrintNotesText(

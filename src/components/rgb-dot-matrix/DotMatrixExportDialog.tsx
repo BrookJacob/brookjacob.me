@@ -34,6 +34,8 @@ import {
   thresholdRgbaToGray,
 } from '../../lib/pngExport';
 import { buildZipArchive, type ZipEntry } from '../../lib/zipExport';
+import { buildHandoffUrl, saveStudioHandoff } from '../../lib/studioHandoff';
+import { getStudioUrl } from '../../lib/urls';
 import {
   IconClose,
   IconExport,
@@ -45,6 +47,7 @@ import {
   exportSettingsJson,
   parseSettingsJson,
 } from '../studios/shared';
+import { StudioTransferTileTab } from '../studios/shared/StudioTransferTileTab';
 import {
   buildPrintNotesText,
   validateDotMatrixSnapshot,
@@ -421,6 +424,9 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
               <Tabs.Trigger value="films" className={TAB_TRIGGER_CLS}>
                 Film Plates &amp; Proof
               </Tabs.Trigger>
+              <Tabs.Trigger value="transfer" className={TAB_TRIGGER_CLS}>
+                Transfer &amp; Tile PDF
+              </Tabs.Trigger>
               <Tabs.Trigger value="recipe" className={TAB_TRIGGER_CLS}>
                 Recipe JSON &amp; Notes
               </Tabs.Trigger>
@@ -642,6 +648,44 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                   <button type="button" disabled={!result || isExporting} onClick={exportCompositeSvg} className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border font-semibold disabled:opacity-40 cursor-pointer hover:bg-paper-border/25">
                     <IconExport className="w-3.5 h-3.5" /> Composite SVG
                   </button>
+                  <button
+                    type="button"
+                    disabled={!result || isExporting}
+                    onClick={async () => {
+                      if (!result) return;
+                      try {
+                        setIsExporting(true);
+                        const tmp = document.createElement('canvas');
+                        renderCompositeToCanvas(tmp, result, {
+                          blendMode: params.blendMode,
+                          substrateHex: params.substrateHex,
+                          inkColors: params.inkColors,
+                          inkThickness: params.inkThickness,
+                          alphaEnabled: params.alphaEnabled,
+                          opacityPercent: params.opacityPercent,
+                        });
+                        const pngBytes = await canvasToDpiPngBytes(tmp, dpi);
+                        await saveStudioHandoff({
+                          sourceStudio: 'rgb-dot-matrix',
+                          targetStudio: 'block-transfer',
+                          kind: 'image',
+                          name: `${cleanStem}-halftone`,
+                          bytes: pngBytes,
+                          width: result.width,
+                          height: result.height,
+                          physicalWidthIn: params.printWidthIn,
+                        });
+                        window.location.href = buildHandoffUrl(getStudioUrl('block-transfer'));
+                      } catch (err) {
+                        onNotify(err instanceof Error ? err.message : 'Handoff failed.', 'error');
+                      } finally {
+                        setIsExporting(false);
+                      }
+                    }}
+                    className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 font-semibold disabled:opacity-40 cursor-pointer hover:bg-blue-500/20"
+                  >
+                    &rarr; Send to Block Transfer
+                  </button>
                   <GooglePhotosExportButton
                     disabled={!result || isExporting || compTooLarge}
                     label="Save Composite to Photos"
@@ -673,6 +717,62 @@ export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({
                   </div>
                 </div>
               </div>
+            </Tabs.Content>
+
+            <Tabs.Content value="transfer" className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs focus:outline-none">
+              <StudioTransferTileTab
+                disabled={!result || isExporting}
+                sourceWidth={result?.width ?? nativeSize.width}
+                sourceHeight={result?.height ?? nativeSize.height}
+                defaultWidthIn={params.printWidthIn}
+                defaultMirrored={mirrorForExposure}
+                defaultRenderMode="full-tone"
+                resolveSource={() => {
+                  if (!result) return null;
+                  const tmp = document.createElement('canvas');
+                  renderCompositeToCanvas(tmp, result, {
+                    blendMode: params.blendMode,
+                    substrateHex: params.substrateHex,
+                    inkColors: params.inkColors,
+                    inkThickness: params.inkThickness,
+                    alphaEnabled: params.alphaEnabled,
+                    opacityPercent: params.opacityPercent,
+                  });
+                  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+                  if (!ctx) return null;
+                  return {
+                    title: `${cleanStem}-halftone`,
+                    width: tmp.width,
+                    height: tmp.height,
+                    rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, tmp.width, tmp.height).data),
+                  };
+                }}
+                onNotify={onNotify}
+                onOpenFullStudio={async () => {
+                  if (!result) return;
+                  const tmp = document.createElement('canvas');
+                  renderCompositeToCanvas(tmp, result, {
+                    blendMode: params.blendMode,
+                    substrateHex: params.substrateHex,
+                    inkColors: params.inkColors,
+                    inkThickness: params.inkThickness,
+                    alphaEnabled: params.alphaEnabled,
+                    opacityPercent: params.opacityPercent,
+                  });
+                  const pngBytes = await canvasToDpiPngBytes(tmp, dpi);
+                  await saveStudioHandoff({
+                    sourceStudio: 'rgb-dot-matrix',
+                    targetStudio: 'block-transfer',
+                    kind: 'image',
+                    name: `${cleanStem}-halftone`,
+                    bytes: pngBytes,
+                    width: result.width,
+                    height: result.height,
+                    physicalWidthIn: params.printWidthIn,
+                  });
+                  window.location.href = buildHandoffUrl(getStudioUrl('block-transfer'));
+                }}
+              />
             </Tabs.Content>
 
             <Tabs.Content value="recipe" className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs focus:outline-none">
