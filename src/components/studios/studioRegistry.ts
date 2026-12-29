@@ -13,6 +13,7 @@ export type StudioId =
   | 'rgb-dot-matrix'
   | 'engraving-hatching'
   | 'aquatint-mezzotint'
+  | 'pastel-chalk'
   | 'block-transfer'
   | 'ink-calibrator'
   | 'proof-comparator';
@@ -80,6 +81,18 @@ export const STUDIOS: StudioMeta[] = [
     outputSummary:
       'Worley rosin grain, 4/6/8-pass rocker burr, mordant bath timers, 1-bit UV film, Stop-Out Kit ZIP & tiled transfer PDF',
     techTags: ['Worley Rosin', 'Mezzotint Burr', 'Kubelka-Munk', 'Stop-Out ZIP'],
+  },
+  {
+    id: 'pastel-chalk',
+    slug: 'pastel-chalk',
+    category: 'design',
+    title: 'Pastel & Chalk Studio',
+    shortTitle: 'Pastel',
+    tagline:
+      'Emulate dry Soft/Chalk Pastel catching laid or sanded paper tooth with chamois smudging, or buttery Oil Pastel impasto with raking-light ridge relief and CIELAB pastel stick-box extraction.',
+    outputSummary:
+      'Laid/sanded/canvas heightmaps, contour strokes, oil impasto relief, 300 DPI PNG, stick swatch card & tiled transfer PDF',
+    techTags: ['Soft & Oil Pastel', 'Paper Tooth', 'Structure Tensor', 'CIELAB Sticks'],
   },
   {
     id: 'ink-calibrator',
