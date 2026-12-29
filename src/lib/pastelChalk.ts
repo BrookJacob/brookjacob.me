@@ -317,7 +317,8 @@ export function buildPaperHeightmap(
         const o1 = valueNoise2D(x * 0.15 * invS, y * 0.15 * invS, seed + 83);
         const o2 = valueNoise2D(x * 0.36 * invS, y * 0.36 * invS, seed + 97);
         const o3 = valueNoise2D(x * 0.78 * invS, y * 0.78 * invS, seed + 109);
-        h = clamp(o1 * 0.45 + o2 * 0.35 + o3 * 0.2, 0, 1);
+        const raw = o1 * 0.45 + o2 * 0.35 + o3 * 0.2;
+        h = clamp((raw - 0.5) * 1.35 + 0.5, 0, 1);
       } else {
         // Woven linen canvas: alternating orthogonal warp & weft threads
         const warp = 0.5 + 0.5 * Math.sin(x * invS * 1.15 * Math.PI);
@@ -737,26 +738,58 @@ export function generatePastelChalk(
     params.strokeAngleDeg
   );
 
-  // Initialize drawing canvas with subtly shaded toned pastel paper
+  // Initialize shaded toned pastel paper + separate pigment accumulation layer so
+  // paper tooth valleys physically resist pigment fill across overlapping strokes.
   const paperRgb = hexToRgb(params.paperHex);
-  const canvasR = new Float32Array(n);
-  const canvasG = new Float32Array(n);
-  const canvasB = new Float32Array(n);
+  const paperR = new Float32Array(n);
+  const paperG = new Float32Array(n);
+  const paperB = new Float32Array(n);
+  const pigmentR = new Float32Array(n);
+  const pigmentG = new Float32Array(n);
+  const pigmentB = new Float32Array(n);
   const depositMap = new Float32Array(n);
   const impastoHeight = new Float32Array(n);
-
-  const toothStrength = clamp(params.toothStrength, 0, 1);
-  for (let p = 0; p < n; p++) {
-    const shade = 1 + (paperHeight[p] - 0.5) * 0.12 * (0.4 + toothStrength * 0.6);
-    canvasR[p] = clamp(paperRgb.r * shade, 0, 255);
-    canvasG[p] = clamp(paperRgb.g * shade, 0, 255);
-    canvasB[p] = clamp(paperRgb.b * shade, 0, 255);
-  }
+  const toothCap = new Float32Array(n);
 
   const isOil = params.medium === 'oil-pastel';
   const baseWidth = clamp(params.strokeWidth, 3, 18);
   const baseLength = clamp(params.strokeLength, 8, 44);
   const pressure = clamp(params.pressure, 0.2, 1.0);
+  const toothStrength = clamp(params.toothStrength, 0, 1);
+
+  // Valley threshold: light pressure + high tooth lets toned paper valleys breathe cleanly
+  const valleyCut = isOil
+    ? toothStrength * (0.54 - 0.34 * pressure)
+    : toothStrength * (0.76 - 0.42 * pressure);
+
+  for (let p = 0; p < n; p++) {
+    const ph = paperHeight[p];
+    const shade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+    const pr0 = clamp(paperRgb.r * shade, 0, 255);
+    const pg0 = clamp(paperRgb.g * shade, 0, 255);
+    const pb0 = clamp(paperRgb.b * shade, 0, 255);
+    paperR[p] = pr0;
+    paperG[p] = pg0;
+    paperB[p] = pb0;
+    pigmentR[p] = pr0;
+    pigmentG[p] = pg0;
+    pigmentB[p] = pb0;
+
+    if (toothStrength <= 0.001) {
+      toothCap[p] = 1.0;
+    } else {
+      const accept = smoothstep(valleyCut - 0.14, valleyCut + 0.24, ph);
+      // Higher toothStrength enforces deeper paper-valley resistance; higher pressure packs deeper into valleys
+      const valleyResistance = toothStrength * (1 - (isOil ? 0.35 : 0.18) * pressure * pressure);
+      toothCap[p] = clamp(1 - valleyResistance * (1 - accept), 0, 1);
+    }
+  }
+
+  // Pre-compute rendered pigment RGB for each active Neocolor II stick so vibrancy & matte chalkiness
+  // visibly shape the deposited strokes while staying grounded in the selected Neocolor II sticks.
+  const stickRenderRgb: Array<[number, number, number]> = sticks.map((st) =>
+    tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
+  );
 
   // Resolve pigment strictly from the Caran d'Ache Neocolor II Box of 30 sticks.
   // When a source hue sits between two real sticks, underpainting & scumble strokes
@@ -774,9 +807,10 @@ export function generatePastelChalk(
       const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
       useSecond = roll < threshold;
     }
-    const st = sticks[useSecond ? secondStickMap[p] : stickMap[p]] ?? sticks[0];
-    if (!st) return [paperRgb.r, paperRgb.g, paperRgb.b];
-    return [st.r, st.g, st.b];
+    const idx = useSecond ? secondStickMap[p] : stickMap[p];
+    const rgb = stickRenderRgb[idx] ?? stickRenderRgb[0];
+    if (!rgb) return [paperRgb.r, paperRgb.g, paperRgb.b];
+    return rgb;
   };
 
   let strokeCount = 0;
@@ -810,8 +844,8 @@ export function generatePastelChalk(
 
     // Soft pastel threshold: pigment catches raised paper peaks; high pressure packs into valleys
     const dryCutoff = isOil
-      ? (1 - strokePressure) * toothStrength * 0.42
-      : (1 - strokePressure) * toothStrength * 0.88;
+      ? (1 - strokePressure * 0.78) * toothStrength * 0.56
+      : (1 - strokePressure * 0.72) * toothStrength * 0.86;
 
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
@@ -832,6 +866,8 @@ export function generatePastelChalk(
 
         const edgeFade = smoothstep(1.02, isOil ? 0.72 : 0.55, absV);
         const p = row + x;
+        const cap = toothCap[p];
+        if (cap <= 0.015) continue;
         const ph = paperHeight[p];
 
         // Internal bristle / wax striation grooves running along stroke length
@@ -842,48 +878,54 @@ export function generatePastelChalk(
 
         if (isOil) {
           // Oil pastel: thick opaque buttery deposit with waxy ridge build-up and slight sgraffito skip on valleys
-          const toothMask = smoothstep(dryCutoff - 0.16, dryCutoff + 0.24, ph + (1 - absU) * 0.12);
+          const toothMask = smoothstep(dryCutoff - 0.14, dryCutoff + 0.22, ph + (1 - absU) * 0.08);
           const waxCoverage = clamp(
-            edgeFade * tipFade * toothMask * (0.68 + 0.32 * striation) * (0.55 + 0.45 * strokePressure),
+            edgeFade * tipFade * (1 - toothStrength * (1 - toothMask)) * (0.68 + 0.32 * striation) * (0.55 + 0.45 * strokePressure),
             0,
             0.96
           );
           if (waxCoverage <= 0.02) continue;
 
-          // Rich opaque buttery blend (oil pastel covers underlying strokes thickly)
-          const inv = 1 - waxCoverage;
-          canvasR[p] = canvasR[p] * inv + pr * waxCoverage;
-          canvasG[p] = canvasG[p] * inv + pg * waxCoverage;
-          canvasB[p] = canvasB[p] * inv + pb * waxCoverage;
-          depositMap[p] = Math.min(1, depositMap[p] + waxCoverage * (1 - depositMap[p] * 0.45));
+          // Blend stroke into pigment layer (fresh strokes cover underlying pigment thickly)
+          const prevDep = depositMap[p];
+          const colorBlend = prevDep < 0.02 ? 1.0 : waxCoverage;
+          const invC = 1 - colorBlend;
+          pigmentR[p] = pigmentR[p] * invC + pr * colorBlend;
+          pigmentG[p] = pigmentG[p] * invC + pg * colorBlend;
+          pigmentB[p] = pigmentB[p] * invC + pb * colorBlend;
+
+          // Deposit approaches per-pixel tooth ceiling without burying deep paper valleys
+          depositMap[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
 
           // Build 3D impasto height: thicker along stick edges (wax bead) and internal striations
           const edgeBead = 0.55 + 0.45 * smoothstep(0.45, 0.9, absV) * (1 - smoothstep(0.9, 1.02, absV));
-          const ridge = waxCoverage * (0.55 + 0.45 * striation) * edgeBead;
+          const ridge = waxCoverage * (0.55 + 0.45 * striation) * edgeBead * cap;
           impastoHeight[p] = Math.min(1.6, impastoHeight[p] * 0.72 + ridge * 0.85);
         } else {
           // Soft / chalk pastel: dry pigment catches raised paper peaks, skipping deep valleys
-          // Slight pigment depletion toward stroke tail (u > 0)
           const tailDepletion = 1 - Math.max(0, u) * 0.28;
-          const chalkGrain = ph * 0.78 + striation * 0.22;
+          const chalkGrain = ph * 0.8 + striation * 0.2;
           const toothCatch = smoothstep(
-            dryCutoff - 0.14,
+            dryCutoff - 0.12,
             dryCutoff + 0.22,
-            chalkGrain * tailDepletion + strokePressure * 0.14
+            chalkGrain * tailDepletion
           );
           const dryOpacity = clamp(
-            edgeFade * tipFade * toothCatch * (0.48 + 0.52 * strokePressure),
+            edgeFade * tipFade * (1 - toothStrength * (1 - toothCatch)) * (0.45 + 0.55 * strokePressure),
             0,
-            0.92
+            0.9
           );
           if (dryOpacity <= 0.02) continue;
 
-          const inv = 1 - dryOpacity;
-          canvasR[p] = canvasR[p] * inv + pr * dryOpacity;
-          canvasG[p] = canvasG[p] * inv + pg * dryOpacity;
-          canvasB[p] = canvasB[p] * inv + pb * dryOpacity;
-          depositMap[p] = Math.min(1, depositMap[p] + dryOpacity * (1 - depositMap[p] * 0.55));
-          impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35);
+          const prevDep = depositMap[p];
+          const colorBlend = prevDep < 0.02 ? 1.0 : dryOpacity;
+          const invC = 1 - colorBlend;
+          pigmentR[p] = pigmentR[p] * invC + pr * colorBlend;
+          pigmentG[p] = pigmentG[p] * invC + pg * colorBlend;
+          pigmentB[p] = pigmentB[p] * invC + pb * colorBlend;
+
+          depositMap[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
+          impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35 * cap);
         }
       }
     }
@@ -992,9 +1034,21 @@ export function generatePastelChalk(
     }
   }
 
+  // Composite accumulated pastel pigment over the toned paper substrate via depositMap
+  const canvasR = new Float32Array(n);
+  const canvasG = new Float32Array(n);
+  const canvasB = new Float32Array(n);
+  for (let p = 0; p < n; p++) {
+    const dep = depositMap[p];
+    const invD = 1 - dep;
+    canvasR[p] = paperR[p] * invD + pigmentR[p] * dep;
+    canvasG[p] = paperG[p] * invD + pigmentG[p] * dep;
+    canvasB[p] = paperB[p] * invD + pigmentB[p] * dep;
+  }
+
   // Medium-specific finishing pass:
-  //   - Soft pastel: directional finger / chamois smudging along contour tangent + dry surface chalk dust
-  //   - Oil pastel: raking studio light shading over 3D waxy impasto ridges
+  //   - Soft pastel: directional finger / chamois smudging along contour tangent + dry surface tooth relief
+  //   - Oil pastel: raking studio light shading over 3D waxy impasto ridges + underlying paper/canvas weave
   const outRgba = new Uint8ClampedArray(n * 4);
 
   if (!isOil && params.smudgeAmount > 0.01) {
@@ -1040,7 +1094,8 @@ export function generatePastelChalk(
           wSum += wt;
         }
 
-        const blend = smudge * 0.78 * (0.55 + 0.45 * depositMap[p]);
+        // Chamois smudging blends along contours while preserving toned paper valleys at high toothStrength
+        const blend = smudge * 0.78 * (0.35 + 0.65 * depositMap[p]);
         const invB = 1 - blend;
         smR[p] = canvasR[p] * invB + (accR / wSum) * blend;
         smG[p] = canvasG[p] * invB + (accG / wSum) * blend;
@@ -1049,8 +1104,8 @@ export function generatePastelChalk(
     }
 
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      // Subtle powdery tooth modulation keeps smudged soft pastel velvety and tactile
-      const dust = (paperHeight[p] - 0.5) * 14 * toothStrength * (0.4 + 0.6 * depositMap[p]);
+      // Tactile powdery tooth relief keeps laid ribs / grit / rag texture crisp after smudging
+      const dust = (paperHeight[p] - 0.5) * 28 * toothStrength * (0.45 + 0.55 * depositMap[p]);
       outRgba[i] = clamp(Math.round(smR[p] + dust), 0, 255);
       outRgba[i + 1] = clamp(Math.round(smG[p] + dust), 0, 255);
       outRgba[i + 2] = clamp(Math.round(smB[p] + dust), 0, 255);
@@ -1068,19 +1123,19 @@ export function generatePastelChalk(
         const xPrev = Math.max(0, x - 1);
         const xNext = Math.min(safeW - 1, x + 1);
 
-        let shade = 0;
-        if (relief > 0.01) {
-          // Combined impasto wax height + underlying paper/canvas tooth
-          const hL = impastoHeight[row + xPrev] + paperHeight[row + xPrev] * 0.22 * toothStrength;
-          const hR = impastoHeight[row + xNext] + paperHeight[row + xNext] * 0.22 * toothStrength;
-          const hU = impastoHeight[yPrev + x] + paperHeight[yPrev + x] * 0.22 * toothStrength;
-          const hD = impastoHeight[yNext + x] + paperHeight[yNext + x] * 0.22 * toothStrength;
+        let shade = (paperHeight[p] - 0.5) * 20 * toothStrength;
+        if (relief > 0.01 || toothStrength > 0.01) {
+          // Combined impasto wax height + underlying paper/canvas tooth relief
+          const paperReliefW = 0.55 * toothStrength;
+          const hL = impastoHeight[row + xPrev] * relief + paperHeight[row + xPrev] * paperReliefW;
+          const hR = impastoHeight[row + xNext] * relief + paperHeight[row + xNext] * paperReliefW;
+          const hU = impastoHeight[yPrev + x] * relief + paperHeight[yPrev + x] * paperReliefW;
+          const hD = impastoHeight[yNext + x] * relief + paperHeight[yNext + x] * paperReliefW;
           const dhx = hR - hL;
           const dhy = hD - hU;
           // Raking studio light from upper-left (-0.7, -0.7)
           const directional = -(dhx * 0.72 + dhy * 0.72);
-          // Warm waxy specular gleam on steep ridge crests + soft opposite micro-shadow
-          shade = directional * relief * 34;
+          shade += directional * 36;
         }
 
         outRgba[i] = clamp(Math.round(canvasR[p] + shade * 1.02), 0, 255);
@@ -1091,7 +1146,7 @@ export function generatePastelChalk(
     }
   } else {
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      const dust = (paperHeight[p] - 0.5) * 14 * toothStrength * (0.4 + 0.6 * depositMap[p]);
+      const dust = (paperHeight[p] - 0.5) * 28 * toothStrength * (0.45 + 0.55 * depositMap[p]);
       outRgba[i] = clamp(Math.round(canvasR[p] + dust), 0, 255);
       outRgba[i + 1] = clamp(Math.round(canvasG[p] + dust), 0, 255);
       outRgba[i + 2] = clamp(Math.round(canvasB[p] + dust), 0, 255);
@@ -1104,7 +1159,7 @@ export function generatePastelChalk(
   let barePaperPixels = 0;
   for (let p = 0; p < n; p++) {
     sumDeposit += depositMap[p];
-    if (depositMap[p] < 0.22) barePaperPixels++;
+    if (depositMap[p] < 0.35) barePaperPixels++;
   }
   const pigmentCoveragePct = Math.round((sumDeposit / n) * 1000) / 10;
   const paperShowThroughPct = Math.round((barePaperPixels / n) * 1000) / 10;
