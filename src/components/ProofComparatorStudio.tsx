@@ -85,7 +85,47 @@ interface RawProofScan {
   rgba: Uint8ClampedArray;
   width: number;
   height: number;
-  alignedRgba: Uint8ClampedArray;
+  /** Pre-white-correction aligned scan buffer matching project dimensions. */
+  baseAlignedRgba: Uint8ClampedArray;
+}
+
+/** Apply live bare-paper margin white-point correction to an aligned scan buffer. */
+function applyMarginWhiteCorrection(
+  baseAligned: Uint8ClampedArray,
+  width: number,
+  height: number,
+  paperHex: string,
+  strength: number
+): Uint8ClampedArray {
+  if (strength <= 0.01 || width < 4 || height < 4) return baseAligned;
+  const samplePt = (x: number, y: number): [number, number, number] => {
+    const cx = Math.max(0, Math.min(width - 1, x));
+    const cy = Math.max(0, Math.min(height - 1, y));
+    const i = (cy * width + cx) * 4;
+    return [baseAligned[i], baseAligned[i + 1], baseAligned[i + 2]];
+  };
+  const candidates: Array<{ u: number; v: number; rgb: [number, number, number]; luma: number }> = [
+    { u: 0.02, v: 0.02, rgb: samplePt(2, 2), luma: 0 },
+    { u: 0.98, v: 0.02, rgb: samplePt(width - 3, 2), luma: 0 },
+    { u: 0.02, v: 0.98, rgb: samplePt(2, height - 3), luma: 0 },
+    { u: 0.98, v: 0.98, rgb: samplePt(width - 3, height - 3), luma: 0 },
+    { u: 0.5, v: 0.02, rgb: samplePt(width >> 1, 2), luma: 0 },
+    { u: 0.5, v: 0.98, rgb: samplePt(width >> 1, height - 3), luma: 0 },
+  ];
+  for (const c of candidates) {
+    c.luma = 0.2126 * c.rgb[0] + 0.7152 * c.rgb[1] + 0.0722 * c.rgb[2];
+  }
+  let paperRefs = candidates.filter((c) => c.luma > 165);
+  if (paperRefs.length === 0) {
+    // Fall back to brightest border sample(s) when artwork extends to margins
+    const sorted = [...candidates].sort((a, b) => b.luma - a.luma);
+    paperRefs = sorted.slice(0, 2);
+  }
+  const model = fitLightingCorrectionModel(
+    paperRefs.map((r) => ({ u: r.u, v: r.v, rgb: r.rgb })),
+    paperHex
+  );
+  return applyLightingCorrectionToRgba(baseAligned, width, height, model, strength, 0);
 }
 
 /** Built-in deterministic 4-pass landscape sample so users can test Tool 2 with zero uploads. */
@@ -190,6 +230,8 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
 
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(1);
+  const activePassRef = useRef(activePass);
+  activePassRef.current = activePass;
   const simCanvasRef = useRef<HTMLCanvasElement>(null);
   const scanCanvasRef = useRef<HTMLCanvasElement>(null);
   const heatCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -228,15 +270,16 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
         return;
       }
       if (msg.type === 'compared') {
+        const currentPass = activePassRef.current;
         setSimRgba(msg.simRgba);
         setHeatmapRgba(msg.heatmapRgba);
         setSummary(msg.summary);
         setDriftHistory((prev) => {
-          const rest = prev.filter((d) => d.pass !== activePass);
+          const rest = prev.filter((d) => d.pass !== currentPass);
           return [
             ...rest,
             {
-              pass: activePass,
+              pass: currentPass,
               dxMm: msg.summary.registration.dxMm,
               dyMm: msg.summary.registration.dyMm,
               rotDeg: msg.summary.registration.rotDeg,
@@ -274,7 +317,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       worker.terminate();
       workerRef.current = null;
     };
-  }, [activePass, notify]);
+  }, [notify]);
 
   // Resolve active passes with any Ink Library / Saved Recipe bindings
   const boundPasses = useMemo<ComparatorPassConfig[]>(() => {
@@ -292,7 +335,22 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
     });
   }, [project, passBindings, lib.inksById, lib.recipes]);
 
-  const activeScan = scans[selectedScanIdx] ?? null;
+  // Live margin white-point correction applied to all aligned scans whenever whiteCorrStrength changes
+  const correctedScans = useMemo(() => {
+    if (!project) return [];
+    return scans.map((s) => ({
+      ...s,
+      alignedRgba: applyMarginWhiteCorrection(
+        s.baseAlignedRgba,
+        project.width,
+        project.height,
+        project.paperHex,
+        whiteCorrStrength
+      ),
+    }));
+  }, [scans, project, whiteCorrStrength]);
+
+  const activeScan = correctedScans[selectedScanIdx] ?? null;
 
   // Dispatch simulate or compare whenever inputs change
   useEffect(() => {
@@ -348,12 +406,12 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
   // Multi-scan edition spread calculation
   useEffect(() => {
     const worker = workerRef.current;
-    if (!worker || !project || scans.length < 2) {
+    if (!worker || !project || correctedScans.length < 2) {
       setSpreadRgba(null);
       setSpreadStats(null);
       return;
     }
-    const copies = scans.map((s) => new Uint8ClampedArray(s.alignedRgba));
+    const copies = correctedScans.map((s) => new Uint8ClampedArray(s.alignedRgba));
     const req: ProofWorkerRequest = {
       type: 'spread',
       requestId: reqIdRef.current++,
@@ -363,16 +421,22 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       heatmapScale,
     };
     worker.postMessage(req, copies.map((c) => c.buffer));
-  }, [scans, project, heatmapScale]);
+  }, [correctedScans, project, heatmapScale]);
 
   const pressureDiagnostic = useMemo<PressureRollupDiagnostic | null>(() => {
     if (!project || !simRgba || !activeScan) return null;
-    return computePressureRollupMap(simRgba, activeScan.alignedRgba, project.width, project.height);
-  }, [project, simRgba, activeScan]);
+    return computePressureRollupMap(
+      simRgba,
+      activeScan.alignedRgba,
+      project.width,
+      project.height,
+      heatmapScale * 0.7
+    );
+  }, [project, simRgba, activeScan, heatmapScale]);
 
   // Paint stage canvases
   useEffect(() => {
-    if (!project) return;
+    if (!project || manualCornersMode) return;
     if (simRgba) drawRgbaToCanvas(simCanvasRef.current, simRgba, project.width, project.height);
     if (activeScan) drawRgbaToCanvas(scanCanvasRef.current, activeScan.alignedRgba, project.width, project.height);
     const heat =
@@ -382,7 +446,18 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
         ? spreadRgba
         : heatmapRgba;
     if (heat) drawRgbaToCanvas(heatCanvasRef.current, heat, project.width, project.height);
-  }, [project, simRgba, activeScan, heatmapRgba, spreadRgba, showSpread, showPressureMap, pressureDiagnostic]);
+  }, [
+    project,
+    manualCornersMode,
+    simRgba,
+    activeScan,
+    heatmapRgba,
+    heatmapOpacity,
+    spreadRgba,
+    showSpread,
+    showPressureMap,
+    pressureDiagnostic,
+  ]);
 
   // Paint manual corner picker canvas when active
   useEffect(() => {
@@ -551,23 +626,6 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       aligned = new Uint8ClampedArray(ctx?.getImageData(0, 0, proj.width, proj.height).data ?? new Uint8ClampedArray(proj.width * proj.height * 4));
     }
 
-    // Apply bare-paper margin white-point correction from the 4 outer corner margin pixels
-    if (whiteCorrStrength > 0.01) {
-      const samplePt = (x: number, y: number): [number, number, number] => {
-        const i = (Math.max(0, Math.min(proj.height - 1, y)) * proj.width + Math.max(0, Math.min(proj.width - 1, x))) * 4;
-        return [aligned[i], aligned[i + 1], aligned[i + 2]];
-      };
-      const paperRefs = [
-        { u: 0.02, v: 0.02, rgb: samplePt(2, 2) },
-        { u: 0.98, v: 0.02, rgb: samplePt(proj.width - 3, 2) },
-      ].filter((r) => 0.2126 * r.rgb[0] + 0.7152 * r.rgb[1] + 0.0722 * r.rgb[2] > 180);
-
-      if (paperRefs.length > 0) {
-        const model = fitLightingCorrectionModel(paperRefs, proj.paperHex);
-        aligned = applyLightingCorrectionToRgba(aligned, proj.width, proj.height, model, whiteCorrStrength, 0);
-      }
-    }
-
     return aligned;
   };
 
@@ -581,14 +639,14 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       if (decoded.iccInfo.hasEmbeddedProfile && !decoded.iccInfo.isLikelySrgb) {
         notify(decoded.iccInfo.note ?? 'Non-sRGB ICC profile detected.', 'info');
       }
-      const alignedRgba = alignScanToProject(decoded.previewRgba, decoded.previewWidth, decoded.previewHeight, project);
+      const baseAlignedRgba = alignScanToProject(decoded.previewRgba, decoded.previewWidth, decoded.previewHeight, project);
       const entry: RawProofScan = {
         id: generateInkId('scan'),
         fileName: decoded.fileName,
         rgba: decoded.previewRgba,
         width: decoded.previewWidth,
         height: decoded.previewHeight,
-        alignedRgba,
+        baseAlignedRgba,
       };
       decoded.dispose();
       setScans((prev) => {
@@ -630,7 +688,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       rgba: syn,
       width: project.width,
       height: project.height,
-      alignedRgba: syn,
+      baseAlignedRgba: syn,
     };
     setScans((prev) => [...prev, entry]);
     setSelectedScanIdx(scans.length);
@@ -648,7 +706,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
     setManualCorners(next);
     if (next.length === 4) {
       const aligned = alignScanToProject(activeScan.rgba, activeScan.width, activeScan.height, project, next);
-      setScans((prev) => prev.map((s, idx) => (idx === selectedScanIdx ? { ...s, alignedRgba: aligned } : s)));
+      setScans((prev) => prev.map((s, idx) => (idx === selectedScanIdx ? { ...s, baseAlignedRgba: aligned } : s)));
       setManualCornersMode(false);
       setManualCorners([]);
       notify('Applied manual 4-corner perspective alignment.');
@@ -950,7 +1008,8 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
                     label={`Active Pass N (1–${project.passes.length})`}
                     value={activePass}
                     min={1}
-                    max={project.passes.length}
+                    max={Math.max(1, project.passes.length)}
+                    disabled={project.passes.length <= 1}
                     onChange={(v) => {
                       setActivePass(v);
                       setReplanResult(null);
@@ -985,7 +1044,16 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
 
                   <SliderField label="Ink Gain / Spread (px)" value={inkGainPx} min={-2} max={4} onChange={setInkGainPx} valueDisplay={`${inkGainPx > 0 ? '+' : ''}${inkGainPx} px`} />
                   <SliderField label="Density Variation" value={Math.round(densityVariation * 100)} min={0} max={25} onChange={(v) => setDensityVariation(v / 100)} valueDisplay={`${Math.round(densityVariation * 100)}%`} />
-                  <SliderField label="Margin White Correction" value={Math.round(whiteCorrStrength * 100)} min={0} max={100} onChange={(v) => setWhiteCorrStrength(v / 100)} valueDisplay={`${Math.round(whiteCorrStrength * 100)}%`} />
+                  <SliderField
+                    label="Margin White Correction"
+                    value={Math.round(whiteCorrStrength * 100)}
+                    min={0}
+                    max={100}
+                    disabled={!activeScan}
+                    onChange={(v) => setWhiteCorrStrength(v / 100)}
+                    valueDisplay={`${Math.round(whiteCorrStrength * 100)}%`}
+                    hint={!activeScan ? 'Load or generate a proof scan to adjust.' : undefined}
+                  />
 
                   {/* Pass -> Ink Library binding */}
                   <div className="space-y-1.5 pt-2 border-t border-paper-border/60 dark:border-carbon-border/60">
@@ -1064,8 +1132,8 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
                 {/* Fade sliders */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15">
                   <SliderField label="Sim ↔ Scan Fade" value={scanMix} min={0} max={100} disabled={!activeScan} onChange={setScanMix} valueDisplay={`${scanMix}% scan`} />
-                  <SliderField label="ΔE Heatmap Overlay" value={heatmapOpacity} min={0} max={100} disabled={!heatmapRgba} onChange={setHeatmapOpacity} valueDisplay={`${heatmapOpacity}%`} />
-                  <SliderField label="Heatmap Ceiling (ΔE)" value={heatmapScale} min={5} max={30} onChange={setHeatmapScale} valueDisplay={`ΔE ${heatmapScale}`} />
+                  <SliderField label="ΔE Heatmap Overlay" value={heatmapOpacity} min={0} max={100} disabled={!heatmapRgba && !spreadRgba} onChange={setHeatmapOpacity} valueDisplay={`${heatmapOpacity}%`} />
+                  <SliderField label="Heatmap Ceiling (ΔE)" value={heatmapScale} min={5} max={30} disabled={!activeScan} onChange={setHeatmapScale} valueDisplay={`ΔE ${heatmapScale}`} />
                 </div>
 
                 {/* Layered Comparison Stage */}
@@ -1090,7 +1158,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
                           className="absolute inset-0 w-full h-full pointer-events-none"
                         />
                       )}
-                      {(heatmapRgba || spreadRgba) && heatmapOpacity > 0 && (
+                      {(heatmapRgba || spreadRgba) && (
                         <canvas
                           ref={heatCanvasRef}
                           style={{ opacity: heatmapOpacity / 100 }}

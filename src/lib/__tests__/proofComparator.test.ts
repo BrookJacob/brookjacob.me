@@ -124,4 +124,71 @@ describe('proofComparator', () => {
     expect(plan.suggestions[1].pass).toBe(4);
     expect(plan.suggestions[0].suggestedRecipe).not.toBeNull();
   });
+
+  it('produces visible pixel texture from densityVariation across opaque inks and overprint engines', () => {
+    const flatKm = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 4,
+      engine: 'spectral-km',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 0,
+      densityVariation: 0,
+    });
+    const variedKm = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 4,
+      engine: 'spectral-km',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 0,
+      densityVariation: 0.25,
+    });
+    const variedOpaque = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 4,
+      engine: 'quantization-overprint',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 0,
+      densityVariation: 0.25,
+    });
+    const flatOpaque = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 4,
+      engine: 'quantization-overprint',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 0,
+      densityVariation: 0,
+    });
+
+    const maxDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let best = 0;
+      for (let i = 0; i < a.length; i += 4) {
+        const d = Math.max(Math.abs(a[i] - b[i]), Math.abs(a[i + 1] - b[i + 1]), Math.abs(a[i + 2] - b[i + 2]));
+        if (d > best) best = d;
+      }
+      return best;
+    };
+
+    expect(maxDiff(flatKm.rgba, variedKm.rgba)).toBeGreaterThan(15);
+    expect(maxDiff(flatOpaque.rgba, variedOpaque.rgba)).toBeGreaterThan(15);
+  });
 });
