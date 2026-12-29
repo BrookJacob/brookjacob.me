@@ -2,17 +2,26 @@
  * Studio Registry
  *
  * Single typed source of truth for interactive browser studios hosted under /code/studios/*.
+ * Condensed into 4 primary studios grouped by printmaking phase:
+ *   - Block & Plate Design: Quantization, RGB Dot Matrix, Engraving & Hatching
+ *     (all include embedded exact-scale Transfer & Poster Tiling PDF export)
+ *   - Press & Calibration: Ink & Proof Lab (unified Ink Calibrator + Proof Comparator)
  */
 
 export type StudioId =
   | 'quantization'
   | 'rgb-dot-matrix'
+  | 'engraving-hatching'
+  | 'block-transfer'
   | 'ink-calibrator'
   | 'proof-comparator';
+
+export type StudioCategory = 'design' | 'pressroom';
 
 export interface StudioMeta {
   id: StudioId;
   slug: string;
+  category: StudioCategory;
   title: string;
   shortTitle: string;
   tagline: string;
@@ -25,42 +34,50 @@ export const STUDIOS: StudioMeta[] = [
   {
     id: 'quantization',
     slug: 'quantization',
+    category: 'design',
     title: 'Quantization Studio',
     shortTitle: 'Quantization',
     tagline:
-      'Translate continuous-tone imagery into discrete reduction linocut ink passes, mother-color undertones, and step-by-step carving guides.',
-    outputSummary: 'K-Means ink layers, overprint simulation, carving scripts & PNG/GPL exports',
-    techTags: ['K-Means', 'CIELAB', 'Web Worker', 'Canvas 2D'],
+      'Translate continuous-tone imagery into discrete reduction linocut ink passes, spectral K-M overprints, rainbow rolls, mm carving preflight, and exact-scale tiled transfer PDFs.',
+    outputSummary:
+      'K-Means ink layers, Spectral K-M simulation, carving script, pass outline SVG, tiled transfer PDF & project ZIP',
+    techTags: ['K-Means', 'Kubelka-Munk', 'Web Worker', 'Canvas 2D / PDF'],
     caseStudyPath: '/code/image-quantization',
   },
   {
     id: 'rgb-dot-matrix',
     slug: 'rgb-dot-matrix',
-    title: 'RGB Dot Matrix Studio',
-    shortTitle: 'RGB Dot Matrix',
+    category: 'design',
+    title: 'RGB & Spot Dot Matrix Studio',
+    shortTitle: 'Dot Matrix',
     tagline:
-      'Convert images into CMYK or RGB (+ White Underbase) halftone plates using 16-band Kubelka-Munk spectral ink blending, rotated screen angles, mesh preflight, and press-ready films.',
-    outputSummary: 'DPI PNG (8-bit or 1-bit), vector SVG, sheet presets (Letter/Tabloid/13×19"), mirror exposure, step wedge & registration marks',
-    techTags: ['Kubelka-Munk', 'CMYK / RGB+W', 'Web Worker', '1-bit PNG / SVG'],
+      'Convert images into CMYK, RGB (+ White Underbase), or custom Spot-Color Duotone/Tritone AM & FM halftone plates using 16-band Kubelka-Munk optics, mesh & TAC preflight, and press-ready films.',
+    outputSummary:
+      'DPI PNG (8-bit/1-bit), vector SVG, TAC heatmap, sheet presets, tiled transfer PDF, step wedge & registration marks',
+    techTags: ['Kubelka-Munk', 'CMYK / Spot / FM', 'Web Worker', '1-bit PNG / SVG'],
+  },
+  {
+    id: 'engraving-hatching',
+    slug: 'engraving-hatching',
+    category: 'design',
+    title: 'Engraving & Hatching Studio',
+    shortTitle: 'Engraving',
+    tagline:
+      'Convert continuous-tone imagery into contour-following flow-field woodcut lines, cross-hatching, spirals, and density-weighted stippling with real-mm Euclidean thin-ridge carving preflight.',
+    outputSummary:
+      'Structure-tensor flow lines, mm fragility overlay (lino/wood/laser), 1-bit DPI PNG, physical-mm SVG & tiled transfer PDF',
+    techTags: ['Structure Tensor', 'Euclidean EDT', 'Web Worker', 'Vector SVG / PDF'],
   },
   {
     id: 'ink-calibrator',
     slug: 'ink-calibrator',
-    title: 'Ink Calibrator & Recipe Studio',
-    shortTitle: 'Ink Calibrator',
+    category: 'pressroom',
+    title: 'Ink & Proof Lab',
+    shortTitle: 'Ink & Proof Lab',
     tagline:
-      'Profile real relief inks on your paper with ordered overprint test cards, regularized 16-band Kubelka-Munk K/S fitting, and a ranked recipe solver with weight/volume batch mixing.',
-    outputSummary: 'Local IndexedDB Ink Library, PDF/SVG/PNG test cards, ΔE2000 fit reports, JSON/CSV recipes & per-project pass plans',
-    techTags: ['Kubelka-Munk K/S', 'IndexedDB', 'CIEDE2000', 'PDF / SVG / Worker'],
-  },
-  {
-    id: 'proof-comparator',
-    slug: 'proof-comparator',
-    title: 'Reduction Proof Comparator',
-    shortTitle: 'Proof Comparator',
-    tagline:
-      'Compare scanned reduction proofs against passes 1–N, separate ink shifts from coverage defects and registration drift, and re-plan remaining passes from the real printed substrate.',
-    outputSummary: 'ΔE2000 heatmaps, region stats, drift charts (mm @ DPI), edition spread, non-destructive re-planning & PNG/PDF reports',
-    techTags: ['Homography', 'CIEDE2000', 'Web Worker', 'ZIP / PDF'],
+      'Unified pressroom lab: profile relief inks & papers with 16-band Kubelka-Munk K/S fitting, track wet-vs.-dry shift, calculate edition gram/mL batch mixes, and diagnose scanned reduction proofs with ΔE heatmaps and press pressure maps.',
+    outputSummary:
+      'IndexedDB Ink & Paper Library, PDF/SVG test cards, edition batch CSV, ΔE2000 & pressure maps, live K/S feedback & re-planning',
+    techTags: ['Kubelka-Munk K/S', 'Homography', 'CIEDE2000', 'IndexedDB / PDF'],
   },
 ];

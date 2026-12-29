@@ -3,8 +3,8 @@
  * StudioSwitcher Component
  *
  * Compact navigation bar placed above each interactive studio page.
- * Uses plain <a> links so switching studios cleanly tears down the previous
- * page's Web Workers and canvas pixel buffers.
+ * Groups the 4 primary studios cleanly into Block & Plate Design vs. Pressroom,
+ * using plain <a> links so switching studios cleanly tears down Web Workers.
  */
 import { STUDIOS, type StudioId } from './studioRegistry';
 import { getStudioUrl } from '../../lib/urls';
@@ -15,7 +15,11 @@ interface Props {
 }
 
 const { activeStudio } = Astro.props;
-const current = STUDIOS.find((s) => s.id === activeStudio);
+const effectiveActive: StudioId =
+  activeStudio === 'proof-comparator' ? 'ink-calibrator' : activeStudio;
+const current = STUDIOS.find((s) => s.id === effectiveActive);
+const designStudios = STUDIOS.filter((s) => s.category === 'design');
+const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
 ---
 
 <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-paper-border dark:border-carbon-border">
@@ -29,8 +33,8 @@ const current = STUDIOS.find((s) => s.id === activeStudio);
 
     <span class="h-4 w-px bg-paper-border dark:bg-carbon-border hidden sm:inline-block" aria-hidden="true"></span>
 
-    {STUDIOS.map((studio) => {
-      const isActive = studio.id === activeStudio;
+    {designStudios.map((studio) => {
+      const isActive = studio.id === effectiveActive;
       return (
         <a
           href={getStudioUrl(studio.slug)}
@@ -45,6 +49,31 @@ const current = STUDIOS.find((s) => s.id === activeStudio);
         </a>
       );
     })}
+
+    <span class="h-4 w-px bg-paper-border dark:bg-carbon-border hidden sm:inline-block" aria-hidden="true"></span>
+
+    {pressStudios.map((studio) => {
+      const isActive = studio.id === effectiveActive;
+      return (
+        <a
+          href={getStudioUrl(studio.slug)}
+          aria-current={isActive ? 'page' : undefined}
+          class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+            isActive
+              ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/40'
+              : 'bg-paper-bg dark:bg-carbon-bg text-paper-muted dark:text-carbon-muted border-paper-border dark:border-carbon-border hover:text-paper-text dark:hover:text-carbon-text hover:border-blue-500/40'
+          }`}
+        >
+          {studio.shortTitle}
+        </a>
+      );
+    })}
+
+    {activeStudio === 'block-transfer' && (
+      <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/40 whitespace-nowrap">
+        Standalone Tiler
+      </span>
+    )}
   </nav>
 
   <div class="flex flex-wrap items-center gap-3 ml-auto">
