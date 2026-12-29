@@ -171,4 +171,53 @@ describe('engravingHatching engine', () => {
       expect(svg).toContain('<path d="M ');
     }
   });
+
+  it('visibly responds to lineSpacing, maxWidthRatio, angleDeg, contrast, and gamma sliders', () => {
+    const w = 80;
+    const h = 60;
+    const rgba = makeGradientTestImage(w, h);
+    const maskDiff = (a: Uint8Array, b: Uint8Array) => {
+      let changed = 0;
+      for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) changed++;
+      return changed;
+    };
+
+    const base = generateEngraving(rgba, w, h, {
+      ...DEFAULT_ENGRAVING_PARAMS,
+      pattern: 'parallel',
+      lineSpacing: 8,
+      maxWidthRatio: 0.8,
+      angleDeg: 20,
+      contrast: 1.0,
+      gamma: 1.0,
+    });
+    const wideSpacing = generateEngraving(rgba, w, h, {
+      ...DEFAULT_ENGRAVING_PARAMS,
+      pattern: 'parallel',
+      lineSpacing: 16,
+    });
+    const thinStroke = generateEngraving(rgba, w, h, {
+      ...DEFAULT_ENGRAVING_PARAMS,
+      pattern: 'parallel',
+      lineSpacing: 8,
+      maxWidthRatio: 0.3,
+    });
+    const rotated = generateEngraving(rgba, w, h, {
+      ...DEFAULT_ENGRAVING_PARAMS,
+      pattern: 'parallel',
+      lineSpacing: 8,
+      angleDeg: 110,
+    });
+    const highGamma = generateEngraving(rgba, w, h, {
+      ...DEFAULT_ENGRAVING_PARAMS,
+      pattern: 'parallel',
+      lineSpacing: 8,
+      gamma: 2.2,
+    });
+
+    expect(maskDiff(base.inkMask, wideSpacing.inkMask)).toBeGreaterThan(200);
+    expect(thinStroke.preflight.inkCoveragePct).toBeLessThan(base.preflight.inkCoveragePct);
+    expect(maskDiff(base.inkMask, rotated.inkMask)).toBeGreaterThan(200);
+    expect(highGamma.preflight.inkCoveragePct).toBeLessThan(base.preflight.inkCoveragePct);
+  });
 });

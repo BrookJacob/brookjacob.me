@@ -19,6 +19,8 @@ export function useAquatintMezzotintWorker(
   const [error, setError] = useState<string | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
+  const busyRef = useRef(false);
+  const pendingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     if (typeof Worker === 'undefined') return;
@@ -26,30 +28,42 @@ export function useAquatintMezzotintWorker(
       new URL('../workers/aquatintMezzotint.worker.ts', import.meta.url),
       { type: 'module' }
     );
+    const flushPending = () => {
+      const next = pendingRef.current;
+      pendingRef.current = null;
+      if (next) next();
+    };
     worker.onmessage = (event: MessageEvent<AquatintWorkerResponse>) => {
       const msg = event.data;
-      if (msg.requestId !== reqIdRef.current) return;
-      setIsProcessing(false);
-      if (msg.error) {
-        setError(msg.error);
-      } else if (msg.result) {
-        setError(null);
-        setResult(msg.result);
+      busyRef.current = false;
+      if (msg.requestId === reqIdRef.current) {
+        if (msg.error) {
+          setError(msg.error);
+        } else if (msg.result) {
+          setError(null);
+          setResult(msg.result);
+        }
+        if (!pendingRef.current) setIsProcessing(false);
       }
+      flushPending();
     };
     worker.onerror = (err) => {
+      busyRef.current = false;
       setIsProcessing(false);
       setError(err.message || 'Aquatint worker failed.');
+      flushPending();
     };
     workerRef.current = worker;
     return () => {
+      pendingRef.current = null;
+      busyRef.current = false;
       worker.terminate();
       workerRef.current = null;
     };
   }, []);
 
-  // Only re-run plate etching / rocker simulation when plate geometry fields change
-  // (ink/paper hex, plate tone, wipe streaks, paper tooth, and platemark render instantly on main thread)
+  // Only re-run plate etching / rocker simulation when plate geometry fields change.
+  // Ink/paper hex, plate tone, wipe streaks, paper tooth, platemark, plate width, and mordant schedule update instantaneously on the main thread.
   const plateKey = JSON.stringify({
     process: params.process,
     biteSteps: params.biteSteps,
@@ -65,34 +79,35 @@ export function useAquatintMezzotintWorker(
     gamma: params.gamma,
     invertTone: params.invertTone,
     seed: params.seed,
-    plateWidthIn: params.plateWidthIn,
-    mordant: params.mordant,
   });
 
   useEffect(() => {
     const canvas = sourceCanvasRef.current;
     if (!canvas || canvas.width === 0 || canvas.height === 0) return;
 
-    const timer = window.setTimeout(() => {
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const dispatch = () => {
+      const c = sourceCanvasRef.current;
+      if (!c || c.width === 0 || c.height === 0) return;
+      const ctx = c.getContext('2d', { willReadFrequently: true });
       if (!ctx) return;
-      const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const imgData = ctx.getImageData(0, 0, c.width, c.height);
       const reqId = ++reqIdRef.current;
       setIsProcessing(true);
 
       if (workerRef.current) {
+        busyRef.current = true;
         const pixels = new Uint8ClampedArray(imgData.data);
         const msg: AquatintWorkerRequest = {
           requestId: reqId,
-          width: canvas.width,
-          height: canvas.height,
+          width: c.width,
+          height: c.height,
           pixels,
           params,
         };
         workerRef.current.postMessage(msg, [pixels.buffer]);
       } else {
         try {
-          const res = generateAquatintMezzotint(imgData.data, canvas.width, canvas.height, params);
+          const res = generateAquatintMezzotint(imgData.data, c.width, c.height, params);
           setResult(res);
           setError(null);
         } catch (err) {
@@ -101,7 +116,16 @@ export function useAquatintMezzotintWorker(
           setIsProcessing(false);
         }
       }
-    }, 35);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (workerRef.current && busyRef.current) {
+        pendingRef.current = dispatch;
+        setIsProcessing(true);
+      } else {
+        dispatch();
+      }
+    }, 25);
 
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps

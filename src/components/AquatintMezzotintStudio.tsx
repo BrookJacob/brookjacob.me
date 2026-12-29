@@ -14,6 +14,7 @@ import {
   INTAGLIO_INK_PRESETS,
   MORDANT_OPTIONS,
   MORDANT_PRESETS,
+  buildEtchingSchedule,
   buildEtchingScheduleNotes,
   buildStopOutStageGray,
   renderIntaglioPreviewRgba,
@@ -461,11 +462,43 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result, isProcessing, error: workerError } = useAquatintMezzotintWorker(
+  const { result: rawResult, isProcessing, error: workerError } = useAquatintMezzotintWorker(
     sourceCanvasRef,
     image.imageVersion,
     params
   );
+
+  // Recompute physical mm dimensions & mordant bath schedule instantaneously on the main thread
+  const result = useMemo(() => {
+    if (!rawResult || rawResult.width === 0) return rawResult;
+    const stageCounts = new Uint32Array(rawResult.biteSteps + 1);
+    for (let p = 0; p < rawResult.stageMap.length; p++) {
+      const s = rawResult.stageMap[p];
+      if (s < stageCounts.length) stageCounts[s]++;
+    }
+    const schedule = buildEtchingSchedule(
+      stageCounts,
+      rawResult.width * rawResult.height,
+      rawResult.biteSteps,
+      params.mordant
+    );
+    const physicalWidthMm = Math.round(Math.max(10, params.plateWidthIn * 25.4) * 10) / 10;
+    const physicalHeightMm = Math.round(physicalWidthMm * (rawResult.height / rawResult.width) * 10) / 10;
+    const totalEtchMinutes =
+      rawResult.process === 'mezzotint' ? 0 : schedule[schedule.length - 1]?.cumulativeMinutes ?? 0;
+
+    return {
+      ...rawResult,
+      schedule,
+      preflight: {
+        ...rawResult.preflight,
+        mordant: params.mordant,
+        physicalWidthMm,
+        physicalHeightMm,
+        totalEtchMinutes,
+      },
+    };
+  }, [rawResult, params.plateWidthIn, params.mordant]);
 
   useEffect(() => {
     if (workerError) ws.notify(workerError, 'error');
@@ -1263,6 +1296,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
                   max={24}
                   step={0.5}
                   valueDisplay={`${params.plateWidthIn.toFixed(1)} in (${Math.round(params.plateWidthIn * 25.4)} mm)`}
+                  hint="Sets physical mm dimensions for schedule, preflight & transfer PDF."
                   onChange={(v) => updateParams({ plateWidthIn: v }, 'plateWidthIn')}
                 />
                 {params.process !== 'mezzotint' && (
