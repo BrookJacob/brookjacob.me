@@ -11,6 +11,7 @@ import * as Accordion from '@radix-ui/react-accordion';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
   DEFAULT_PASTEL_PARAMS,
+  NEOCOLOR_II_30_SET,
   PAPER_TYPE_OPTIONS,
   PASTEL_PAPER_PRESETS,
   buildPastelRecipeNotes,
@@ -108,8 +109,8 @@ const COACH_STEPS: ReadonlyArray<CoachMarkStep> = [
     body: 'Switch between dry powdery chalk catching laid/sanded paper tooth and buttery oil-pastel impasto with raking-light ridge relief.',
   },
   {
-    title: 'Pick toned paper & export',
-    body: 'Pair toned pastel stock with an extracted stick-box palette, then export a high-DPI print PNG, stick swatch reference card, or tiled transfer PDF.',
+    title: 'Pull sticks from the Neocolor II 30-tin',
+    body: 'Every stroke uses only colors from the Caran d’Ache Neocolor II Box of 30. Toggle sticks in the tin, pick toned paper, and export a 300 DPI proof or Neocolor II reference card.',
   },
 ];
 
@@ -118,7 +119,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
     id: 'degas-ingres',
     label: 'Degas Ingres Soft Pastel',
     badge: 'Soft',
-    description: 'Dry chalk strokes catching ribbed Mi-Teintes Sand laid paper with gentle chamois smudge.',
+    description: 'Dry Neocolor II strokes catching ribbed Mi-Teintes Sand laid paper with gentle chamois smudge.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'laid',
@@ -132,15 +133,15 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       smudgeAmount: 0.36,
       chalkiness: 0.34,
       vibrancy: 1.1,
-      useStickPalette: true,
-      stickCount: 18,
+      stickCount: 30,
+      disabledStickCodes: [],
     },
   },
   {
-    id: 'sennelier-oil',
-    label: 'Sennelier Oil Impasto',
-    badge: 'Oil',
-    description: 'Thick buttery oil-pastel strokes on woven linen with rich waxy ridge relief.',
+    id: 'neocolor-wax-impasto',
+    label: 'Neocolor II Wax Impasto',
+    badge: 'Oil/Wax',
+    description: 'Thick buttery Neocolor II wax-pastel strokes on woven linen with rich raking-light ridge relief.',
     payload: {
       medium: 'oil-pastel',
       paperType: 'canvas',
@@ -153,15 +154,15 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       contourFollow: 0.85,
       impastoRelief: 0.72,
       vibrancy: 1.24,
-      useStickPalette: true,
-      stickCount: 20,
+      stickCount: 30,
+      disabledStickCodes: [],
     },
   },
   {
     id: 'uart-sanded-landscape',
     label: 'Sanded Board Pastel',
     badge: 'Grit',
-    description: 'Vibrant multi-layer soft pastel packed tightly into UArt mineral-sanded ochre board.',
+    description: 'Vibrant multi-layer Neocolor II pastels packed tightly into UArt mineral-sanded ochre board.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'sanded',
@@ -175,15 +176,15 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       smudgeAmount: 0.2,
       chalkiness: 0.24,
       vibrancy: 1.22,
-      useStickPalette: true,
       stickCount: 24,
+      disabledStickCodes: [],
     },
   },
   {
     id: 'slate-nocturne-chalk',
     label: 'Nocturne Chalk on Slate',
-    badge: 'Dark Paper',
-    description: 'Airy powdery chalk highlights lifted off deep charcoal-slate laid paper.',
+    badge: '12-Stick',
+    description: 'Focused 12-stick Neocolor II pull lifted off deep charcoal-slate laid paper.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'laid',
@@ -197,15 +198,15 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       smudgeAmount: 0.3,
       chalkiness: 0.42,
       vibrancy: 1.14,
-      useStickPalette: true,
-      stickCount: 16,
+      stickCount: 12,
+      disabledStickCodes: [],
     },
   },
   {
     id: 'terracotta-oil-sgraffito',
-    label: 'Terracotta Oil Sgraffito',
-    badge: 'Bold Oil',
-    description: 'Expressive broad waxy oil-pastel drags over warm terracotta cold-press cotton rag.',
+    label: 'Terracotta Wax Sgraffito',
+    badge: '16-Stick',
+    description: 'Expressive broad Neocolor II drags over warm terracotta cold-press cotton rag.',
     payload: {
       medium: 'oil-pastel',
       paperType: 'cold-press',
@@ -218,15 +219,15 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       contourFollow: 0.82,
       impastoRelief: 0.82,
       vibrancy: 1.3,
-      useStickPalette: true,
       stickCount: 16,
+      disabledStickCodes: [],
     },
   },
   {
     id: 'velvet-portrait-smudge',
-    label: 'Velvet Portrait Smudge',
-    badge: 'Smudge',
-    description: 'Softly blended pastel portrait on Ingres warm grey with velvety chamois transitions.',
+    label: 'Water-Blend Portrait',
+    badge: 'Wash',
+    description: 'Softly blended Neocolor II wash/smudge portrait on Ingres warm grey with velvety transitions.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'laid',
@@ -240,8 +241,8 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       smudgeAmount: 0.68,
       chalkiness: 0.3,
       vibrancy: 1.06,
-      useStickPalette: false,
-      stickCount: 22,
+      stickCount: 30,
+      disabledStickCodes: [],
     },
   },
 ];
@@ -287,6 +288,11 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
   if (!PAPER_TYPE_OPTIONS.some((p) => p.id === merged.paperType)) {
     merged.paperType = 'laid';
   }
+  const validCodes = new Set(NEOCOLOR_II_30_SET.map((s) => s.code));
+  merged.stickCount = Math.min(30, Math.max(4, Math.round(Number(merged.stickCount) || 30)));
+  merged.disabledStickCodes = Array.isArray(merged.disabledStickCodes)
+    ? merged.disabledStickCodes.filter((c): c is string => typeof c === 'string' && validCodes.has(c))
+    : [];
   return {
     params: merged,
     isMirrored: typeof obj.isMirrored === 'boolean' ? obj.isMirrored : false,
@@ -511,12 +517,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const handleDownloadStickCardPng = useCallback(async () => {
     if (!result || result.sticks.length === 0) return;
     const sticks = result.sticks;
-    const cols = Math.min(6, sticks.length);
+    const cols = Math.min(5, sticks.length);
     const rows = Math.ceil(sticks.length / cols);
-    const cellW = 160;
-    const cellH = 112;
+    const cellW = 190;
+    const cellH = 122;
     const pad = 28;
-    const headerH = 66;
+    const headerH = 70;
     const cardW = pad * 2 + cols * cellW;
     const cardH = pad * 2 + headerH + rows * cellH;
 
@@ -532,14 +538,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     ctx.fillStyle = '#18181b';
     ctx.font = 'bold 20px Georgia, serif';
     ctx.fillText(
-      `${image.sourceFilenameStem} — Pastel Box Reference (${sticks.length} Sticks)`,
+      `${image.sourceFilenameStem} — Caran d'Ache Neocolor II (Box of 30)`,
       pad,
       pad + 22
     );
     ctx.fillStyle = '#6b6760';
     ctx.font = '12px monospace';
     ctx.fillText(
-      `Medium: ${params.medium === 'oil-pastel' ? 'Oil Pastel' : 'Soft / Chalk Pastel'} · Paper: ${params.paperType} (${params.paperHex.toUpperCase()})`,
+      `Ref. 7500.330 · ${sticks.length} Sticks Used · ${params.medium === 'oil-pastel' ? 'Wax/Oil Impasto' : 'Dry/Soft Pastel'} · Paper: ${params.paperType} (${params.paperHex.toUpperCase()})`,
       pad,
       pad + 44
     );
@@ -550,19 +556,19 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       const x = pad + col * cellW;
       const y = pad + headerH + row * cellH;
 
-      // Stick swatch pill
+      // Stick swatch bar
       ctx.fillStyle = st.hex;
-      ctx.fillRect(x + 4, y + 4, cellW - 16, 56);
+      ctx.fillRect(x + 4, y + 4, cellW - 16, 54);
       ctx.strokeStyle = 'rgba(0,0,0,0.18)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(x + 4, y + 4, cellW - 16, 56);
+      ctx.strokeRect(x + 4, y + 4, cellW - 16, 54);
 
       ctx.fillStyle = '#18181b';
       ctx.font = 'bold 12px monospace';
-      ctx.fillText(`#${String(idx + 1).padStart(2, '0')}  ${st.hex.toUpperCase()}`, x + 4, y + 78);
+      ctx.fillText(`${st.code} ${st.name}`, x + 4, y + 76);
       ctx.fillStyle = '#6b6760';
       ctx.font = '11px monospace';
-      ctx.fillText(`${st.coveragePct.toFixed(1)}% area`, x + 4, y + 95);
+      ctx.fillText(`${st.hex.toUpperCase()} · ${st.coveragePct.toFixed(1)}% area`, x + 4, y + 94);
     });
 
     const bytes = injectPngDpi(await canvasToPngBytes(canvas), 300);
@@ -570,9 +576,9 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     copy.set(bytes);
     downloadBlob(
       new Blob([copy], { type: 'image/png' }),
-      `${getFilenameStem(image.sourceFilenameStem)}-pastel-sticks-${sticks.length}.png`
+      `${getFilenameStem(image.sourceFilenameStem)}-neocolor-ii-sticks-${sticks.length}.png`
     );
-    ws.notify(`Exported ${sticks.length}-stick Pastel Reference Card PNG.`);
+    ws.notify(`Exported Caran d'Ache Neocolor II (${sticks.length} sticks) Reference Card PNG.`);
   }, [result, image.sourceFilenameStem, params.medium, params.paperType, params.paperHex, ws.notify]);
 
   const handleSendToBlockTransfer = useCallback(async () => {
@@ -618,11 +624,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       { label: 'Pigment Load', value: `${pf.pigmentCoveragePct.toFixed(1)}% · ${pf.strokeCount.toLocaleString()} strokes` },
       { label: 'Paper Breathing', value: `${pf.paperShowThroughPct.toFixed(1)}% bare tooth` },
       {
-        label: 'Stick Palette',
-        value: params.useStickPalette ? `${result.sticks.length} extracted sticks` : 'Continuous pigment',
+        label: 'Neocolor II Tin',
+        value: `${result.sticks.length} / ${30 - params.disabledStickCodes.length} sticks used`,
       },
     ];
-  }, [result, params.useStickPalette]);
+  }, [result, params.disabledStickCodes.length]);
 
   const preflightWarnings = useMemo<PreflightWarning[]>(() => {
     if (!result || result.preflight.warnings.length === 0) return [];
@@ -772,8 +778,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           statusSlot={
             result && (
               <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                {viewLabel} · {params.paperType} · {result.preflight.strokeCount.toLocaleString()} strokes
-                {params.useStickPalette ? ` · ${result.sticks.length} sticks` : ''}
+                {viewLabel} · {params.paperType} · {result.preflight.strokeCount.toLocaleString()} strokes · Neocolor II ({result.sticks.length}/30)
               </div>
             )
           }
@@ -1141,32 +1146,50 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
 
               <StudioSection
                 value="palette"
-                title="Pastel Stick Box"
-                badge={params.useStickPalette ? `${params.stickCount} sticks` : 'Continuous'}
+                title="Neocolor II · Box of 30"
+                badge={`${result?.sticks.length ?? params.stickCount}/30`}
               >
-                <label className="flex items-center justify-between text-xs cursor-pointer">
-                  <span>Quantize to Pastel Stick Box</span>
-                  <input
-                    type="checkbox"
-                    checked={params.useStickPalette}
-                    onChange={(e) => updateParams({ useStickPalette: e.target.checked })}
-                    className="accent-paper-accent cursor-pointer"
-                  />
-                </label>
+                <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
+                  Strictly matched in CIELAB to the{' '}
+                  <a
+                    href="https://www.carandache.com/us/en/pastels-box-of-30-neocolor-ii-pastels-p-10601.htm"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="underline hover:text-paper-text dark:hover:text-carbon-text"
+                  >
+                    Caran d&apos;Ache Neocolor II Box of 30 (7500.330)
+                  </a>
+                  . Click any stick in the tin to toggle it on or off.
+                </p>
                 <SliderField
-                  label="Sticks in Box"
+                  label="Max Sticks Pulled"
+                  helpSlot={
+                    <StudioHelpTip
+                      label="Optimal Neocolor II Subset"
+                      body="Pulls the best N real sticks from the 30-color tin via CIELAB error minimization, layering pairs optically for intermediate hues."
+                    />
+                  }
                   value={params.stickCount}
-                  min={6}
-                  max={32}
-                  step={2}
-                  valueDisplay={`${params.stickCount} sticks`}
+                  min={4}
+                  max={30}
+                  step={1}
+                  valueDisplay={`Up to ${params.stickCount} sticks`}
                   onChange={(v) => updateParams({ stickCount: v }, 'stickCount')}
                 />
 
-                {result && result.sticks.length > 0 && (
-                  <div className="space-y-1.5 pt-1">
-                    <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                      <span>EXTRACTED STICKS (DARK → LIGHT)</span>
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
+                    <span>30-STICK TIN (CLICK TO TOGGLE)</span>
+                    <div className="flex items-center gap-2">
+                      {params.disabledStickCodes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => updateParams({ disabledStickCodes: [] })}
+                          className="underline hover:text-paper-text dark:hover:text-carbon-text cursor-pointer"
+                        >
+                          Enable all 30
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() =>
@@ -1177,15 +1200,75 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                         {viewMode === 'stick-map' ? 'Show Pastel' : 'Map'}
                       </button>
                     </div>
-                    <div className="grid grid-cols-6 gap-1">
-                      {result.sticks.map((st) => (
-                        <div
-                          key={st.index}
-                          title={`Stick #${st.index + 1}: ${st.hex.toUpperCase()} (${st.coveragePct.toFixed(1)}%)`}
-                          className="h-6 rounded border border-black/15 dark:border-white/15"
-                          style={{ backgroundColor: st.hex }}
-                        />
-                      ))}
+                  </div>
+                  <div className="grid grid-cols-6 gap-1">
+                    {NEOCOLOR_II_30_SET.map((def) => {
+                      const disabled = params.disabledStickCodes.includes(def.code);
+                      const usedStick = result?.sticks.find((s) => s.code === def.code);
+                      const isLight = def.lab[0] > 68;
+                      return (
+                        <button
+                          key={def.code}
+                          type="button"
+                          onClick={() => {
+                            const next = disabled
+                              ? params.disabledStickCodes.filter((c) => c !== def.code)
+                              : [...params.disabledStickCodes, def.code];
+                            if (next.length >= NEOCOLOR_II_30_SET.length) return;
+                            updateParams({ disabledStickCodes: next });
+                          }}
+                          title={
+                            disabled
+                              ? `${def.code} ${def.name} (excluded — click to enable)`
+                              : usedStick
+                                ? `${def.code} ${def.name} (${def.hex}) — ${usedStick.coveragePct.toFixed(1)}% used`
+                                : `${def.code} ${def.name} (${def.hex}) — unused in this image`
+                          }
+                          className={`relative h-7 rounded border text-[9px] font-mono font-bold flex items-center justify-center transition-all cursor-pointer ${
+                            disabled
+                              ? 'opacity-25 grayscale border-dashed border-paper-border dark:border-carbon-border line-through'
+                              : usedStick
+                                ? 'ring-1 ring-blue-500 border-black/25 dark:border-white/30'
+                                : 'opacity-65 hover:opacity-100 border-black/15 dark:border-white/15'
+                          }`}
+                          style={{
+                            backgroundColor: def.hex,
+                            color: isLight ? '#18181b' : '#fafaf9',
+                          }}
+                        >
+                          {def.code}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {result && result.sticks.length > 0 && (
+                  <div className="space-y-1 pt-1">
+                    <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted block">
+                      USED STICKS ({result.sticks.length}) · TOP COVERAGE
+                    </span>
+                    <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                      {[...result.sticks]
+                        .sort((a, b) => b.coveragePct - a.coveragePct)
+                        .map((st) => (
+                          <div
+                            key={st.code}
+                            className="flex items-center justify-between gap-2 text-[11px] font-mono px-1.5 py-0.5 rounded bg-paper-border/15 dark:bg-carbon-border/15"
+                          >
+                            <span className="flex items-center gap-1.5 truncate">
+                              <span
+                                className="w-3 h-3 rounded-xs border border-black/20 shrink-0"
+                                style={{ backgroundColor: st.hex }}
+                              />
+                              <span className="font-semibold">{st.code}</span>
+                              <span className="truncate text-paper-muted dark:text-carbon-muted">
+                                {st.name}
+                              </span>
+                            </span>
+                            <span className="shrink-0">{st.coveragePct.toFixed(1)}%</span>
+                          </div>
+                        ))}
                     </div>
                   </div>
                 )}
