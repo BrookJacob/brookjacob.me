@@ -35,6 +35,8 @@ export const useRgbDotMatrixWorker = ({
   const workerRef = useRef<Worker | null>(null);
   const previewReqIdRef = useRef<number>(0);
   const nextReqIdRef = useRef<number>(1);
+  const previewBusyRef = useRef<boolean>(false);
+  const pendingPreviewRef = useRef<(() => void) | null>(null);
   const pendingExportsRef = useRef<Map<number, (res: DotMatrixResult) => void>>(new Map());
 
   useEffect(() => {
@@ -49,6 +51,12 @@ export const useRgbDotMatrixWorker = ({
       return;
     }
 
+    const flushPendingPreview = () => {
+      const next = pendingPreviewRef.current;
+      pendingPreviewRef.current = null;
+      if (next) next();
+    };
+
     worker.onmessage = (event: MessageEvent<RgbDotMatrixWorkerResponse>) => {
       const msg = event.data;
       if (msg.type !== 'generated') return;
@@ -60,19 +68,26 @@ export const useRgbDotMatrixWorker = ({
         return;
       }
 
-      if (msg.requestId !== previewReqIdRef.current) return;
-      setResult(msg.result);
-      setIsProcessing(false);
+      previewBusyRef.current = false;
+      if (msg.requestId === previewReqIdRef.current) {
+        setResult(msg.result);
+        if (!pendingPreviewRef.current) setIsProcessing(false);
+      }
+      flushPendingPreview();
     };
 
     worker.onerror = () => {
+      previewBusyRef.current = false;
       setIsProcessing(false);
+      flushPendingPreview();
     };
 
     workerRef.current = worker;
 
     return () => {
       previewReqIdRef.current = -1;
+      previewBusyRef.current = false;
+      pendingPreviewRef.current = null;
       pendingExportsRef.current.clear();
       worker?.terminate();
       workerRef.current = null;
@@ -87,7 +102,7 @@ export const useRgbDotMatrixWorker = ({
   useEffect(() => {
     if (imageVersion === 0) return;
 
-    const timer = window.setTimeout(() => {
+    const dispatchPreview = () => {
       const canvas = sourceCanvasRef.current;
       if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -101,6 +116,7 @@ export const useRgbDotMatrixWorker = ({
 
       const worker = workerRef.current;
       if (worker) {
+        previewBusyRef.current = true;
         const requestId = nextReqIdRef.current++;
         previewReqIdRef.current = requestId;
         setIsProcessing(true);
@@ -119,7 +135,16 @@ export const useRgbDotMatrixWorker = ({
         setResult(generated);
         setIsProcessing(false);
       }
-    }, 35);
+    };
+
+    const timer = window.setTimeout(() => {
+      if (workerRef.current && previewBusyRef.current) {
+        pendingPreviewRef.current = dispatchPreview;
+        setIsProcessing(true);
+      } else {
+        dispatchPreview();
+      }
+    }, 25);
 
     return () => window.clearTimeout(timer);
   }, [sourceCanvasRef, imageVersion, paramsKey]);

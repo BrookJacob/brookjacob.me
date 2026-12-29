@@ -795,7 +795,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                 {artworkSourcePanel}
               </div>
               <StudioRecipePicker recipes={RECIPES} activeRecipeId={activeRecipeId} onSelect={(r) => { setActiveRecipeId(r.id); history.update((prev) => ({ ...prev, config: { ...prev.config, ...r.payload } }), null); ws.notify(`Applied "${r.label}" setup.`); }} label="Transfer Setups" />
-              <SliderField label="Target Block Width" value={unit === 'in' ? Math.round((config.artworkWidthMm / 25.4) * 2) / 2 : Math.round(config.artworkWidthMm)} min={unit === 'in' ? 3 : 80} max={unit === 'in' ? 36 : 900} step={unit === 'in' ? 0.5 : 10} valueDisplay={displayWidth} onChange={(v) => updateConfig({ artworkWidthMm: unit === 'in' ? v * 25.4 : v }, 'width')} />
+              <SliderField label="Target Block Width" value={unit === 'in' ? Math.max(3, Math.min(36, Math.round((config.artworkWidthMm / 25.4) * 2) / 2)) : Math.max(75, Math.min(920, Math.round(config.artworkWidthMm)))} min={unit === 'in' ? 3 : 75} max={unit === 'in' ? 36 : 920} step={unit === 'in' ? 0.5 : 10} valueDisplay={displayWidth} onChange={(v) => updateConfig({ artworkWidthMm: unit === 'in' ? v * 25.4 : v }, 'width')} />
               <StudioPreflightCard metrics={preflightMetrics.slice(0, 3)} />
               <button type="button" onClick={() => ws.setIsExportOpen(true)} className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer">
                 Export Tiled PDF / Jig SVG &rarr;
@@ -822,7 +822,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                     ))}
                   </div>
                 </div>
-                <SliderField label="Target Block Width" value={unit === 'in' ? Math.round((config.artworkWidthMm / 25.4) * 2) / 2 : Math.round(config.artworkWidthMm)} min={unit === 'in' ? 3 : 80} max={unit === 'in' ? 36 : 900} step={unit === 'in' ? 0.5 : 10} valueDisplay={displayWidth} onChange={(v) => updateConfig({ artworkWidthMm: unit === 'in' ? v * 25.4 : v }, 'width')} />
+                <SliderField label="Target Block Width" value={unit === 'in' ? Math.max(3, Math.min(36, Math.round((config.artworkWidthMm / 25.4) * 2) / 2)) : Math.max(75, Math.min(920, Math.round(config.artworkWidthMm)))} min={unit === 'in' ? 3 : 75} max={unit === 'in' ? 36 : 920} step={unit === 'in' ? 0.5 : 10} valueDisplay={displayWidth} onChange={(v) => updateConfig({ artworkWidthMm: unit === 'in' ? v * 25.4 : v }, 'width')} />
                 <div className="grid grid-cols-2 gap-2 text-xs">
                   <label className="space-y-1">
                     <span className="font-medium">Printer Sheet</span>

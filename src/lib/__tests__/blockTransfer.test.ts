@@ -80,4 +80,64 @@ describe('blockTransfer engine', () => {
     expect(svg).toContain('<svg');
     expect(svg).toContain('ternes-burton');
   });
+
+  it('responds cleanly to width, overlap, margin, jig border, and edge threshold sliders', () => {
+    const baseCfg = {
+      ...DEFAULT_BLOCK_TRANSFER_CONFIG,
+      artworkWidthMm: 320,
+      srcWidth: 80,
+      srcHeight: 60,
+      jigMode: 'kento' as const,
+      jigMarginMm: 16,
+      overlapMm: 10,
+      printerMarginMm: 10,
+    };
+    const baseLayout = computePosterTileLayout(baseCfg);
+    const widerLayout = computePosterTileLayout({ ...baseCfg, artworkWidthMm: 520 });
+    const moreOverlap = computePosterTileLayout({ ...baseCfg, overlapMm: 28 });
+    const biggerJig = computePosterTileLayout({ ...baseCfg, jigMarginMm: 40 });
+
+    expect(widerLayout.totalWidthMm).toBeGreaterThan(baseLayout.totalWidthMm);
+    expect(moreOverlap.tiles[1]?.worldX0Mm).toBeLessThan(baseLayout.tiles[1]!.worldX0Mm);
+    expect(biggerJig.totalWidthMm).toBeGreaterThan(baseLayout.totalWidthMm);
+
+    // Edge threshold changes outline pixel density on a gradient image
+    const w = 64;
+    const h = 48;
+    const grad = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const v = x > 24 && x < 40 ? Math.round(((x - 24) / 16) * 255) : x <= 24 ? 0 : 255;
+        grad[i] = v;
+        grad[i + 1] = v;
+        grad[i + 2] = v;
+        grad[i + 3] = 255;
+      }
+    }
+    const lowThresh = buildTransferRgba({
+      sourceRgba: grad,
+      width: w,
+      height: h,
+      mode: 'carving-outlines',
+      mirrorHorizontal: false,
+      edgeThreshold: 12,
+      hatchCarvedAreas: false,
+    });
+    const highThresh = buildTransferRgba({
+      sourceRgba: grad,
+      width: w,
+      height: h,
+      mode: 'carving-outlines',
+      mirrorHorizontal: false,
+      edgeThreshold: 100,
+      hatchCarvedAreas: false,
+    });
+    const countDark = (buf: Uint8ClampedArray) => {
+      let c = 0;
+      for (let i = 0; i < buf.length; i += 4) if (buf[i] < 120) c++;
+      return c;
+    };
+    expect(countDark(lowThresh)).toBeGreaterThan(countDark(highThresh));
+  });
 });
