@@ -30,15 +30,19 @@ import { generateInkId } from '../lib/inkLibrary';
 import { DEFAULT_PAPER_HEX, type OverprintMode } from '../lib/overprint';
 import { parsePaletteText } from '../lib/paletteIO';
 import { buildPdfDocument, rgbaToRgbBytes } from '../lib/pdfExport';
-import { parseProjectManifest, readStoreZipArchive } from '../lib/projectExport';
+import { decodeProjectZipBundle } from '../lib/projectExport';
 import {
+  computePressureRollupMap,
   generateSyntheticProofScan,
+  refineInkKSFromProof,
   type ComparatorPassConfig,
   type DiscrepancySummary,
   type PassDriftRecord,
+  type PressureRollupDiagnostic,
   type ReplanPassSuggestion,
   type SimulationEngine,
 } from '../lib/proofComparator';
+import { consumeStudioHandoff } from '../lib/studioHandoff';
 import {
   applyLightingCorrectionToRgba,
   computeHomography,
@@ -58,6 +62,7 @@ import {
   IconUpload,
   IconWarn,
   SliderField,
+  StudioConfirmDialog,
   StudioToastHost,
   type StudioNotice,
 } from './studios/shared';
@@ -81,32 +86,6 @@ interface RawProofScan {
   width: number;
   height: number;
   alignedRgba: Uint8ClampedArray;
-}
-
-/** Decode arbitrary PNG byte array inside the browser into RGBA pixels. */
-async function decodePngBytesToRgba(
-  bytes: Uint8Array,
-  targetW?: number,
-  targetH?: number
-): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  const blob = new Blob([copy], { type: 'image/png' });
-  const bmp = await createImageBitmap(blob);
-  const w = targetW ?? bmp.width;
-  const h = targetH ?? bmp.height;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) {
-    bmp.close();
-    throw new Error('Canvas context unavailable.');
-  }
-  ctx.drawImage(bmp, 0, 0, w, h);
-  bmp.close();
-  const data = ctx.getImageData(0, 0, w, h).data;
-  return { rgba: new Uint8ClampedArray(data), width: w, height: h };
 }
 
 /** Built-in deterministic 4-pass landscape sample so users can test Tool 2 with zero uploads. */
@@ -142,7 +121,22 @@ function buildSampleProject(): LoadedProject {
   };
 }
 
-export const ProofComparatorStudio: FC = () => {
+export interface ProofComparatorStudioProps {
+  /** When embedded inside Ink & Proof Lab, skips the outer card frame and uses parent toasts. */
+  embedded?: boolean;
+  incomingProjectZip?: { bytes: Uint8Array; name: string } | null;
+  onProjectZipLoaded?: (zip: { bytes: Uint8Array; name: string }) => void;
+  onLibraryMutated?: () => void;
+  onNotify?: (message: string, variant?: 'info' | 'error') => void;
+}
+
+export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
+  embedded = false,
+  incomingProjectZip,
+  onProjectZipLoaded,
+  onLibraryMutated,
+  onNotify,
+}) => {
   const lib = useInkLibrary();
   const [project, setProject] = useState<LoadedProject | null>(null);
   const [passBindings, setPassBindings] = useState<Record<number, string>>({}); // pass -> inkId or recipe:<id>
@@ -158,6 +152,8 @@ export const ProofComparatorStudio: FC = () => {
   const [scanMix, setScanMix] = useState<number>(50); // 0 = simulation, 100 = scan
   const [heatmapOpacity, setHeatmapOpacity] = useState<number>(0); // 0..100
   const [showSpread, setShowSpread] = useState<boolean>(false);
+  const [showPressureMap, setShowPressureMap] = useState<boolean>(false);
+  const [refineKSOnFeedback, setRefineKSOnFeedback] = useState<boolean>(true);
 
   // Scans & manual corner override
   const [scans, setScans] = useState<RawProofScan[]>([]);
@@ -201,10 +197,17 @@ export const ProofComparatorStudio: FC = () => {
   const projectFileRef = useRef<HTMLInputElement>(null);
   const scanFileRef = useRef<HTMLInputElement>(null);
 
-  const notify = useCallback((message: string, variant: 'info' | 'error' = 'info') => {
-    const id = nextNoticeIdRef.current++;
-    setNotices((prev) => [...prev.slice(-3), { id, message, variant }]);
-  }, []);
+  const notify = useCallback(
+    (message: string, variant: 'info' | 'error' = 'info') => {
+      if (onNotify) {
+        onNotify(message, variant);
+        return;
+      }
+      const id = nextNoticeIdRef.current++;
+      setNotices((prev) => [...prev.slice(-3), { id, message, variant }]);
+    },
+    [onNotify]
+  );
 
   const dismissNotice = useCallback((id: number) => {
     setNotices((prev) => prev.filter((n) => n.id !== id));
@@ -362,14 +365,24 @@ export const ProofComparatorStudio: FC = () => {
     worker.postMessage(req, copies.map((c) => c.buffer));
   }, [scans, project, heatmapScale]);
 
+  const pressureDiagnostic = useMemo<PressureRollupDiagnostic | null>(() => {
+    if (!project || !simRgba || !activeScan) return null;
+    return computePressureRollupMap(simRgba, activeScan.alignedRgba, project.width, project.height);
+  }, [project, simRgba, activeScan]);
+
   // Paint stage canvases
   useEffect(() => {
     if (!project) return;
     if (simRgba) drawRgbaToCanvas(simCanvasRef.current, simRgba, project.width, project.height);
     if (activeScan) drawRgbaToCanvas(scanCanvasRef.current, activeScan.alignedRgba, project.width, project.height);
-    const heat = showSpread && spreadRgba ? spreadRgba : heatmapRgba;
+    const heat =
+      showPressureMap && pressureDiagnostic
+        ? pressureDiagnostic.pressureMapRgba
+        : showSpread && spreadRgba
+        ? spreadRgba
+        : heatmapRgba;
     if (heat) drawRgbaToCanvas(heatCanvasRef.current, heat, project.width, project.height);
-  }, [project, simRgba, activeScan, heatmapRgba, spreadRgba, showSpread]);
+  }, [project, simRgba, activeScan, heatmapRgba, spreadRgba, showSpread, showPressureMap, pressureDiagnostic]);
 
   // Paint manual corner picker canvas when active
   useEffect(() => {
@@ -410,6 +423,69 @@ export const ProofComparatorStudio: FC = () => {
     notify('Loaded 4-pass sample project. Click "Generate Synthetic Proof" to compare pass 2 immediately.');
   };
 
+  const loadProjectZipBytes = useCallback(
+    async (bytes: Uint8Array) => {
+      const { manifest, width: w, height: h, labels, referenceRgba } = await decodeProjectZipBundle(
+        bytes,
+        { maxDimension: 480, requireLabels: true }
+      );
+      setProject({
+        name: manifest.name,
+        width: w,
+        height: h,
+        paperHex: manifest.paperHex || DEFAULT_PAPER_HEX,
+        overprintMode: manifest.overprintMode,
+        inkOpacity: manifest.inkOpacity,
+        labels: labels!,
+        referenceRgba,
+        passes: manifest.passes.map((p) => ({
+          pass: p.pass,
+          label: `Pass ${p.pass}`,
+          nominalHex: p.targetHex,
+          inkHex: p.inkHex,
+        })),
+      });
+      setPassBindings({});
+      setActivePass(Math.min(2, manifest.passes.length));
+      setScans([]);
+      setSummary(null);
+      setDriftHistory([]);
+      setReplanResult(null);
+      notify(`Loaded "${manifest.name}" (${manifest.passes.length} passes, ${w}×${h}px working buffer).`);
+    },
+    [notify]
+  );
+
+  // Load shared project ZIP passed from Ink & Proof Lab parent
+  useEffect(() => {
+    if (!incomingProjectZip) return;
+    void loadProjectZipBytes(incomingProjectZip.bytes).catch((err) => {
+      notify(err instanceof Error ? err.message : 'Failed to load shared project ZIP.', 'error');
+    });
+  }, [incomingProjectZip, loadProjectZipBytes, notify]);
+
+  // Auto-load incoming cross-studio handoff when opened standalone with ?handoff=1
+  useEffect(() => {
+    if (embedded || typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    if (sp.get('handoff') !== '1') return;
+    let cancelled = false;
+    void (async () => {
+      const payload = await consumeStudioHandoff('proof-comparator');
+      if (!payload || cancelled) return;
+      if (payload.kind === 'linocut-project-zip') {
+        try {
+          await loadProjectZipBytes(payload.bytes);
+        } catch (err) {
+          notify(err instanceof Error ? err.message : 'Failed to load handed-off project.', 'error');
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [embedded, loadProjectZipBytes, notify]);
+
   const handleProjectUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -418,50 +494,8 @@ export const ProofComparatorStudio: FC = () => {
     try {
       if (file.name.toLowerCase().endsWith('.zip')) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const entries = readStoreZipArchive(bytes);
-        const manifestBytes = entries.get('project.json');
-        const labelsBytes = entries.get('labels.png');
-        if (!manifestBytes || !labelsBytes) {
-          throw new Error('ZIP is missing project.json or labels.png. Export from Quantization Studio → Export → Project (.zip).');
-        }
-        const manifest = parseProjectManifest(new TextDecoder().decode(manifestBytes));
-        // Downsample working comparison frame cleanly so large prints stay responsive
-        const scale = Math.max(manifest.width, manifest.height) > 480 ? 480 / Math.max(manifest.width, manifest.height) : 1;
-        const w = Math.max(16, Math.round(manifest.width * scale));
-        const h = Math.max(16, Math.round(manifest.height * scale));
-        const rawLabels = await decodePngBytesToRgba(labelsBytes, w, h);
-        const labels = new Uint8Array(w * h);
-        for (let p = 0, i = 0; p < labels.length; p++, i += 4) {
-          labels[p] = Math.min(manifest.passes.length - 1, rawLabels.rgba[i]);
-        }
-        let referenceRgba: Uint8ClampedArray | undefined;
-        const refBytes = entries.get('reference.png');
-        if (refBytes) {
-          referenceRgba = (await decodePngBytesToRgba(refBytes, w, h)).rgba;
-        }
-        setProject({
-          name: manifest.name,
-          width: w,
-          height: h,
-          paperHex: manifest.paperHex || DEFAULT_PAPER_HEX,
-          overprintMode: manifest.overprintMode,
-          inkOpacity: manifest.inkOpacity,
-          labels,
-          referenceRgba,
-          passes: manifest.passes.map((p) => ({
-            pass: p.pass,
-            label: `Pass ${p.pass}`,
-            nominalHex: p.targetHex,
-            inkHex: p.inkHex,
-          })),
-        });
-        setPassBindings({});
-        setActivePass(Math.min(2, manifest.passes.length));
-        setScans([]);
-        setSummary(null);
-        setDriftHistory([]);
-        setReplanResult(null);
-        notify(`Loaded "${manifest.name}" (${manifest.passes.length} passes, ${w}×${h}px working buffer).`);
+        await loadProjectZipBytes(bytes);
+        onProjectZipLoaded?.({ bytes, name: file.name });
       } else {
         const text = await file.text();
         const hexes = parsePaletteText(text);
@@ -660,8 +694,21 @@ export const ProofComparatorStudio: FC = () => {
       return;
     }
     const region = summary.regions.find((r) => r.passIndex === activePass - 1);
+    const measuredHex =
+      summary.marginSwatchCheck?.measuredHex ?? region?.measuredMeanHex ?? ink.nominalHex;
+    const ksPatch = refineKSOnFeedback
+      ? refineInkKSFromProof({ ink, measuredHex, blendFactor: 0.45 })
+      : null;
+
     await lib.saveInk({
       ...ink,
+      ...(ksPatch
+        ? {
+            kSpectrum: ksPatch.kSpectrum,
+            sSpectrum: ksPatch.sSpectrum,
+            opacityEstimate: ksPatch.opacityEstimate,
+          }
+        : {}),
       calibrationHistory: [
         ...ink.calibrationHistory,
         {
@@ -671,13 +718,20 @@ export const ProofComparatorStudio: FC = () => {
           patchCount: region?.pixelCount ?? 1,
           meanDeltaE: region?.meanDeltaE ?? summary.meanDeltaE,
           maxDeltaE: region?.p95DeltaE ?? summary.p95DeltaE,
-          fitModel: 'proof-observation',
-          notes: `Pass ${activePass} of "${project.name}": measured ${region?.measuredMeanHex ?? 'n/a'}`,
+          fitModel: ksPatch ? 'proof-ks-refinement' : 'proof-observation',
+          notes: `Pass ${activePass} of "${project.name}": measured ${measuredHex}${
+            ksPatch ? ' (K/S refined)' : ''
+          }`,
         },
       ],
     });
     setFeedbackConfirmOpen(false);
-    notify(`Logged Pass ${activePass} proof feedback to "${ink.name}" calibration history.`);
+    onLibraryMutated?.();
+    notify(
+      ksPatch
+        ? `Refined 16-band K/S spectra & logged Pass ${activePass} feedback for "${ink.name}".`
+        : `Logged Pass ${activePass} proof feedback to "${ink.name}" calibration history.`
+    );
   };
 
   const buildReportCanvas = (): HTMLCanvasElement | null => {
@@ -798,15 +852,8 @@ export const ProofComparatorStudio: FC = () => {
     notify('Exported comparison report (.pdf).');
   };
 
-  return (
-    <Toast.Provider swipeDirection="right" duration={5000}>
-      <div className="rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-sm overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-          <span>Local-only · Compare Pass N proof against Passes 1–N (not final reference)</span>
-          <span>sRGB → CIELAB (D65 2°) · ΔE CIEDE2000</span>
-        </div>
-
-        <div className="p-4 sm:p-5 space-y-5">
+  const bodyContent = (
+    <div className={embedded ? 'space-y-5' : 'p-4 sm:p-5 space-y-5'}>
           {/* Project Setup Bar */}
           <div className="flex flex-wrap items-center gap-2.5 p-3.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15">
             <button
@@ -1179,6 +1226,53 @@ export const ProofComparatorStudio: FC = () => {
                       </table>
                     </div>
 
+                    {/* Low-Frequency Pressure / Roll-Up Diagnostic Card */}
+                    {pressureDiagnostic && (
+                      <div className="p-3.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/5 space-y-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-paper-muted">
+                            Press Pressure / Roll-Up Diagnostic
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowPressureMap((v) => {
+                                const next = !v;
+                                if (next) {
+                                  setShowSpread(false);
+                                  if (heatmapOpacity < 40) setHeatmapOpacity(70);
+                                }
+                                return next;
+                              });
+                            }}
+                            className={`px-2.5 py-1 rounded-md border text-[11px] font-semibold cursor-pointer ${
+                              showPressureMap
+                                ? 'bg-blue-600 text-white border-blue-600'
+                                : 'border-paper-border dark:border-carbon-border hover:bg-paper-border/20'
+                            }`}
+                          >
+                            {showPressureMap ? 'Showing Pressure Map Overlay' : 'Show Pressure Map Overlay'}
+                          </button>
+                        </div>
+                        <div className="flex flex-wrap gap-3 font-mono text-[11px]">
+                          <span>
+                            Bed/Brayer Tilt RMS: <strong>{pressureDiagnostic.lowFreqRmsL} L*</strong>
+                          </span>
+                          <span>
+                            Paper Chatter RMS: <strong>{pressureDiagnostic.highFreqChatterRmsL} L*</strong>
+                          </span>
+                          <span>
+                            Lightest: <strong>{pressureDiagnostic.weakestZone.label}</strong> (
+                            {pressureDiagnostic.weakestZone.deltaL >= 0 ? '+' : ''}
+                            {pressureDiagnostic.weakestZone.deltaL} L*)
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+                          {pressureDiagnostic.recommendation}
+                        </p>
+                      </div>
+                    )}
+
                     {/* Re-planning & Feedback buttons */}
                     <div className="flex flex-wrap gap-2.5">
                       <button
@@ -1194,25 +1288,29 @@ export const ProofComparatorStudio: FC = () => {
                         onClick={() => setFeedbackConfirmOpen(true)}
                         className="min-h-[38px] px-4 py-2 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-semibold hover:bg-paper-border/20 cursor-pointer"
                       >
-                        Feed Pass {activePass} Back into Ink Library…
+                        Update Ink K/S from Proof…
                       </button>
                     </div>
 
-                    {feedbackConfirmOpen && (
-                      <div className="p-3.5 rounded-xl border border-amber-500/50 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
-                        <span>
-                          Append Pass {activePass} measurement (mean ΔE {summary.meanDeltaE.toFixed(2)}) to the bound Ink Library record’s calibration history?
-                        </span>
-                        <div className="flex gap-2">
-                          <button type="button" onClick={() => setFeedbackConfirmOpen(false)} className="px-3 py-1 rounded border border-paper-border bg-paper-bg cursor-pointer">
-                            Cancel
-                          </button>
-                          <button type="button" onClick={() => void handleConfirmFeedbackToLibrary()} className="px-3 py-1 rounded bg-amber-600 text-white font-semibold cursor-pointer">
-                            Confirm &amp; Log
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    <StudioConfirmDialog
+                      open={feedbackConfirmOpen}
+                      onOpenChange={setFeedbackConfirmOpen}
+                      title={`Update Ink Library from Pass ${activePass}?`}
+                      description={`Update the bound Ink Library record with Pass ${activePass} proof measurements (mean ΔE ${summary.meanDeltaE.toFixed(2)})?`}
+                      confirmLabel="Confirm & Update"
+                      cancelLabel="Cancel"
+                      onConfirm={handleConfirmFeedbackToLibrary}
+                    >
+                      <label className="flex items-start gap-2 p-2.5 rounded-xl border border-amber-500/40 bg-amber-500/10 cursor-pointer text-xs">
+                        <input
+                          type="checkbox"
+                          checked={refineKSOnFeedback}
+                          onChange={(e) => setRefineKSOnFeedback(e.target.checked)}
+                          className="mt-0.5"
+                        />
+                        <span>Refine 16-band Kubelka-Munk K/S spectra (damped 45% update)</span>
+                      </label>
+                    </StudioConfirmDialog>
 
                     {/* Before / After Re-planning suggestions */}
                     {replanResult && (
@@ -1261,8 +1359,19 @@ export const ProofComparatorStudio: FC = () => {
               </div>
             </div>
           )}
-        </div>
+    </div>
+  );
 
+  if (embedded) return bodyContent;
+
+  return (
+    <Toast.Provider swipeDirection="right" duration={5000}>
+      <div className="rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-sm overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
+          <span>Local-only · Compare Pass N proof against Passes 1–N (not final reference)</span>
+          <span>sRGB → CIELAB (D65 2°) · ΔE CIEDE2000</span>
+        </div>
+        {bodyContent}
         <StudioToastHost notices={notices} onDismiss={dismissNotice} />
       </div>
     </Toast.Provider>

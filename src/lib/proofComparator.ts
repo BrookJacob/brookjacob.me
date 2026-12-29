@@ -15,9 +15,11 @@
  */
 import { ciede2000 } from './color';
 import { hexToRgb, rgbToHex, rgbToLab, srgbToLinear, linearToSrgb } from './colorMath';
+import { boxBlurFloat } from './dspUtils';
 import {
   SPECTRUM_BANDS,
   blendKubelkaMunkKS,
+  computeOpacityEstimate,
   hexToSpectrum,
   inferKSFromSpectrum,
   mixKubelkaMunkKS,
@@ -398,7 +400,7 @@ export function renderDeltaEHeatmapRgba(
 /** Compute percentile of a numeric array without sorting the original buffer. */
 function percentile(values: number[], q: number): number {
   if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
+  const sorted = values.toSorted((a, b) => a - b);
   const idx = Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * q)));
   return sorted[idx];
 }
@@ -895,4 +897,163 @@ export function generateSyntheticProofScan(
     }
   }
   return out;
+}
+
+export interface PressureRollupDiagnostic {
+  /** Low-frequency pressure / roll-up heatmap RGBA (blue = heavy, neutral = even, red/amber = starved/light). */
+  pressureMapRgba: Uint8ClampedArray;
+  /** Low-frequency RMS lightness imbalance across the print (CIELAB L* units). */
+  lowFreqRmsL: number;
+  /** High-frequency paper-tooth / texture chatter RMS (CIELAB L* units). */
+  highFreqChatterRmsL: number;
+  /** 3×3 zone mean signed ΔL* (positive = lighter/under-inked, negative = darker/heavy). */
+  zoneGridDeltaL: number[];
+  weakestZone: { label: string; deltaL: number };
+  heaviestZone: { label: string; deltaL: number };
+  recommendation: string;
+}
+
+const ZONE_LABELS_3X3 = [
+  'Top-Left',
+  'Top-Center',
+  'Top-Right',
+  'Mid-Left',
+  'Center',
+  'Mid-Right',
+  'Bottom-Left',
+  'Bottom-Center',
+  'Bottom-Right',
+];
+
+/**
+ * Decompose proof lightness discrepancy (scan L* - simulated L*) into a smooth
+ * low-frequency press-pressure / brayer roll-up map vs. high-frequency texture chatter.
+ */
+export function computePressureRollupMap(
+  simRgba: Uint8ClampedArray | Uint8Array,
+  scanRgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number
+): PressureRollupDiagnostic {
+  const n = width * height;
+  const rawDeltaL = new Float32Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const lSim = rgbToLab(simRgba[i], simRgba[i + 1], simRgba[i + 2])[0];
+    const lScan = rgbToLab(scanRgba[i], scanRgba[i + 1], scanRgba[i + 2])[0];
+    rawDeltaL[p] = lScan - lSim; // + = lighter (starved / low pressure), - = darker (heavy ink)
+  }
+
+  // Separable low-pass box filter (radius ~8% of width) to isolate smooth bed/brayer roll-up
+  const r = Math.max(4, Math.min(28, Math.round(Math.min(width, height) * 0.08)));
+  const lowFreq = boxBlurFloat(rawDeltaL, width, height, r);
+
+  // Compute global mean shift so pressure map highlights SPATIAL unevenness specifically
+  let meanL = 0;
+  for (let p = 0; p < n; p++) meanL += lowFreq[p];
+  meanL /= Math.max(1, n);
+
+  let lowSqSum = 0;
+  let highSqSum = 0;
+  const zoneSums = new Float64Array(9);
+  const zoneCounts = new Uint32Array(9);
+  const pressureMapRgba = new Uint8ClampedArray(n * 4);
+
+  for (let y = 0; y < height; y++) {
+    const zy = Math.min(2, Math.floor((y * 3) / Math.max(1, height)));
+    for (let x = 0; x < width; x++) {
+      const zx = Math.min(2, Math.floor((x * 3) / Math.max(1, width)));
+      const p = y * width + x;
+      const spatial = lowFreq[p] - meanL;
+      const high = rawDeltaL[p] - lowFreq[p];
+      lowSqSum += spatial * spatial;
+      highSqSum += high * high;
+
+      const zIdx = zy * 3 + zx;
+      zoneSums[zIdx] += spatial;
+      zoneCounts[zIdx]++;
+
+      // Diverging color scale: -10 L* (deep blue, heavy ink) -> 0 (neutral gray) -> +10 L* (warm red, starved/light)
+      const norm = Math.max(-1, Math.min(1, spatial / 10));
+      const i = p * 4;
+      if (norm >= 0) {
+        pressureMapRgba[i] = Math.round(180 + norm * 65);
+        pressureMapRgba[i + 1] = Math.round(180 - norm * 135);
+        pressureMapRgba[i + 2] = Math.round(180 - norm * 145);
+      } else {
+        const t = -norm;
+        pressureMapRgba[i] = Math.round(180 - t * 150);
+        pressureMapRgba[i + 1] = Math.round(180 - t * 85);
+        pressureMapRgba[i + 2] = Math.round(180 + t * 65);
+      }
+      pressureMapRgba[i + 3] = 255;
+    }
+  }
+
+  const zoneGridDeltaL = Array.from({ length: 9 }, (_, z) =>
+    zoneCounts[z] > 0 ? Math.round((zoneSums[z] / zoneCounts[z]) * 100) / 100 : 0
+  );
+
+  let weakIdx = 0;
+  let heavyIdx = 0;
+  for (let z = 1; z < 9; z++) {
+    if (zoneGridDeltaL[z] > zoneGridDeltaL[weakIdx]) weakIdx = z;
+    if (zoneGridDeltaL[z] < zoneGridDeltaL[heavyIdx]) heavyIdx = z;
+  }
+
+  const lowFreqRmsL = Math.round(Math.sqrt(lowSqSum / Math.max(1, n)) * 100) / 100;
+  const highFreqChatterRmsL = Math.round(Math.sqrt(highSqSum / Math.max(1, n)) * 100) / 100;
+
+  let recommendation =
+    'Roll-up and press pressure look spatially even across all 9 zones.';
+  if (zoneGridDeltaL[weakIdx] > 3.5) {
+    recommendation = `Light transfer in ${ZONE_LABELS_3X3[weakIdx]} (+${zoneGridDeltaL[weakIdx].toFixed(
+      1
+    )} L* lighter than sheet average) — add tissue/newsprint packing under that quadrant or recharge the brayer.`;
+  } else if (highFreqChatterRmsL > lowFreqRmsL * 1.8 && highFreqChatterRmsL > 4.5) {
+    recommendation = `High-frequency texture chatter (RMS ${highFreqChatterRmsL.toFixed(
+      1
+    )} L*) dominates over bed tilt — slightly dampen paper or add a drop of extender/oil modifier for smoother lay.`;
+  }
+
+  return {
+    pressureMapRgba,
+    lowFreqRmsL,
+    highFreqChatterRmsL,
+    zoneGridDeltaL,
+    weakestZone: { label: ZONE_LABELS_3X3[weakIdx], deltaL: zoneGridDeltaL[weakIdx] },
+    heaviestZone: { label: ZONE_LABELS_3X3[heavyIdx], deltaL: zoneGridDeltaL[heavyIdx] },
+    recommendation,
+  };
+}
+
+/**
+ * Refine an InkRecord's 16-band Kubelka-Munk K/S spectra directly from a real
+ * proof scan measurement using a damped regularized update (avoids over-fitting a single noisy scan).
+ */
+export function refineInkKSFromProof(params: {
+  ink: InkRecord;
+  measuredHex: string;
+  blendFactor?: number;
+}): { kSpectrum: number[]; sSpectrum: number[]; opacityEstimate: number; nominalHex: string } {
+  const alpha = Math.max(0.1, Math.min(0.85, params.blendFactor ?? 0.45));
+  const observedSpec = hexToSpectrum(params.measuredHex);
+  const inferred = inferKSFromSpectrum(observedSpec, 1.0, params.ink.type);
+
+  const kSpectrum = params.ink.kSpectrum.map((oldK, i) => {
+    const next = oldK * (1 - alpha) + inferred.k[i] * alpha;
+    return Math.round(Math.max(0, next) * 100000) / 100000;
+  });
+  const sSpectrum = params.ink.sSpectrum.map((oldS, i) => {
+    const next = oldS * (1 - alpha) + inferred.s[i] * alpha;
+    return Math.round(Math.max(0, next) * 100000) / 100000;
+  });
+  const opacityEstimate =
+    Math.round(computeOpacityEstimate(kSpectrum, sSpectrum, 1.0) * 1000) / 1000;
+
+  return {
+    kSpectrum,
+    sSpectrum,
+    opacityEstimate,
+    nominalHex: params.measuredHex.toLowerCase(),
+  };
 }

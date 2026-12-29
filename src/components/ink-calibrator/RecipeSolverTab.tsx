@@ -9,6 +9,7 @@ import { loadScanFile, drawRgbaToCanvas } from '../../lib/imageLoader';
 import { rgbToHex } from '../../lib/colorMath';
 import { parsePaletteText } from '../../lib/paletteIO';
 import { parseProjectManifest, readStoreZipArchive } from '../../lib/projectExport';
+import { computePassBatchGrams } from '../../lib/quantizationPreflight';
 import {
   computeBatchQuantities,
   solveInkRecipes,
@@ -25,6 +26,8 @@ export interface RecipeSolverTabProps {
   inksById: Map<string, InkRecord>;
   recipes: SavedRecipe[];
   paperHex: string;
+  incomingProjectZip?: { bytes: Uint8Array; name: string } | null;
+  onProjectZipLoaded?: (zip: { bytes: Uint8Array; name: string }) => void;
   onSaveRecipe: (recipe: SavedRecipe) => Promise<SavedRecipe>;
   onDeleteRecipe: (id: string) => Promise<void>;
   onNotify: (msg: string, variant?: 'info' | 'error') => void;
@@ -39,6 +42,8 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
   inksById,
   recipes,
   paperHex,
+  incomingProjectZip,
+  onProjectZipLoaded,
   onSaveRecipe,
   onDeleteRecipe,
   onNotify,
@@ -67,11 +72,55 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
   const [saveNotes, setSaveNotes] = useState('');
   const [recipeSearch, setRecipeSearch] = useState('');
 
-  // Per-project sequential pass planner
-  const [projectPasses, setProjectPasses] = useState<Array<{ pass: number; hex: string }>>([]);
+  // Per-project sequential pass planner & edition batch sheet
+  const [projectPasses, setProjectPasses] = useState<
+    Array<{ pass: number; hex: string; coveragePercent?: number }>
+  >([]);
   const [projectPaper, setProjectPaper] = useState(paperHex);
+  const [projectName, setProjectName] = useState('Edition Project');
+  const [projectAspect, setProjectAspect] = useState(0.75);
+  const [editionCount, setEditionCount] = useState(25);
+  const [editionWidthIn, setEditionWidthIn] = useState(8);
+  const [wastePerPassG, setWastePerPassG] = useState(4);
   const [projectPlan, setProjectPlan] = useState<ProjectPassRecipe[]>([]);
   const projectFileRef = useRef<HTMLInputElement>(null);
+
+  const ingestProjectZipBytes = (bytes: Uint8Array, fallbackName = 'Edition Project') => {
+    const entries = readStoreZipArchive(bytes);
+    const manifestBytes = entries.get('project.json');
+    if (!manifestBytes) throw new Error('ZIP missing project.json manifest.');
+    const manifest = parseProjectManifest(new TextDecoder().decode(manifestBytes));
+    const pHex = manifest.paperHex || paperHex;
+    const passTargets = manifest.passes.map((p) => ({
+      pass: p.pass,
+      hex: p.targetHex,
+      coveragePercent: p.coveragePercent,
+    }));
+    setProjectName(manifest.name || fallbackName);
+    setProjectAspect(manifest.width > 0 ? manifest.height / manifest.width : 0.75);
+    setProjectPaper(pHex);
+    setProjectPasses(passTargets);
+    const plan = solveProjectPassRecipes(passTargets, pHex, inks, {
+      allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
+      maxInks,
+      allowExtender,
+      opacityPreference: opacityPref,
+      topK: 3,
+    });
+    setProjectPlan(plan);
+    return plan.length;
+  };
+
+  useEffect(() => {
+    if (!incomingProjectZip || inks.length === 0) return;
+    try {
+      const count = ingestProjectZipBytes(incomingProjectZip.bytes, incomingProjectZip.name);
+      onNotify(`Planned ${count} edition passes from "${incomingProjectZip.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to parse handed-off project ZIP.', 'error');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incomingProjectZip, inks.length]);
 
   useEffect(() => {
     setAllowedIds((prev) => (prev.length === 0 ? pigmentInks.map((i) => i.id) : prev));
@@ -174,12 +223,10 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
 
       if (file.name.toLowerCase().endsWith('.zip')) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const entries = readStoreZipArchive(bytes);
-        const manifestBytes = entries.get('project.json');
-        if (!manifestBytes) throw new Error('ZIP missing project.json manifest.');
-        const manifest = parseProjectManifest(new TextDecoder().decode(manifestBytes));
-        pHex = manifest.paperHex || paperHex;
-        passTargets = manifest.passes.map((p) => ({ pass: p.pass, hex: p.targetHex }));
+        const count = ingestProjectZipBytes(bytes, file.name);
+        onProjectZipLoaded?.({ bytes, name: file.name });
+        onNotify(`Generated sequential recipes & batch weights for ${count} passes (also synced to Proof Comparator tab).`);
+        return;
       } else {
         const text = await file.text();
         try {
@@ -496,32 +543,131 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
         </div>
 
         {projectPasses.length > 0 && projectPlan.length > 0 && (
-          <div className="space-y-2">
-            <div className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-              Starting paper: <span className="inline-block w-3 h-3 rounded-xs border border-black/20 align-middle mx-1" style={{ backgroundColor: projectPaper }} />
-              {projectPaper.toUpperCase()}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg border border-paper-border/70 dark:border-carbon-border/70 bg-paper-border/10 dark:bg-carbon-border/15 text-[11px] font-mono">
+              <div>
+                <strong>{projectName}</strong> · Paper:{' '}
+                <span
+                  className="inline-block w-3 h-3 rounded-xs border border-black/20 align-middle mx-1"
+                  style={{ backgroundColor: projectPaper }}
+                />
+                {projectPaper.toUpperCase()}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1">
+                  <span>Edition:</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={500}
+                    value={editionCount}
+                    onChange={(e) => setEditionCount(Math.max(1, Number(e.target.value) || 25))}
+                    className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1">
+                  <span>Width (in):</span>
+                  <input
+                    type="number"
+                    min={2}
+                    max={36}
+                    step={0.5}
+                    value={editionWidthIn}
+                    onChange={(e) => setEditionWidthIn(Math.max(2, Number(e.target.value) || 8))}
+                    className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1">
+                  <span>Slab Waste (g):</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={25}
+                    step={0.5}
+                    value={wastePerPassG}
+                    onChange={(e) => setWastePerPassG(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const totalAreaCm2 = editionWidthIn * 2.54 * (editionWidthIn * projectAspect * 2.54);
+                    const rows = ['Pass,TargetHex,Coverage%,BatchGrams,Formula(Grams)'];
+                    projectPlan.forEach((step, idx) => {
+                      const covPct =
+                        projectPasses
+                          .slice(idx)
+                          .reduce((acc, p) => acc + (p.coveragePercent ?? 100 / projectPlan.length), 0);
+                      const batchG = computePassBatchGrams({
+                        totalAreaCm2,
+                        coveragePct: covPct,
+                        editionSize: editionCount,
+                        wasteAllowanceGrams: wastePerPassG,
+                      });
+                      const formula = step.best
+                        ? computeBatchQuantities(step.best.ingredients, inksById, batchG, 'weight')
+                            .map((q) => `${q.inkName} ${q.grams.toFixed(1)}g`)
+                            .join(' + ')
+                        : 'No formula';
+                      rows.push(
+                        `${step.pass},${step.targetHex.toUpperCase()},${Math.min(100, covPct).toFixed(1)},${batchG},"${formula}"`
+                      );
+                    });
+                    downloadBlob(
+                      new Blob([rows.join('\n') + '\n'], { type: 'text/csv;charset=utf-8' }),
+                      `batch-mixing-sheet-${editionCount}ed.csv`
+                    );
+                    onNotify(`Exported edition batch mixing sheet (.csv) for ${editionCount} prints.`);
+                  }}
+                  className="px-2.5 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-semibold hover:bg-paper-border/20 cursor-pointer"
+                >
+                  Export Batch CSV
+                </button>
+              </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
-              {projectPlan.map((step) => (
-                <div key={step.pass} className="p-3 rounded-lg border border-paper-border dark:border-carbon-border space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-bold">Pass {step.pass}</span>
-                    <span className="font-mono text-[11px]">ΔE {step.deltaE.toFixed(2)}</span>
+              {projectPlan.map((step, idx) => {
+                const totalAreaCm2 = editionWidthIn * 2.54 * (editionWidthIn * projectAspect * 2.54);
+                const covPct = Math.min(
+                  100,
+                  projectPasses
+                    .slice(idx)
+                    .reduce((acc, p) => acc + (p.coveragePercent ?? 100 / projectPlan.length), 0)
+                );
+                const batchG = computePassBatchGrams({
+                  totalAreaCm2,
+                  coveragePct: covPct,
+                  editionSize: editionCount,
+                  wasteAllowanceGrams: wastePerPassG,
+                });
+                const batchRows = step.best
+                  ? computeBatchQuantities(step.best.ingredients, inksById, batchG, 'weight')
+                  : [];
+
+                return (
+                  <div key={step.pass} className="p-3 rounded-lg border border-paper-border dark:border-carbon-border space-y-1.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-bold">
+                        Pass {step.pass} · {batchG.toFixed(1)} g
+                      </span>
+                      <span className="font-mono text-[11px]">ΔE {step.deltaE.toFixed(2)}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                      <span className="w-5 h-5 rounded border border-black/15" style={{ backgroundColor: step.substrateHex }} title="Substrate" />
+                      <span>→</span>
+                      <span className="w-5 h-5 rounded border border-black/15" style={{ backgroundColor: step.predictedResultHex }} title="Predicted" />
+                      <span className="ml-1">(Target {step.targetHex.toUpperCase()})</span>
+                      <span className="w-4 h-4 rounded border border-black/15" style={{ backgroundColor: step.targetHex }} />
+                    </div>
+                    <p className="text-[11px] m-0">
+                      {batchRows.length > 0
+                        ? batchRows.map((q) => `${q.inkName} ${q.grams.toFixed(1)}g (${q.percent.toFixed(0)}%)`).join(' + ')
+                        : 'No formula found'}
+                    </p>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                    <span className="w-5 h-5 rounded border border-black/15" style={{ backgroundColor: step.substrateHex }} title="Substrate" />
-                    <span>→</span>
-                    <span className="w-5 h-5 rounded border border-black/15" style={{ backgroundColor: step.predictedResultHex }} title="Predicted" />
-                    <span className="ml-1">(Target {step.targetHex.toUpperCase()})</span>
-                    <span className="w-4 h-4 rounded border border-black/15" style={{ backgroundColor: step.targetHex }} />
-                  </div>
-                  <p className="text-[11px] m-0">
-                    {step.best
-                      ? step.best.ingredients.map((i) => `${i.inkName} ${(i.ratio * 100).toFixed(0)}%`).join(' + ')
-                      : 'No formula found'}
-                  </p>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}

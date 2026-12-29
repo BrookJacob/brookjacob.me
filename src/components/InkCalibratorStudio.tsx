@@ -12,21 +12,29 @@ import {
   buildCalibrationCardLayout,
   type CardPaperSizeId,
 } from '../lib/calibrationCard';
-import type { InkRecord } from '../lib/inkLibrary';
+import { PAPER_STOCK_PRESETS, type InkRecord } from '../lib/inkLibrary';
 import { DEFAULT_PAPER_HEX } from '../lib/overprint';
+import { consumeStudioHandoff } from '../lib/studioHandoff';
 import { useInkLibrary } from '../hooks/useInkLibrary';
 import { StudioToastHost, type StudioNotice } from './studios/shared';
 import { InkLibraryPanel } from './ink-calibrator/InkLibraryPanel';
 import { CalibrationCardTab } from './ink-calibrator/CalibrationCardTab';
 import { ScanFitTab, type ScanSourceBuffer } from './ink-calibrator/ScanFitTab';
 import { RecipeSolverTab } from './ink-calibrator/RecipeSolverTab';
+import { ProofComparatorStudio } from './ProofComparatorStudio';
+
+export type InkProofLabTab = 'library' | 'card' | 'scan' | 'recipes' | 'proof';
+
+export interface InkCalibratorStudioProps {
+  initialTab?: InkProofLabTab;
+}
 
 const TAB_TRIGGER_CLS =
   'min-h-[40px] px-3.5 py-2 text-xs font-semibold border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';
 
-export const InkCalibratorStudio: FC = () => {
+export const InkCalibratorStudio: FC<InkCalibratorStudioProps> = ({ initialTab = 'card' }) => {
   const lib = useInkLibrary();
-  const [activeTab, setActiveTab] = useState<'library' | 'card' | 'scan' | 'recipes'>('card');
+  const [activeTab, setActiveTab] = useState<InkProofLabTab>(initialTab);
   const [paperHex, setPaperHex] = useState(DEFAULT_PAPER_HEX);
 
   // Calibration Card configuration shared between Test Card and Scan & Fit tabs
@@ -40,6 +48,8 @@ export const InkCalibratorStudio: FC = () => {
   const [carveFriendly, setCarveFriendly] = useState(false);
 
   const [incomingScan, setIncomingScan] = useState<ScanSourceBuffer | null>(null);
+  const [incomingProjectZip, setIncomingProjectZip] = useState<{ bytes: Uint8Array; name: string } | null>(null);
+  const [selectedPaperPresetId, setSelectedPaperPresetId] = useState<string>(PAPER_STOCK_PRESETS[0].id);
   const [notices, setNotices] = useState<StudioNotice[]>([]);
   const nextNoticeIdRef = useRef(1);
 
@@ -47,6 +57,41 @@ export const InkCalibratorStudio: FC = () => {
     const id = nextNoticeIdRef.current++;
     setNotices((prev) => [...prev.slice(-3), { id, message, variant }]);
   }, []);
+
+  // Support ?tab=proof|recipes|library|card|scan and incoming cross-studio handoffs
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const sp = new URLSearchParams(window.location.search);
+    const tabParam = sp.get('tab');
+    if (
+      tabParam === 'library' ||
+      tabParam === 'card' ||
+      tabParam === 'scan' ||
+      tabParam === 'recipes' ||
+      tabParam === 'proof'
+    ) {
+      setActiveTab(tabParam);
+    }
+    if (sp.get('handoff') !== '1') return;
+    let cancelled = false;
+    void (async () => {
+      const proofPayload = await consumeStudioHandoff('proof-comparator');
+      const inkPayload = proofPayload ?? (await consumeStudioHandoff('ink-calibrator'));
+      if (!inkPayload || cancelled) return;
+      if (inkPayload.kind === 'linocut-project-zip') {
+        setIncomingProjectZip({ bytes: inkPayload.bytes, name: inkPayload.name });
+        const destTab: InkProofLabTab =
+          tabParam === 'proof' || proofPayload ? 'proof' : 'recipes';
+        setActiveTab(destTab);
+        notify(
+          `Loaded "${inkPayload.name}" from ${inkPayload.sourceStudio} — ready in both Recipes & Proof Comparator.`
+        );
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
 
   const dismissNotice = useCallback((id: number) => {
     setNotices((prev) => prev.filter((n) => n.id !== id));
@@ -93,12 +138,36 @@ export const InkCalibratorStudio: FC = () => {
   return (
     <Toast.Provider swipeDirection="right" duration={5000}>
       <div className="rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-sm overflow-hidden">
-        {/* Status & Color Management Assumptions Strip */}
+        {/* Status, Paper Stock Library & Color Management Strip */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
           <span>
-            Local-only · IndexedDB ({lib.inks.length} inks, {lib.recipes.length} recipes) · No uploads leave this device
+            Local-only · IndexedDB ({lib.inks.length} inks, {lib.recipes.length} recipes)
           </span>
-          <span>Color space: sRGB → CIELAB (D65 2°) · ΔE CIEDE2000</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="inline-flex items-center gap-1.5">
+              <span>Paper Stock:</span>
+              <select
+                value={selectedPaperPresetId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setSelectedPaperPresetId(id);
+                  const found = PAPER_STOCK_PRESETS.find((p) => p.id === id);
+                  if (found) {
+                    setPaperHex(found.hex);
+                    notify(`Paper stock set to ${found.name} (est. dot gain ~${found.dotGainBiasPct}%).`);
+                  }
+                }}
+                className="px-2 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] text-paper-text dark:text-carbon-text"
+              >
+                {PAPER_STOCK_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.hex.toUpperCase()})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="hidden sm:inline">· sRGB → CIELAB D65 · ΔE2000</span>
+          </div>
         </div>
 
         <Tabs.Root value={activeTab} onValueChange={(v) => setActiveTab(v as typeof activeTab)}>
@@ -116,7 +185,10 @@ export const InkCalibratorStudio: FC = () => {
               3. Scan &amp; Fit
             </Tabs.Trigger>
             <Tabs.Trigger value="recipes" className={TAB_TRIGGER_CLS}>
-              4. Recipes &amp; Projects
+              4. Recipes &amp; Batch
+            </Tabs.Trigger>
+            <Tabs.Trigger value="proof" className={TAB_TRIGGER_CLS}>
+              5. Proof Comparator
             </Tabs.Trigger>
           </Tabs.List>
 
@@ -185,8 +257,20 @@ export const InkCalibratorStudio: FC = () => {
                 inksById={lib.inksById}
                 recipes={lib.recipes}
                 paperHex={paperHex}
+                incomingProjectZip={incomingProjectZip}
+                onProjectZipLoaded={setIncomingProjectZip}
                 onSaveRecipe={lib.saveRecipe}
                 onDeleteRecipe={lib.deleteRecipe}
+                onNotify={notify}
+              />
+            </Tabs.Content>
+
+            <Tabs.Content value="proof" className="focus:outline-none">
+              <ProofComparatorStudio
+                embedded
+                incomingProjectZip={incomingProjectZip}
+                onProjectZipLoaded={setIncomingProjectZip}
+                onLibraryMutated={() => void lib.reload()}
                 onNotify={notify}
               />
             </Tabs.Content>
