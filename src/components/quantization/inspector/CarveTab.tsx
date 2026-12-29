@@ -37,8 +37,10 @@ export const CarveTab: FC = () => {
   const { inks, swatches, overprintPlan, compiledRainbowRolls, getFinalLabels, imageSize } = worker;
   const inkLib = useInkLibrary();
 
-  const [printWidthIn, setPrintWidthIn] = useState<number>(8);
+  const { printWidthIn, setPrintWidthIn } = ui;
   const [editionSize, setEditionSize] = useState<number>(20);
+  const [widthDraft, setWidthDraft] = useState<string | null>(null);
+  const [editionDraft, setEditionDraft] = useState<string | null>(null);
   const [carvingMedium, setCarvingMedium] = useState<CarvingMediumId>('battleship-lino');
 
   const physicalPreflight = useMemo(() => {
@@ -192,14 +194,29 @@ export const CarveTab: FC = () => {
 
           <div className="grid grid-cols-2 gap-2 text-[11px]">
             <label className="space-y-0.5">
-              <span className="text-paper-muted dark:text-carbon-muted">Width (in)</span>
+              <span className="text-paper-muted dark:text-carbon-muted">Width (in) · Export &amp; Preflight</span>
               <input
                 type="number"
                 min={2}
                 max={36}
                 step={0.5}
-                value={printWidthIn}
-                onChange={(e) => setPrintWidthIn(Math.max(2, Math.min(36, Number(e.target.value) || 8)))}
+                value={widthDraft ?? printWidthIn}
+                onFocus={() => setWidthDraft(String(printWidthIn))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setWidthDraft(raw);
+                  const parsed = parseFloat(raw);
+                  if (Number.isFinite(parsed) && parsed >= 2 && parsed <= 36) {
+                    setPrintWidthIn(parsed);
+                  }
+                }}
+                onBlur={(e) => {
+                  const parsed = parseFloat(e.target.value);
+                  if (Number.isFinite(parsed)) {
+                    setPrintWidthIn(Math.max(2, Math.min(36, parsed)));
+                  }
+                  setWidthDraft(null);
+                }}
                 className="w-full px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
               />
             </label>
@@ -210,8 +227,23 @@ export const CarveTab: FC = () => {
                 min={1}
                 max={500}
                 step={1}
-                value={editionSize}
-                onChange={(e) => setEditionSize(Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 20))))}
+                value={editionDraft ?? editionSize}
+                onFocus={() => setEditionDraft(String(editionSize))}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setEditionDraft(raw);
+                  const parsed = parseInt(raw, 10);
+                  if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 500) {
+                    setEditionSize(parsed);
+                  }
+                }}
+                onBlur={(e) => {
+                  const parsed = parseInt(e.target.value, 10);
+                  if (Number.isFinite(parsed)) {
+                    setEditionSize(Math.max(1, Math.min(500, parsed)));
+                  }
+                  setEditionDraft(null);
+                }}
                 className="w-full px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
               />
             </label>

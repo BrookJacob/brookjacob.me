@@ -120,6 +120,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [remapToast, setRemapToast] = useState<string | null>(null);
   const [hiddenInkIds, setHiddenInkIds] = useState<Set<string>>(() => new Set());
   const [soloInkId, setSoloInkId] = useState<string | null>(null);
+  const [printWidthIn, setPrintWidthIn] = useState<number>(8);
   const [draftHydrated, setDraftHydrated] = useState<boolean>(false);
 
   const prevPaletteSizeRef = useRef<number>(settings.paletteSize);
@@ -1039,6 +1040,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       setAppliedRecipeBanner,
       remapToast,
       setRemapToast,
+      printWidthIn,
+      setPrintWidthIn,
       handleInsightAction,
     },
     image: {

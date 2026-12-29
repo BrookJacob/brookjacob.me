@@ -428,7 +428,9 @@ const InksPaperSection: FC = () => {
         hint={
           settings.overprintMode === 'opaque'
             ? 'Switch to Blend, Multiply, or Spectral K-M to adjust opacity.'
-            : 'Updates instantly without re-clustering.'
+            : settings.overprintMode === 'spectral-km'
+              ? 'Adjusts physical spectral glaze thickness & hiding instantly.'
+              : 'Solves ink mix recipes in Layers/Carve to hit targets; canvas changes once ink gamut clamps.'
         }
         onChange={(val) => dispatchSettings({ type: 'SET_INK_OPACITY', value: val })}
       />

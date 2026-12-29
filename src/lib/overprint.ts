@@ -219,7 +219,8 @@ export const planStack = (
 
     if (overprintMode === 'spectral-km') {
       if (opacity <= 1e-4) {
-        const [sr, sg, sb] = spectrumToSrgbBytes(prevSpectrum);
+        const [sr, sg, sb] =
+          i === 0 ? [paper.r, paper.g, paper.b] : spectrumToSrgbBytes(prevSpectrum);
         const simHex = rgbToHex(sr, sg, sb);
         const dE = Math.sqrt(labDistSq(rgbToLab(sr, sg, sb), rgbToLab(t.r, t.g, t.b)));
         inks.push({ r: t.r, g: t.g, b: t.b, hex: t.hex });
