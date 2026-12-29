@@ -27,6 +27,7 @@ type HistoryAction<T> =
       coalesceKey: string | null;
       timestamp: number;
     }
+  | { type: 'REPLACE'; present: T }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'CLEAR_FUTURE' };
@@ -64,6 +65,16 @@ export function createSnapshotHistoryReducer<T>(options: UseSnapshotHistoryOptio
           future: [],
           lastCoalesceKey: action.coalesceKey,
           lastTimestamp: action.timestamp,
+        };
+      }
+
+      case 'REPLACE': {
+        return {
+          past: [],
+          present: action.present,
+          future: [],
+          lastCoalesceKey: null,
+          lastTimestamp: 0,
         };
       }
 
@@ -139,6 +150,10 @@ export function useSnapshotHistory<T>(
     []
   );
 
+  const replace = useCallback((present: T) => {
+    dispatch({ type: 'REPLACE', present });
+  }, []);
+
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
   const clearFuture = useCallback(() => dispatch({ type: 'CLEAR_FUTURE' }), []);
@@ -151,6 +166,7 @@ export function useSnapshotHistory<T>(
     canUndo: history.past.length > 0,
     canRedo: history.future.length > 0,
     update,
+    replace,
     undo,
     redo,
     clearFuture,
