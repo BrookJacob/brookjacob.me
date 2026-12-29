@@ -563,7 +563,12 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
         <StudioSection value="halftone" title="Halftone & Angles" badge={placementBadge}>
           <ToggleGroup.Root
             type="single"
-            value={params.placementMode}
+            value={
+              params.colorModel === 'spot' &&
+              (params.placementMode === 'triangle' || params.placementMode === 'subsample')
+                ? 'angled-grid'
+                : params.placementMode
+            }
             onValueChange={(next) => {
               if (
                 next === 'triangle' ||
@@ -583,10 +588,20 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             <ToggleGroup.Item value="fm-stochastic" className={SEG_ITEM_CLS}>
               FM Dither
             </ToggleGroup.Item>
-            <ToggleGroup.Item value="triangle" className={SEG_ITEM_CLS}>
+            <ToggleGroup.Item
+              value="triangle"
+              disabled={params.colorModel === 'spot'}
+              title={params.colorModel === 'spot' ? 'Spot separations use Angled Grid or FM Dither' : undefined}
+              className={`${SEG_ITEM_CLS} disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
               Triangle
             </ToggleGroup.Item>
-            <ToggleGroup.Item value="subsample" className={SEG_ITEM_CLS}>
+            <ToggleGroup.Item
+              value="subsample"
+              disabled={params.colorModel === 'spot'}
+              title={params.colorModel === 'spot' ? 'Spot separations use Angled Grid or FM Dither' : undefined}
+              className={`${SEG_ITEM_CLS} disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
               Sub
             </ToggleGroup.Item>
           </ToggleGroup.Root>
