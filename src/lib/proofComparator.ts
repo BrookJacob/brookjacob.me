@@ -126,7 +126,8 @@ function smoothDensityNoise(x: number, y: number, seed: number): number {
   const s1 = Math.sin(x * 0.043 + y * 0.029 + seed * 1.37);
   const s2 = Math.cos(x * 0.017 - y * 0.051 + seed * 2.13);
   const s3 = Math.sin((x + y) * 0.011 + seed * 0.71);
-  return (s1 + s2 + s3) / 3;
+  const s4 = Math.sin(x * 0.17 - y * 0.13 + seed * 3.17) * Math.cos(x * 0.09 + y * 0.21 + seed * 1.9);
+  return Math.max(-1, Math.min(1, (s1 + s2 + s3 + s4 * 1.4) / 3.2));
 }
 
 /** Apply morphological ink gain (dilation if >0, erosion if <0) to a binary mask. */
@@ -278,12 +279,16 @@ export function simulateProofState(opts: ProofSimulationOptions): {
   const tmpA = new Float32Array(SPECTRUM_BANDS);
   const tmpB = new Float32Array(SPECTRUM_BANDS);
 
-  const evalCombo = (activeMask: number, thicknessScale: number): [number, number, number] => {
+  const evalCombo = (
+    activeMask: number,
+    thicknessScale: number,
+    coverageScale = 1.0
+  ): [number, number, number] => {
     if (engine === 'spectral-km') {
       tmpA.set(paperSpec);
       for (let i = 0; i < upTo; i++) {
         if ((activeMask & (1 << i)) === 0) continue;
-        blendKubelkaMunkKS(tmpA, passKS[i].k, passKS[i].s, thicknessScale, 1.0, tmpB);
+        blendKubelkaMunkKS(tmpA, passKS[i].k, passKS[i].s, thicknessScale, coverageScale, tmpB);
         tmpA.set(tmpB);
       }
       return spectrumToSrgbBytes(tmpA);
@@ -292,7 +297,17 @@ export function simulateProofState(opts: ProofSimulationOptions): {
       const effOpacity = Math.max(0.05, Math.min(1, opacity * thicknessScale));
       for (let i = 0; i < upTo; i++) {
         if ((activeMask & (1 << i)) === 0) continue;
-        cur = overprintBlend(cur, passNominalLin[i], effOpacity, overprintMode);
+        const blended = overprintBlend(cur, passNominalLin[i], effOpacity, overprintMode);
+        if (coverageScale < 0.999) {
+          const invC = 1 - coverageScale;
+          cur = [
+            cur[0] * invC + blended[0] * coverageScale,
+            cur[1] * invC + blended[1] * coverageScale,
+            cur[2] * invC + blended[2] * coverageScale,
+          ];
+        } else {
+          cur = blended;
+        }
       }
       return [
         Math.min(255, Math.max(0, Math.round(linearToSrgb(cur[0]) * 255))),
@@ -318,14 +333,17 @@ export function simulateProofState(opts: ProofSimulationOptions): {
       } else if (densityVariation <= 1e-4) {
         let cached = comboCache.get(bitmask);
         if (!cached) {
-          cached = evalCombo(bitmask, 1.0);
+          cached = evalCombo(bitmask, 1.0, 1.0);
           comboCache.set(bitmask, cached);
         }
         rgb = cached;
       } else {
         const noise = smoothDensityNoise(x, y, seed);
-        const thick = Math.max(0.55, Math.min(1.45, 1 + noise * densityVariation));
-        rgb = evalCombo(bitmask, thick);
+        const thick = Math.max(0.25, Math.min(1.85, 1 + noise * densityVariation * 2.2));
+        // Starved roller valleys (noise < 0) show subtle paper-tooth ink transfer drop-off
+        const coverage =
+          noise < 0 ? Math.max(0.32, 1 + noise * densityVariation * 2.1) : 1.0;
+        rgb = evalCombo(bitmask, thick, coverage);
       }
 
       const i = p * 4;
@@ -933,7 +951,8 @@ export function computePressureRollupMap(
   simRgba: Uint8ClampedArray | Uint8Array,
   scanRgba: Uint8ClampedArray | Uint8Array,
   width: number,
-  height: number
+  height: number,
+  scaleCeiling = 10
 ): PressureRollupDiagnostic {
   const n = width * height;
   const rawDeltaL = new Float32Array(n);
@@ -972,8 +991,8 @@ export function computePressureRollupMap(
       zoneSums[zIdx] += spatial;
       zoneCounts[zIdx]++;
 
-      // Diverging color scale: -10 L* (deep blue, heavy ink) -> 0 (neutral gray) -> +10 L* (warm red, starved/light)
-      const norm = Math.max(-1, Math.min(1, spatial / 10));
+      // Diverging color scale: -scaleCeiling L* (deep blue, heavy ink) -> 0 (neutral gray) -> +scaleCeiling L* (warm red, starved/light)
+      const norm = Math.max(-1, Math.min(1, spatial / Math.max(3, scaleCeiling)));
       const i = p * 4;
       if (norm >= 0) {
         pressureMapRgba[i] = Math.round(180 + norm * 65);
