@@ -12,6 +12,7 @@ export type StudioId =
   | 'quantization'
   | 'rgb-dot-matrix'
   | 'engraving-hatching'
+  | 'aquatint-mezzotint'
   | 'block-transfer'
   | 'ink-calibrator'
   | 'proof-comparator';
@@ -67,6 +68,18 @@ export const STUDIOS: StudioMeta[] = [
     outputSummary:
       'Structure-tensor flow lines, Weighted Voronoi stipples, guilloché weaves, mm fragility overlay, 1-bit DPI PNG, physical-mm SVG & tiled transfer PDF',
     techTags: ['Structure Tensor', 'Weighted Voronoi', 'Guilloché', 'Euclidean EDT'],
+  },
+  {
+    id: 'aquatint-mezzotint',
+    slug: 'aquatint-mezzotint',
+    category: 'design',
+    title: 'Aquatint & Mezzotint Studio',
+    shortTitle: 'Aquatint',
+    tagline:
+      'Simulate stepped rosin aquatint acid baths, multi-pass rocked copper mezzotint burnishing, and hybrid intaglio with 16-band Kubelka-Munk proofing, tarlatan plate tone, bevelled platemarks, and stop-out stencil kits.',
+    outputSummary:
+      'Worley rosin grain, 4/6/8-pass rocker burr, mordant bath timers, 1-bit UV film, Stop-Out Kit ZIP & tiled transfer PDF',
+    techTags: ['Worley Rosin', 'Mezzotint Burr', 'Kubelka-Munk', 'Stop-Out ZIP'],
   },
   {
     id: 'ink-calibrator',
