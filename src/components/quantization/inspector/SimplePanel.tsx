@@ -11,7 +11,7 @@ import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
-import { IconCheck, IconExport } from '../../studios/shared/StudioIcons';
+import { IconCheck, IconCrop, IconExport } from '../../studios/shared/StudioIcons';
 import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
 import { PassTransport } from '../layout/PassTransport';
 
@@ -66,6 +66,33 @@ export const SimplePanel: FC = () => {
           onSelectFile={image.handleFile}
           onError={(msg) => image.setLoadError(msg)}
         />
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => ui.setIsImageEditorOpen(true)}
+            className="flex-1 min-h-[36px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors cursor-pointer"
+          >
+            <IconCrop className="w-3.5 h-3.5" />
+            <span>{image.transformsSummary ? 'Edit Crop & Tone' : 'Crop & Edit Image'}</span>
+          </button>
+          {image.transformsSummary && (
+            <button
+              type="button"
+              onClick={image.resetTransforms}
+              aria-label="Reset image crop and tone edits"
+              title="Reset image edits"
+              className="min-h-[36px] px-2.5 py-2 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 cursor-pointer shrink-0"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        {image.transformsSummary && (
+          <p className="text-[11px] font-mono text-paper-accent dark:text-carbon-accent m-0">
+            Active: {image.transformsSummary}
+          </p>
+        )}
       </section>
 
       {/* 2. Recipe */}

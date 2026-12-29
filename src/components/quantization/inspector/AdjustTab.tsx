@@ -19,6 +19,7 @@ import { ColorField } from '../ColorField';
 import { RecipePicker } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
 import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
+import { IconCrop } from '../../studios/shared/StudioIcons';
 
 const SELECT_CLS =
   'w-full min-h-[34px] text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent';
@@ -56,12 +57,12 @@ const Section: FC<{ value: string; title: string; badge?: string; children: Reac
 );
 
 const ImageSection: FC = () => {
-  const { snapshot, image } = useStudio();
+  const { snapshot, ui, image } = useStudio();
   const presetId = useId();
   const fileId = useId();
 
   return (
-    <Section value="image" title="Image" badge={image.selectedPresetLabel}>
+    <Section value="image" title="Image" badge={image.transformsSummary ?? image.selectedPresetLabel}>
       <div className="space-y-1.5">
         <label
           htmlFor={presetId}
@@ -104,6 +105,32 @@ const ImageSection: FC = () => {
           onSelectFile={image.handleFile}
           onError={(msg) => image.setLoadError(msg)}
         />
+        <div className="flex items-center gap-1.5 pt-1">
+          <button
+            type="button"
+            onClick={() => ui.setIsImageEditorOpen(true)}
+            className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 transition-colors cursor-pointer"
+          >
+            <IconCrop className="w-3.5 h-3.5" />
+            <span>{image.transformsSummary ? 'Edit Crop & Tone' : 'Crop & Edit Image'}</span>
+          </button>
+          {image.transformsSummary && (
+            <button
+              type="button"
+              onClick={image.resetTransforms}
+              aria-label="Reset image crop and tone edits"
+              title="Reset image edits"
+              className="min-h-[34px] px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 cursor-pointer shrink-0"
+            >
+              Reset
+            </button>
+          )}
+        </div>
+        {image.transformsSummary && (
+          <p className="text-[11px] font-mono text-paper-accent dark:text-carbon-accent m-0">
+            Active: {image.transformsSummary}
+          </p>
+        )}
         <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
           Processed locally in your browser.
         </p>
@@ -386,6 +413,7 @@ const InksPaperSection: FC = () => {
           <option value="opaque">Opaque (Full Coverage)</option>
           <option value="lerp">Linear Blend (Semi-Opaque)</option>
           <option value="multiply">Multiply (Transparent Glaze)</option>
+          <option value="spectral-km">Spectral Kubelka-Munk (Pigment Optics)</option>
         </select>
       </div>
 

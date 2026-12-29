@@ -17,6 +17,10 @@ import {
   buildProjectBundleZip,
   type LinocutProjectManifest,
 } from '../../../lib/projectExport';
+import { buildPassOutlineSvg } from '../../../lib/quantizationPreflight';
+import { buildHandoffUrl, saveStudioHandoff } from '../../../lib/studioHandoff';
+import { getStudioUrl } from '../../../lib/urls';
+import type { StudioId } from '../../studios/studioRegistry';
 import type { RainbowRoll } from '../../../lib/rainbowRoll';
 import { studioSettingsReducer, type StudioSettings } from '../studioSettings';
 import type { StudioSnapshot } from '../useStudioHistory';
@@ -293,106 +297,108 @@ export const useStudioIO = ({
     showNotice('Downloaded carving script (.txt).');
   };
 
-  // Export full Reduction Proof Comparator project bundle (.zip)
-  const handleExportProjectBundle = async () => {
+  // Build full Reduction Proof Comparator project bundle bytes (.zip)
+  const buildProjectBundleBytes = async (): Promise<Uint8Array | null> => {
     const cache = clusterAssignmentsRef.current;
     const origCanvas = originalCanvasRef.current;
     const outCanvas = outputCanvasRef.current;
     const finalLabels = getFinalLabels();
-    if (!cache || !origCanvas || !finalLabels || swatches.length === 0) return;
+    if (!cache || !origCanvas || !finalLabels || swatches.length === 0) return null;
 
+    const { width, height } = cache;
+    const toPngBytes = async (canvas: HTMLCanvasElement): Promise<Uint8Array> => {
+      const blob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png')
+      );
+      return injectPngDpi(new Uint8Array(await blob.arrayBuffer()), 150);
+    };
+
+    const refCanvas = document.createElement('canvas');
+    refCanvas.width = width;
+    refCanvas.height = height;
+    const refCtx = refCanvas.getContext('2d');
+    if (!refCtx) throw new Error('Canvas context unavailable.');
+    refCtx.drawImage(origCanvas, 0, 0, width, height);
+    const referencePng = await toPngBytes(refCanvas);
+
+    const labelCanvas = document.createElement('canvas');
+    labelCanvas.width = width;
+    labelCanvas.height = height;
+    const lCtx = labelCanvas.getContext('2d');
+    if (!lCtx) throw new Error('Canvas context unavailable.');
+    const lImg = lCtx.createImageData(width, height);
+    for (let p = 0, i = 0; p < finalLabels.length; p++, i += 4) {
+      const v = finalLabels[p];
+      lImg.data[i] = v;
+      lImg.data[i + 1] = v;
+      lImg.data[i + 2] = v;
+      lImg.data[i + 3] = 255;
+    }
+    lCtx.putImageData(lImg, 0, 0);
+    const labelsPng = await toPngBytes(labelCanvas);
+
+    const maskPngs: Array<{ fileName: string; bytes: Uint8Array }> = [];
+    for (let pIdx = 0; pIdx < swatches.length; pIdx++) {
+      const maskGray = new Uint8Array(width * height);
+      for (let p = 0; p < finalLabels.length; p++) {
+        maskGray[p] = finalLabels[p] !== PAPER_LABEL && finalLabels[p] >= pIdx ? 255 : 0;
+      }
+      const fileName = `masks/pass-${String(pIdx + 1).padStart(2, '0')}.png`;
+      const bytes = await encode1BitGrayscalePng(maskGray, width, height, 150);
+      maskPngs.push({ fileName, bytes });
+    }
+
+    let finalSimulatedPng: Uint8Array | undefined;
+    if (outCanvas && outCanvas.width > 0 && outCanvas.height > 0) {
+      const simCanvas = document.createElement('canvas');
+      simCanvas.width = width;
+      simCanvas.height = height;
+      const sCtx = simCanvas.getContext('2d');
+      if (sCtx) {
+        sCtx.drawImage(outCanvas, 0, 0, width, height);
+        finalSimulatedPng = await toPngBytes(simCanvas);
+      }
+    }
+
+    const { coverage } = computeInkCoverage(finalLabels, swatches.length);
+    const manifest: LinocutProjectManifest = {
+      format: PROJECT_BUNDLE_FORMAT,
+      name: `Linocut ${selectedPresetLabel}`,
+      exportedAt: new Date().toISOString(),
+      width,
+      height,
+      paperHex: (overprintPlan?.paper.hex ?? settings.paperHex).toLowerCase(),
+      overprintMode: settings.overprintMode,
+      inkOpacity: settings.inkOpacity,
+      isMirrored,
+      passes: swatches.map((s, idx) => ({
+        pass: idx + 1,
+        id: inks[idx]?.id ?? `pass-${idx + 1}`,
+        targetHex: s.hex.toLowerCase(),
+        inkHex: (overprintPlan?.inks[idx]?.hex ?? s.inkHex ?? s.hex).toLowerCase(),
+        stackHex: (overprintPlan?.stack[idx]?.hex ?? s.hex).toLowerCase(),
+        lightness: Math.round(s.lightness * 10) / 10,
+        coveragePercent: Math.round((coverage[idx] ?? 0) * 10) / 10,
+        maskFile: maskPngs[idx].fileName,
+      })),
+    };
+
+    return buildProjectBundleZip({
+      manifest,
+      referencePng,
+      labelsPng,
+      maskPngs,
+      finalSimulatedPng,
+    });
+  };
+
+  // Export full Reduction Proof Comparator project bundle (.zip)
+  const handleExportProjectBundle = async () => {
     setBundleExporting(true);
     setLoadError(null);
     try {
-      const { width, height } = cache;
-      const toPngBytes = async (canvas: HTMLCanvasElement): Promise<Uint8Array> => {
-        const blob = await new Promise<Blob>((resolve, reject) =>
-          canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png')
-        );
-        return injectPngDpi(new Uint8Array(await blob.arrayBuffer()), 150);
-      };
-
-      // 1. reference.png resized cleanly to label map dimensions
-      const refCanvas = document.createElement('canvas');
-      refCanvas.width = width;
-      refCanvas.height = height;
-      const refCtx = refCanvas.getContext('2d');
-      if (!refCtx) throw new Error('Canvas context unavailable.');
-      refCtx.drawImage(origCanvas, 0, 0, width, height);
-      const referencePng = await toPngBytes(refCanvas);
-
-      // 2. labels.png (lossless RGB/gray where pixel value = 0..K-1 pass label index)
-      const labelCanvas = document.createElement('canvas');
-      labelCanvas.width = width;
-      labelCanvas.height = height;
-      const lCtx = labelCanvas.getContext('2d');
-      if (!lCtx) throw new Error('Canvas context unavailable.');
-      const lImg = lCtx.createImageData(width, height);
-      for (let p = 0, i = 0; p < finalLabels.length; p++, i += 4) {
-        const v = finalLabels[p];
-        lImg.data[i] = v;
-        lImg.data[i + 1] = v;
-        lImg.data[i + 2] = v;
-        lImg.data[i + 3] = 255;
-      }
-      lCtx.putImageData(lImg, 0, 0);
-      const labelsPng = await toPngBytes(labelCanvas);
-
-      // 3. Per-pass 1-bit reduction masks (cumulative: pixel printed on pass p if label >= p)
-      const maskPngs: Array<{ fileName: string; bytes: Uint8Array }> = [];
-      for (let pIdx = 0; pIdx < swatches.length; pIdx++) {
-        const maskGray = new Uint8Array(width * height);
-        for (let p = 0; p < finalLabels.length; p++) {
-          maskGray[p] = finalLabels[p] !== PAPER_LABEL && finalLabels[p] >= pIdx ? 255 : 0;
-        }
-        const fileName = `masks/pass-${String(pIdx + 1).padStart(2, '0')}.png`;
-        const bytes = await encode1BitGrayscalePng(maskGray, width, height, 150);
-        maskPngs.push({ fileName, bytes });
-      }
-
-      // 4. Optional final-simulated.png preview
-      let finalSimulatedPng: Uint8Array | undefined;
-      if (outCanvas && outCanvas.width > 0 && outCanvas.height > 0) {
-        const simCanvas = document.createElement('canvas');
-        simCanvas.width = width;
-        simCanvas.height = height;
-        const sCtx = simCanvas.getContext('2d');
-        if (sCtx) {
-          sCtx.drawImage(outCanvas, 0, 0, width, height);
-          finalSimulatedPng = await toPngBytes(simCanvas);
-        }
-      }
-
-      const { coverage } = computeInkCoverage(finalLabels, swatches.length);
-      const manifest: LinocutProjectManifest = {
-        format: PROJECT_BUNDLE_FORMAT,
-        name: `Linocut ${selectedPresetLabel}`,
-        exportedAt: new Date().toISOString(),
-        width,
-        height,
-        paperHex: (overprintPlan?.paper.hex ?? settings.paperHex).toLowerCase(),
-        overprintMode: settings.overprintMode,
-        inkOpacity: settings.inkOpacity,
-        isMirrored,
-        passes: swatches.map((s, idx) => ({
-          pass: idx + 1,
-          id: inks[idx]?.id ?? `pass-${idx + 1}`,
-          targetHex: s.hex.toLowerCase(),
-          inkHex: (overprintPlan?.inks[idx]?.hex ?? s.inkHex ?? s.hex).toLowerCase(),
-          stackHex: (overprintPlan?.stack[idx]?.hex ?? s.hex).toLowerCase(),
-          lightness: Math.round(s.lightness * 10) / 10,
-          coveragePercent: Math.round((coverage[idx] ?? 0) * 10) / 10,
-          maskFile: maskPngs[idx].fileName,
-        })),
-      };
-
-      const zipBytes = buildProjectBundleZip({
-        manifest,
-        referencePng,
-        labelsPng,
-        maskPngs,
-        finalSimulatedPng,
-      });
+      const zipBytes = await buildProjectBundleBytes();
+      if (!zipBytes) return;
       const copy = new Uint8Array(zipBytes.byteLength);
       copy.set(zipBytes);
       const fileName = `linocut-project-${selectedPreset}.zip`;
@@ -401,6 +407,70 @@ export const useStudioIO = ({
       announce(`Exported project bundle with ${swatches.length} pass masks`);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Could not export project bundle.');
+    } finally {
+      setBundleExporting(false);
+    }
+  };
+
+  // Export lightweight physical-mm vector carving outline SVG for the active pass
+  const handleDownloadPassOutlineSvg = (physicalWidthMm = 203.2) => {
+    const cache = clusterAssignmentsRef.current;
+    const finalLabels = getFinalLabels();
+    if (!cache || !finalLabels || swatches.length === 0) return;
+    const passIdx = Math.max(0, Math.min(swatches.length - 1, currentStep - 1));
+    const svg = buildPassOutlineSvg({
+      labels: finalLabels,
+      width: cache.width,
+      height: cache.height,
+      passIndex: passIdx,
+      physicalWidthMm,
+      mirrored: isMirrored,
+      includeAllBoundaries: true,
+    });
+    const fileName = `linocut-${selectedPreset}-pass-${passIdx + 1}-outline${isMirrored ? '-mirrored' : ''}.svg`;
+    downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), fileName);
+    showNotice(`Downloaded vector carving outline SVG (${fileName}).`);
+  };
+
+  // Direct cross-studio handoff via IndexedDB (zero manual download/re-upload)
+  const handleSendToStudio = async (
+    targetStudio: Extract<
+      StudioId,
+      'proof-comparator' | 'block-transfer' | 'ink-calibrator' | 'engraving-hatching'
+    >
+  ) => {
+    setBundleExporting(true);
+    setLoadError(null);
+    try {
+      if (targetStudio === 'engraving-hatching') {
+        const payload = await buildOutputPngPayload();
+        if (!payload) return;
+        const bytes = new Uint8Array(await payload.blob.arrayBuffer());
+        await saveStudioHandoff({
+          sourceStudio: 'quantization',
+          targetStudio,
+          kind: 'image',
+          name: `Linocut ${selectedPresetLabel}`,
+          bytes,
+        });
+      } else {
+        const zipBytes = await buildProjectBundleBytes();
+        if (!zipBytes) return;
+        await saveStudioHandoff({
+          sourceStudio: 'quantization',
+          targetStudio,
+          kind: 'linocut-project-zip',
+          name: `Linocut ${selectedPresetLabel}`,
+          bytes: zipBytes,
+        });
+      }
+      if (targetStudio === 'proof-comparator') {
+        window.location.href = buildHandoffUrl(`${getStudioUrl('ink-calibrator')}?tab=proof`);
+      } else {
+        window.location.href = buildHandoffUrl(getStudioUrl(targetStudio));
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : `Could not hand off to ${targetStudio}.`);
     } finally {
       setBundleExporting(false);
     }
@@ -420,6 +490,8 @@ export const useStudioIO = ({
     handleCopyCarvingScript,
     handleDownloadCarvingScript,
     handleExportProjectBundle,
+    handleDownloadPassOutlineSvg,
+    handleSendToStudio,
   };
 };
 

@@ -126,7 +126,8 @@ export function studioSettingsReducer(
         overprintMode:
           s.overprintMode === 'opaque' ||
           s.overprintMode === 'lerp' ||
-          s.overprintMode === 'multiply'
+          s.overprintMode === 'multiply' ||
+          s.overprintMode === 'spectral-km'
             ? s.overprintMode
             : state.overprintMode,
         inkOpacity:

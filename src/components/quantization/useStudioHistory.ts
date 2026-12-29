@@ -39,6 +39,7 @@ type HistoryAction =
       coalesceKey: string | null;
       timestamp: number;
     }
+  | { type: 'REPLACE'; present: StudioSnapshot }
   | { type: 'UNDO' }
   | { type: 'REDO' }
   | { type: 'CLEAR_FUTURE' };
@@ -117,6 +118,16 @@ function historyReducer(state: HistoryState, action: HistoryAction): HistoryStat
         future: [],
         lastCoalesceKey: action.coalesceKey,
         lastTimestamp: action.timestamp,
+      };
+    }
+
+    case 'REPLACE': {
+      return {
+        past: [],
+        present: action.present,
+        future: [],
+        lastCoalesceKey: null,
+        lastTimestamp: 0,
       };
     }
 
@@ -213,6 +224,10 @@ export const useStudioHistory = () => {
     []
   );
 
+  const replaceSnapshot = useCallback((present: StudioSnapshot) => {
+    dispatch({ type: 'REPLACE', present });
+  }, []);
+
   const undo = useCallback(() => dispatch({ type: 'UNDO' }), []);
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
   const clearFuture = useCallback(() => dispatch({ type: 'CLEAR_FUTURE' }), []);
@@ -226,6 +241,7 @@ export const useStudioHistory = () => {
     canRedo: history.future.length > 0,
     dispatchSettings,
     updateSnapshot,
+    replaceSnapshot,
     undo,
     redo,
     clearFuture,

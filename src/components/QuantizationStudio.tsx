@@ -12,7 +12,7 @@
  * @component
  */
 
-import { useState, type FC } from 'react';
+import { Suspense, lazy, useState, type FC } from 'react';
 import { StudioProvider } from './quantization/state/StudioProvider';
 import { useStudio } from './quantization/state/useStudio';
 import { FullscreenShell } from './studios/shared/FullscreenShell';
@@ -22,15 +22,21 @@ import { CanvasStage } from './quantization/layout/CanvasStage';
 import { Inspector } from './quantization/layout/Inspector';
 import { useContainerCompact } from './studios/shared/useContainerCompact';
 import { ToastHost } from './quantization/overlays/ToastHost';
-import { ExportDialog } from './quantization/overlays/ExportDialog';
 import { CoachMarks } from './quantization/overlays/CoachMarks';
+
+const ExportDialog = lazy(() =>
+  import('./quantization/overlays/ExportDialog').then((m) => ({ default: m.ExportDialog }))
+);
+const ImageEditorDialog = lazy(() =>
+  import('./studios/shared/ImageEditorDialog').then((m) => ({ default: m.ImageEditorDialog }))
+);
 
 export interface QuantizationStudioProps {
   initialImageSrc?: string;
 }
 
 const QuantizationStudioShell: FC = () => {
-  const { refs, ui, io } = useStudio();
+  const { refs, snapshot, ui, image, io } = useStudio();
   const [shellEl, setShellEl] = useState<HTMLDivElement | null>(null);
   const isCompact = useContainerCompact(shellEl);
 
@@ -73,8 +79,26 @@ const QuantizationStudioShell: FC = () => {
       {/* One-time dismissible 3-step quick start guide */}
       <CoachMarks isCompact={isCompact} />
 
-      {/* Unified Export & Import Radix Dialog */}
-      <ExportDialog />
+      {/* Unified Export & Import Radix Dialog (lazy-loaded on demand) */}
+      {ui.isExportOpen && (
+        <Suspense fallback={null}>
+          <ExportDialog />
+        </Suspense>
+      )}
+
+      {/* Non-destructive Crop & Edit Image Dialog (lazy-loaded on demand) */}
+      {ui.isImageEditorOpen && (
+        <Suspense fallback={null}>
+          <ImageEditorDialog
+            open={ui.isImageEditorOpen}
+            onOpenChange={ui.setIsImageEditorOpen}
+            getRawSource={image.getRawSource}
+            transforms={image.transforms}
+            maxDimension={snapshot.settings.maxDimension}
+            onApply={image.applyTransforms}
+          />
+        </Suspense>
+      )}
 
       {/* Main Workspace: Tool Rail + Canvas Stage + Inspector (BottomSheet when compact) */}
       <div className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">

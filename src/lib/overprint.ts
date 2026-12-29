@@ -7,8 +7,14 @@ import {
   linearToSrgb,
   type ColorSwatch,
 } from './colorMath';
+import {
+  blendKubelkaMunkKS,
+  hexToSpectrum,
+  inferKSFromSpectrum,
+  spectrumToSrgbBytes,
+} from './inkBlending';
 
-export type OverprintMode = 'opaque' | 'lerp' | 'multiply';
+export type OverprintMode = 'opaque' | 'lerp' | 'multiply' | 'spectral-km';
 
 export type LinearRgb = [number, number, number];
 
@@ -196,6 +202,7 @@ export const planStack = (
   const reachError: number[] = [];
 
   let prevComposite: LinearRgb = rgbBytesToLinear(paper.r, paper.g, paper.b);
+  let prevSpectrum = hexToSpectrum(paper.hex);
 
   for (let i = 0; i < targets.length; i++) {
     const t = targets[i];
@@ -207,6 +214,24 @@ export const planStack = (
       stack.push(exact);
       reachError.push(0);
       prevComposite = rgbBytesToLinear(t.r, t.g, t.b);
+      continue;
+    }
+
+    if (overprintMode === 'spectral-km') {
+      const targetSpec = hexToSpectrum(t.hex);
+      const opticsType = opacity >= 0.85 ? 'opaque' : opacity <= 0.45 ? 'transparent' : 'semi-transparent';
+      const thickness = Math.max(0.15, opacity * 1.35);
+      const ks = inferKSFromSpectrum(targetSpec, 1.0, opticsType);
+      const blendedSpec = blendKubelkaMunkKS(prevSpectrum, ks.k, ks.s, thickness);
+      const [sr, sg, sb] = spectrumToSrgbBytes(blendedSpec);
+      const simHex = rgbToHex(sr, sg, sb);
+      const dE = Math.sqrt(labDistSq(rgbToLab(sr, sg, sb), rgbToLab(t.r, t.g, t.b)));
+
+      inks.push({ r: t.r, g: t.g, b: t.b, hex: t.hex });
+      stack.push({ r: sr, g: sg, b: sb, hex: simHex });
+      reachError.push(Math.round(dE * 100) / 100);
+      prevSpectrum = new Float32Array(blendedSpec);
+      prevComposite = rgbBytesToLinear(sr, sg, sb);
       continue;
     }
 

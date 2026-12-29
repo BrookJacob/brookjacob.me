@@ -5,9 +5,20 @@
  * (InsightsPanel + ContrastPanel) at the top with the step-by-step carving
  * script below (including a one-click Copy button).
  */
-import { useMemo, type FC } from 'react';
+import { useMemo, useState, type FC } from 'react';
 import type { AdjacentContrastPair } from '../../../lib/labels';
 import { REACH_ERROR_WARNING_DELTA_E } from '../../../lib/overprint';
+import {
+  CARVING_MEDIUM_OPTIONS,
+  type CarvingMediumId,
+} from '../../../lib/engravingHatching';
+import {
+  estimateEditionInkUsage,
+  evaluatePassCarvingPreflight,
+} from '../../../lib/quantizationPreflight';
+import { useInkLibrary } from '../../../hooks/useInkLibrary';
+import { ciede2000 } from '../../../lib/color';
+import { hexToRgb, rgbToLab } from '../../../lib/colorMath';
 import {
   buildCssGradientPreview,
   buildCssGradientPreviewFromStops,
@@ -21,9 +32,69 @@ import { HelpTip } from '../HelpTip';
 import { IconCheck, IconCopy } from '../../studios/shared/StudioIcons';
 
 export const CarveTab: FC = () => {
-  const { snapshot, ui, worker, paint, analysis, io } = useStudio();
+  const { snapshot, passes, ui, worker, paint, analysis, io } = useStudio();
   const { rainbowRolls } = snapshot;
-  const { inks, swatches, overprintPlan, compiledRainbowRolls } = worker;
+  const { inks, swatches, overprintPlan, compiledRainbowRolls, getFinalLabels, imageSize } = worker;
+  const inkLib = useInkLibrary();
+
+  const [printWidthIn, setPrintWidthIn] = useState<number>(8);
+  const [editionSize, setEditionSize] = useState<number>(20);
+  const [carvingMedium, setCarvingMedium] = useState<CarvingMediumId>('battleship-lino');
+
+  const physicalPreflight = useMemo(() => {
+    const finalLabels = getFinalLabels();
+    if (!finalLabels || imageSize.width === 0 || imageSize.height === 0 || swatches.length === 0) {
+      return null;
+    }
+    const passIdx = Math.max(0, Math.min(swatches.length - 1, passes.currentStep - 1));
+    const ridge = evaluatePassCarvingPreflight(
+      finalLabels,
+      imageSize.width,
+      imageSize.height,
+      passIdx,
+      printWidthIn,
+      carvingMedium
+    );
+    const batch = estimateEditionInkUsage({
+      labels: finalLabels,
+      width: imageSize.width,
+      height: imageSize.height,
+      passHexes: swatches.map((s, idx) => overprintPlan?.inks[idx]?.hex ?? s.hex),
+      printWidthIn,
+      editionSize,
+    });
+    return { ridge, batch, passIdx };
+  }, [
+    getFinalLabels,
+    imageSize.width,
+    imageSize.height,
+    swatches,
+    overprintPlan,
+    passes.currentStep,
+    printWidthIn,
+    carvingMedium,
+    editionSize,
+  ]);
+
+  const closestLibraryMatches = useMemo(() => {
+    if (inkLib.pigmentInks.length === 0 || swatches.length === 0) return [];
+    return swatches.map((s, idx) => {
+      const hex = overprintPlan?.inks[idx]?.hex ?? s.hex;
+      const rgb = hexToRgb(hex);
+      const lab = rgbToLab(rgb.r, rgb.g, rgb.b);
+      let bestName = '';
+      let bestDe = Infinity;
+      for (const libInk of inkLib.pigmentInks) {
+        const lRgb = hexToRgb(libInk.nominalHex);
+        const de = ciede2000(lab, rgbToLab(lRgb.r, lRgb.g, lRgb.b));
+        if (de < bestDe) {
+          bestDe = de;
+          bestName = libInk.name;
+        }
+      }
+      return { name: bestName, deltaE: Math.round(bestDe * 10) / 10 };
+    });
+  }, [inkLib.pigmentInks, swatches, overprintPlan]);
 
   const passRollMap = useMemo(() => {
     const idToIdx = new Map<string, number>();
@@ -94,6 +165,115 @@ export const CarveTab: FC = () => {
           helpSlot={<HelpTip topic="contrastCheck" />}
         />
       </div>
+
+      {/* Physical mm Gouge Preflight & Edition Ink Usage Estimator */}
+      {physicalPreflight && (
+        <section
+          aria-label="Physical carving preflight and ink estimator"
+          className="pt-4 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-2.5 text-xs"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-[11px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
+              Physical Preflight &amp; Ink Batch
+            </h3>
+            <span
+              className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded uppercase ${
+                physicalPreflight.ridge.status === 'fragile'
+                  ? 'bg-red-500/15 text-red-700 dark:text-red-300'
+                  : physicalPreflight.ridge.status === 'caution'
+                  ? 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {physicalPreflight.ridge.status}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-[11px]">
+            <label className="space-y-0.5">
+              <span className="text-paper-muted dark:text-carbon-muted">Width (in)</span>
+              <input
+                type="number"
+                min={2}
+                max={36}
+                step={0.5}
+                value={printWidthIn}
+                onChange={(e) => setPrintWidthIn(Math.max(2, Math.min(36, Number(e.target.value) || 8)))}
+                className="w-full px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
+              />
+            </label>
+            <label className="space-y-0.5">
+              <span className="text-paper-muted dark:text-carbon-muted">Edition Prints</span>
+              <input
+                type="number"
+                min={1}
+                max={500}
+                step={1}
+                value={editionSize}
+                onChange={(e) => setEditionSize(Math.max(1, Math.min(500, Math.round(Number(e.target.value) || 20))))}
+                className="w-full px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono"
+              />
+            </label>
+          </div>
+
+          <label className="block space-y-0.5 text-[11px]">
+            <span className="text-paper-muted dark:text-carbon-muted">Block Medium</span>
+            <select
+              value={carvingMedium}
+              onChange={(e) => setCarvingMedium(e.target.value as CarvingMediumId)}
+              className="w-full px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+            >
+              {CARVING_MEDIUM_OPTIONS.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label} (≥ {m.minBridgeMm} mm)
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="p-2.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 text-[11px] font-mono space-y-1">
+            <div className="flex justify-between">
+              <span className="text-paper-muted dark:text-carbon-muted">Print Size</span>
+              <span>
+                {physicalPreflight.ridge.physicalWidthMm} × {physicalPreflight.ridge.physicalHeightMm} mm
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-paper-muted dark:text-carbon-muted">
+                Pass {physicalPreflight.passIdx + 1} Fragile Ridges
+              </span>
+              <span>
+                {physicalPreflight.ridge.fragileSharePct.toFixed(1)}% (min ~
+                {physicalPreflight.ridge.estimatedMinFeatureMm} mm)
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-paper-muted dark:text-carbon-muted">
+                Edition Ink ({editionSize}×)
+              </span>
+              <span>
+                {physicalPreflight.batch.totalGrams} g · {physicalPreflight.batch.totalMl} mL
+              </span>
+            </div>
+          </div>
+
+          {closestLibraryMatches.length > 0 && (
+            <div className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted space-y-0.5">
+              <div className="uppercase tracking-wider">Closest Ink Library Matches</div>
+              {closestLibraryMatches.slice(0, 6).map((m, i) => (
+                <div key={i} className="flex justify-between gap-2">
+                  <span className="truncate">
+                    P{i + 1}: {m.name}
+                  </span>
+                  <span>
+                    ΔE {m.deltaE} · {physicalPreflight.batch.passes[i]?.estimatedGrams ?? 0}g
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Step-by-step Reduction Carving Script */}
       <section
