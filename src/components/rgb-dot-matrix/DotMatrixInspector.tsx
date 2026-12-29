@@ -525,11 +525,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           ) : params.colorModel === 'spot' ? (
             <SliderField
               label="Total Ink Limit (TAC)"
-              value={params.tacLimitPercent ?? 260}
-              min={150}
-              max={300}
+              value={Math.min((params.spotCount ?? 2) * 100, params.tacLimitPercent ?? (params.spotCount ?? 2) * 100)}
+              min={100}
+              max={(params.spotCount ?? 2) * 100}
               step={10}
-              valueDisplay={`${params.tacLimitPercent ?? 260}%`}
+              valueDisplay={`${Math.min((params.spotCount ?? 2) * 100, params.tacLimitPercent ?? (params.spotCount ?? 2) * 100)}%`}
               onChange={(tacLimitPercent) => onParamsChange({ tacLimitPercent })}
             />
           ) : (
@@ -602,7 +602,8 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             onChange={(gridSpacing) => onParamsChange({ gridSpacing })}
           />
 
-          {params.placementMode !== 'angled-grid' && (
+          {(params.placementMode === 'triangle' || params.placementMode === 'subsample') &&
+            params.colorModel !== 'spot' && (
             <SliderField
               label="Scale Factor"
               value={params.scaleFactor}
@@ -614,6 +615,9 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             />
           )}
 
+          {(params.placementMode === 'angled-grid' ||
+            params.colorModel === 'spot' ||
+            (params.dotShape !== 'circle' && params.dotShape !== 'square')) && (
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium">Screen Angles (°)</span>
@@ -653,6 +657,7 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               ))}
             </div>
           </div>
+          )}
 
           <div className="space-y-1.5">
             <span className="text-xs font-medium block">Dot / Screen Shape</span>
@@ -768,7 +773,7 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               <input
                 id={printWidthId}
                 type="number"
-                min={1}
+                min={0.5}
                 max={60}
                 step={0.25}
                 value={params.printWidthIn}

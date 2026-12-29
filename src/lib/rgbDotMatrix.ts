@@ -756,24 +756,24 @@ function generateRotatedChannel(
 
       if (params.colorModel === 'cmyk') {
         const rawCmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
-        const rawTotalPct = (rawCmyk[0] + rawCmyk[1] + rawCmyk[2] + rawCmyk[3]) * 100;
-        if (rawTotalPct > peakInkTracker.value) peakInkTracker.value = rawTotalPct;
         const cmyk =
           params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
             ? applyTacLimit(rawCmyk, params.tacLimitPercent)
             : rawCmyk;
+        const totalPct = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
+        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
         tone =
           channelKey === 'c' ? cmyk[0] : channelKey === 'm' ? cmyk[1] : channelKey === 'y' ? cmyk[2] : cmyk[3];
       } else if (params.colorModel === 'spot') {
         const spotChannels: ChannelKey[] = (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
         const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
         const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
-        const rawTotalPct = rawSpots.reduce((acc, v) => acc + v, 0) * 100;
-        if (rawTotalPct > peakInkTracker.value) peakInkTracker.value = rawTotalPct;
         const clamped =
           params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
             ? applyTacLimit(rawSpots, params.tacLimitPercent)
             : rawSpots;
+        const totalPct = clamped.reduce((acc, v) => acc + v, 0) * 100;
+        if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
         const idx = spotChannels.indexOf(channelKey);
         tone = idx >= 0 ? clamped[idx] : 0;
       } else {
@@ -929,7 +929,10 @@ export function generateDotMatrix(
     const cellStep = Math.max(3, Math.round(gridSpacing * 0.55));
     const cols = Math.ceil(safeW / cellStep);
     const rows = Math.ceil(safeH / cellStep);
-    const fmRadius = Math.max(minPrintableRadiusPx, Math.min(maxRadius, cellStep * 0.48));
+    const fmCap = params.allowOverlap ? maxRadius : Math.min(maxRadius, cellStep * 0.65);
+    const fmBaseRadius = Math.max(0.5, Math.max(minRadius, fmCap));
+    const fmJitterAmp = cellStep * (0.08 + (Math.max(0, Math.min(100, params.jitterPercent)) / 100) * 0.44);
+    const safeGamma = Math.max(HALFTONE_LIMITS.gammaMin, Math.min(HALFTONE_LIMITS.gammaMax, params.gamma));
     const spotChannels: ChannelKey[] =
       (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
     const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
@@ -958,18 +961,24 @@ export function generateDotMatrix(
         const idx = gy * cols + gx;
         if (params.colorModel === 'cmyk') {
           const rawCmyk = rgbToCmyk(sr, sg, sb, params.gcrAmount);
-          const tot = (rawCmyk[0] + rawCmyk[1] + rawCmyk[2] + rawCmyk[3]) * 100;
+          const cmyk =
+            params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
+              ? applyTacLimit(rawCmyk, params.tacLimitPercent)
+              : rawCmyk;
+          const tot = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
           if (tot > peakInkTracker.value) peakInkTracker.value = tot;
-          const cmyk = applyTacLimit(rawCmyk, params.tacLimitPercent ?? 280);
           toneGrids.c![idx] = cmyk[0];
           toneGrids.m![idx] = cmyk[1];
           toneGrids.y![idx] = cmyk[2];
           toneGrids.k![idx] = cmyk[3];
         } else if (params.colorModel === 'spot') {
           const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
-          const tot = rawSpots.reduce((a, b) => a + b, 0) * 100;
+          const spots =
+            params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
+              ? applyTacLimit(rawSpots, params.tacLimitPercent)
+              : rawSpots;
+          const tot = spots.reduce((a, b) => a + b, 0) * 100;
           if (tot > peakInkTracker.value) peakInkTracker.value = tot;
-          const spots = applyTacLimit(rawSpots, params.tacLimitPercent ?? 280);
           spotChannels.forEach((ch, ci) => {
             if (toneGrids[ch]) toneGrids[ch]![idx] = spots[ci] ?? 0;
           });
@@ -987,16 +996,23 @@ export function generateDotMatrix(
       }
     }
 
-    // Atkinson error diffusion per channel with deterministic sub-cell micro-jitter
+    // Pre-apply gamma & dot-gain once to source tone grids BEFORE Atkinson error diffusion
+    // so diffused quantization error is never repeatedly distorted.
     channelOrder.forEach((ch, chIdx) => {
       const grid = toneGrids[ch]!;
+      for (let i = 0; i < grid.length; i++) {
+        const t = Math.max(0, Math.min(1, grid[i]));
+        const g = safeGamma === 1 ? t : Math.pow(t, safeGamma);
+        grid[i] = applyDotGainCompensation(g, params.dotGainPercent);
+      }
+
       const xs: number[] = [];
       const ys: number[] = [];
       const rs: number[] = [];
       for (let gy = 0; gy < rows; gy++) {
         for (let gx = 0; gx < cols; gx++) {
           const idx = gy * cols + gx;
-          const oldVal = applyDotGainCompensation(grid[idx], params.dotGainPercent);
+          const oldVal = grid[idx];
           const newVal = oldVal >= 0.5 ? 1 : 0;
           const err = (oldVal - newVal) / 8; // Atkinson diffuses 6/8 of error for crisp highlights
           if (gx + 1 < cols) grid[idx + 1] += err;
@@ -1009,20 +1025,32 @@ export function generateDotMatrix(
           if (gy + 2 < rows) grid[idx + cols * 2] += err;
 
           if (newVal === 1) {
-            const jx = hashToSignedUnit(gx, gy, (chIdx + 1) * 53) * cellStep * 0.28;
-            const jy = hashToSignedUnit(gx, gy, (chIdx + 1) * 97) * cellStep * 0.28;
-            const r = Math.max(0.5, fmRadius + (ch === 'w' ? -underbaseChokePx : trapPx));
-            xs.push(gx * cellStep + cellStep * 0.5 + jx);
-            ys.push(gy * cellStep + cellStep * 0.5 + jy);
-            rs.push(r);
-            activeDotCount++;
-            if (r * 2 < minDiaPx) minDiaPx = r * 2;
+            const jx = hashToSignedUnit(gx, gy, (chIdx + 1) * 53) * fmJitterAmp;
+            const jy = hashToSignedUnit(gx, gy, (chIdx + 1) * 97) * fmJitterAmp;
+            let r = Math.max(0, fmBaseRadius + (ch === 'w' ? -underbaseChokePx : trapPx));
+            if (r > 0 && r < minPrintableRadiusPx) {
+              totalSubPrintable++;
+              if (params.minDotPolicy === 'drop') {
+                r = 0;
+                totalDropped++;
+              } else if (params.minDotPolicy === 'clamp') {
+                r = minPrintableRadiusPx;
+                totalClamped++;
+              }
+            }
+            if (r > 0) {
+              xs.push(gx * cellStep + cellStep * 0.5 + jx);
+              ys.push(gy * cellStep + cellStep * 0.5 + jy);
+              rs.push(r);
+              activeDotCount++;
+              if (r * 2 < minDiaPx) minDiaPx = r * 2;
+            }
           }
         }
       }
       channels[ch] = {
         key: ch,
-        angleDeg: 0,
+        angleDeg: params.angles[ch] ?? 0,
         x: new Float32Array(xs),
         y: new Float32Array(ys),
         radius: new Float32Array(rs),
@@ -1044,9 +1072,9 @@ export function generateDotMatrix(
         effectiveLpi: pxPerIn / cellStep,
         minPrintableDiameterMm: meshInfo.minDotMm,
         minPrintableRadiusPx,
-        subPrintableCount: 0,
-        droppedCount: 0,
-        clampedCount: 0,
+        subPrintableCount: totalSubPrintable,
+        droppedCount: totalDropped,
+        clampedCount: totalClamped,
         peakInkCoveragePct: Math.round(peakInkTracker.value),
         minDotDiameterMm: Number.isFinite(minDiaPx) ? minDiaPx / pxPerMm : 0,
       },
@@ -1208,7 +1236,11 @@ export function generateDotMatrix(
       }
 
       if (params.colorModel === 'cmyk') {
-        const cmyk = rgbToCmyk(sampleR, sampleG, sampleB, params.gcrAmount);
+        const rawCmyk = rgbToCmyk(sampleR, sampleG, sampleB, params.gcrAmount);
+        const cmyk =
+          params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
+            ? applyTacLimit(rawCmyk, params.tacLimitPercent)
+            : rawCmyk;
         const totalPct = (cmyk[0] + cmyk[1] + cmyk[2] + cmyk[3]) * 100;
         if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
 

@@ -76,6 +76,7 @@ const COALESCE_PARAM_KEYS = new Set<keyof HalftoneParams>([
   'dotGainPercent',
   'jitterPercent',
   'gcrAmount',
+  'tacLimitPercent',
   'underbaseChokeMm',
   'trapChokeMm',
   'opacityPercent',
