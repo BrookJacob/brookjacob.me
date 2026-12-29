@@ -1,0 +1,84 @@
+---
+/**
+ * Engraving, Hatching & Woodcut Studio Page (/code/studios/engraving-hatching)
+ *
+ * Tone-to-line carving pattern generator with structure-tensor flow-field
+ * hatching, parallel/waved engraving, cross-hatching, concentric spirals,
+ * weighted stippling, and physical-mm thin-ridge fragility preflight.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { EngravingHatchingStudio } from '../../../components/EngravingHatchingStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Engraving &amp; Hatching Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Convert continuous-tone artwork into contour-following flow-field woodcut hatching, cross-hatching, spirals, and stippling with physical-mm linoleum/wood ridge fragility preflight and SVG/1-bit PNG export."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="engraving-hatching" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Woodcut, Linocut &amp; Laser Relief Tool
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Engraving &amp; Hatching Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Translate continuous tone into contour-following flow lines, cross-hatching, spirals, or density-weighted stipples — with real-millimeter thin-ridge fragility checks and plotter/laser-ready vector SVG output.
+        </p>
+      </header>
+
+      <EngravingHatchingStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Structure-Tensor Flow Hatching
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Computes smoothed local image gradients and traces RK2 streamlines along contour tangents so variable-width gouge strokes follow form naturally, with optional orthogonal shadow cross-hatching.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Exact Euclidean Ridge Preflight (mm)
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Runs a 2D squared Euclidean distance transform morphological opening at your exact physical print width to flag thin linoleum or wood ridges before they crumble under press pressure.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            1-Bit Film &amp; Physical-mm Vector SVG
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Export true 1-bit B&amp;W PNGs with embedded DPI for toner transfers and UV film, or tapered-ribbon vector SVGs sized in millimeters for laser cutters, CNC routers, and pen plotters.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>

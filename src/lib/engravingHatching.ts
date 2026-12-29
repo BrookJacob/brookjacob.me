@@ -1,0 +1,1185 @@
+/**
+ * Engraving, Hatching & Woodcut Texture Engine
+ *
+ * Pure TypeScript module (zero DOM dependencies) converting continuous-tone
+ * imagery into variable-width carving lines, contour-following flow-field
+ * hatching, multi-angle cross-hatching, concentric/spiral woodcut grooves,
+ * and density-weighted stippling, paired with exact Euclidean morphological
+ * thin-ridge fragility preflight in physical millimeters.
+ */
+import { hexToRgb } from './colorMath';
+import { boxBlurFloat } from './dspUtils';
+
+export type EngravingPattern =
+  | 'flow-hatch'
+  | 'parallel'
+  | 'crosshatch'
+  | 'concentric'
+  | 'stipple';
+
+export type CarvingMediumId =
+  | 'soft-lino'
+  | 'battleship-lino'
+  | 'endgrain-wood'
+  | 'photopolymer';
+
+export interface CarvingMediumPreset {
+  id: CarvingMediumId;
+  label: string;
+  minBridgeMm: number;
+  notes: string;
+}
+
+export const CARVING_MEDIUM_PRESETS: Record<CarvingMediumId, CarvingMediumPreset> = {
+  'soft-lino': {
+    id: 'soft-lino',
+    label: 'Soft-Cut Linoleum',
+    minBridgeMm: 0.8,
+    notes: 'Speedy-Carve / soft vinyl — thin ridges under 0.8 mm bend or crumble under pressure.',
+  },
+  'battleship-lino': {
+    id: 'battleship-lino',
+    label: 'Battleship Linoleum',
+    minBridgeMm: 0.5,
+    notes: 'Traditional gray/brown linoleum — holds 0.5 mm ridges reliably across an edition.',
+  },
+  'endgrain-wood': {
+    id: 'endgrain-wood',
+    label: 'End-Grain Wood',
+    minBridgeMm: 0.3,
+    notes: 'Boxwood, cherry, or maple end-grain — supports fine 0.3 mm engraving lines.',
+  },
+  photopolymer: {
+    id: 'photopolymer',
+    label: 'Photopolymer / Laser',
+    minBridgeMm: 0.2,
+    notes: 'Solarplate or laser-ablated block — holds sharp 0.2 mm features.',
+  },
+};
+
+export const CARVING_MEDIUM_OPTIONS: CarvingMediumPreset[] = [
+  CARVING_MEDIUM_PRESETS['soft-lino'],
+  CARVING_MEDIUM_PRESETS['battleship-lino'],
+  CARVING_MEDIUM_PRESETS['endgrain-wood'],
+  CARVING_MEDIUM_PRESETS['photopolymer'],
+];
+
+export interface EngravingParams {
+  pattern: EngravingPattern;
+  /** Spacing between adjacent lines / stipple cells in working pixels (3..32). */
+  lineSpacing: number;
+  /** Minimum stroke width as fraction of lineSpacing (0..0.4). */
+  minWidthRatio: number;
+  /** Maximum stroke width as fraction of lineSpacing (0.2..1.0). */
+  maxWidthRatio: number;
+  /** Primary engraving angle in degrees (0..180). */
+  angleDeg: number;
+  /** Wave amplitude in pixels for parallel/crosshatch (0..16). */
+  waveAmplitude: number;
+  /** Wave cycles across image width (0.5..12). */
+  waveFrequency: number;
+  /** Shadow tone threshold (0.2..0.95) above which secondary cross-hatch activates. */
+  crossHatchThreshold: number;
+  /** Enable secondary perpendicular hatching in flow-hatch or 3rd pass in crosshatch. */
+  enableSecondaryPass: boolean;
+  /** Tone gamma (>1 boosts dark line weight, <1 opens highlights). */
+  gamma: number;
+  /** Midtone contrast multiplier (0.5..2.5). */
+  contrast: number;
+  /** Invert tone (woodcut white-line carving on black ink vs. black-line on paper). */
+  invertTone: boolean;
+  /** Focal center X (0..1) for concentric/spiral mode. */
+  focusX: number;
+  /** Focal center Y (0..1) for concentric/spiral mode. */
+  focusY: number;
+  /** Use continuous spiral instead of closed rings in concentric mode. */
+  spiralMode: boolean;
+  /** Structure tensor smoothing radius in pixels (1..6) for flow-hatch. */
+  flowSmoothRadius: number;
+  /** Physical print width in inches for real mm fragility preflight & SVG export. */
+  printWidthIn: number;
+  /** Target carving medium preset. */
+  medium: CarvingMediumId;
+  /** Ink preview hex. */
+  inkHex: string;
+  /** Paper / substrate preview hex. */
+  paperHex: string;
+  /** Show fragile thin-wall overlay on canvas. */
+  showFragilityOverlay: boolean;
+}
+
+export const DEFAULT_ENGRAVING_PARAMS: EngravingParams = {
+  pattern: 'flow-hatch',
+  lineSpacing: 8,
+  minWidthRatio: 0.0,
+  maxWidthRatio: 0.85,
+  angleDeg: 35,
+  waveAmplitude: 0,
+  waveFrequency: 3,
+  crossHatchThreshold: 0.62,
+  enableSecondaryPass: true,
+  gamma: 1.05,
+  contrast: 1.15,
+  invertTone: false,
+  focusX: 0.5,
+  focusY: 0.5,
+  spiralMode: false,
+  flowSmoothRadius: 3,
+  printWidthIn: 8,
+  medium: 'battleship-lino',
+  inkHex: '#1b1a18',
+  paperHex: '#faf8f5',
+  showFragilityOverlay: false,
+};
+
+export interface VariableWidthPolyline {
+  /** Interleaved [x0, y0, x1, y1, ...] in working image coordinates */
+  points: Float32Array;
+  /** Stroke width in working pixels at each point */
+  widths: Float32Array;
+  /** Pass index (0 = primary, 1 = secondary cross-hatch, 2 = deep shadow) */
+  pass: number;
+}
+
+export interface StipplePoint {
+  x: number;
+  y: number;
+  r: number;
+}
+
+export interface FragilityPreflight {
+  medium: CarvingMediumId;
+  minBridgeMm: number;
+  minBridgePx: number;
+  pxPerMm: number;
+  physicalWidthMm: number;
+  physicalHeightMm: number;
+  inkCoveragePct: number;
+  fragilePixelCount: number;
+  fragileSharePct: number;
+  /** Smallest detected contiguous ink thickness in mm (estimated). */
+  estimatedMinFeatureMm: number;
+  status: 'safe' | 'caution' | 'fragile';
+}
+
+export interface EngravingResult {
+  width: number;
+  height: number;
+  pattern: EngravingPattern;
+  polylines: VariableWidthPolyline[];
+  stipples: StipplePoint[];
+  /** 1-bit rasterized ink mask (0 = paper/carved, 255 = ink/raised ridge). */
+  inkMask: Uint8Array;
+  /** 1-bit fragility mask (255 = ink ridge narrower than medium tolerance). */
+  fragileMask: Uint8Array;
+  preflight: FragilityPreflight;
+  strokeCount: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function hash01(a: number, b: number, seed: number): number {
+  let h = (Math.imul(a, 374761393) + Math.imul(b, 668265263) + Math.imul(seed, 1274126177)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+}
+
+/** Extract normalized darkness field in [0, 1] (0 = white/paper, 1 = solid ink) with contrast & gamma. */
+export function buildDarknessField(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  contrast: number,
+  gamma: number,
+  invertTone: boolean
+): Float32Array {
+  const n = width * height;
+  const out = new Float32Array(n);
+  const c = clamp(contrast, 0.25, 3.0);
+  const g = clamp(gamma, 0.2, 4.0);
+
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const luma = (0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]) / 255;
+    let darkness = invertTone ? luma : 1 - luma;
+    darkness = clamp((darkness - 0.5) * c + 0.5, 0, 1);
+    if (g !== 1) darkness = Math.pow(darkness, g);
+    out[p] = darkness;
+  }
+  return out;
+}
+
+/**
+ * Compute contour-tangent flow field via smoothed 2×2 structure tensor.
+ * Returns unit tangent vectors (tx, ty) blended gently toward fallback angle in flat regions.
+ */
+function computeTangentField(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  smoothRadius: number,
+  fallbackAngleDeg: number
+): { tx: Float32Array; ty: Float32Array } {
+  const n = width * height;
+  const smooth = boxBlurFloat(darkness, width, height, Math.max(1, Math.floor(smoothRadius * 0.6)));
+  const jxx = new Float32Array(n);
+  const jxy = new Float32Array(n);
+  const jyy = new Float32Array(n);
+
+  for (let y = 1; y < height - 1; y++) {
+    const row = y * width;
+    for (let x = 1; x < width - 1; x++) {
+      const idx = row + x;
+      // Sobel gradient
+      const gx =
+        -smooth[idx - width - 1] +
+        smooth[idx - width + 1] -
+        2 * smooth[idx - 1] +
+        2 * smooth[idx + 1] -
+        smooth[idx + width - 1] +
+        smooth[idx + width + 1];
+      const gy =
+        -smooth[idx - width - 1] -
+        2 * smooth[idx - width] -
+        smooth[idx - width + 1] +
+        smooth[idx + width - 1] +
+        2 * smooth[idx + width] +
+        smooth[idx + width + 1];
+      jxx[idx] = gx * gx;
+      jxy[idx] = gx * gy;
+      jyy[idx] = gy * gy;
+    }
+  }
+
+  const r = Math.max(1, Math.round(smoothRadius));
+  const sxx = boxBlurFloat(jxx, width, height, r);
+  const sxy = boxBlurFloat(jxy, width, height, r);
+  const syy = boxBlurFloat(jyy, width, height, r);
+
+  const tx = new Float32Array(n);
+  const ty = new Float32Array(n);
+  const fRad = (fallbackAngleDeg * Math.PI) / 180;
+  const ftx = Math.cos(fRad);
+  const fty = Math.sin(fRad);
+
+  for (let p = 0; p < n; p++) {
+    const a = sxx[p];
+    const b = sxy[p];
+    const c = syy[p];
+    const diff = a - c;
+    const disc = Math.hypot(diff, 2 * b);
+    // Gradient direction = major eigenvector; tangent is 90° rotated (minor eigenvector)
+    const energy = a + c;
+    if (energy < 1e-4 || disc < 1e-5) {
+      tx[p] = ftx;
+      ty[p] = fty;
+      continue;
+    }
+    // Minor eigenvector of [[a, b], [b, c]]
+    const lambdaMin = 0.5 * (a + c - disc);
+    let vx = b;
+    let vy = lambdaMin - a;
+    if (Math.abs(vx) + Math.abs(vy) < 1e-7) {
+      vx = lambdaMin - c;
+      vy = b;
+    }
+    const len = Math.hypot(vx, vy) || 1;
+    vx /= len;
+    vy /= len;
+    // Align hemisphere with fallback angle for smooth, non-flipping flow
+    if (vx * ftx + vy * fty < 0) {
+      vx = -vx;
+      vy = -vy;
+    }
+    // Smoothly blend weak gradients toward fallback angle
+    const conf = clamp(disc / (disc + 0.02), 0, 1);
+    const bx = vx * conf + ftx * (1 - conf);
+    const by = vy * conf + fty * (1 - conf);
+    const blen = Math.hypot(bx, by) || 1;
+    tx[p] = bx / blen;
+    ty[p] = by / blen;
+  }
+
+  return { tx, ty };
+}
+
+function sampleField(field: Float32Array, width: number, height: number, x: number, y: number): number {
+  const cx = clamp(x, 0, width - 1);
+  const cy = clamp(y, 0, height - 1);
+  const x0 = Math.floor(cx);
+  const y0 = Math.floor(cy);
+  const x1 = Math.min(width - 1, x0 + 1);
+  const y1 = Math.min(height - 1, y0 + 1);
+  const fx = cx - x0;
+  const fy = cy - y0;
+  const i00 = y0 * width + x0;
+  const i10 = y0 * width + x1;
+  const i01 = y1 * width + x0;
+  const i11 = y1 * width + x1;
+  return (
+    (field[i00] * (1 - fx) + field[i10] * fx) * (1 - fy) +
+    (field[i01] * (1 - fx) + field[i11] * fx) * fy
+  );
+}
+
+function toneToStrokeWidth(
+  tone: number,
+  spacing: number,
+  minRatio: number,
+  maxRatio: number,
+  threshold = 0.04
+): number {
+  if (tone <= threshold) return 0;
+  const norm = clamp((tone - threshold) / (1 - threshold), 0, 1);
+  return spacing * (minRatio + norm * (maxRatio - minRatio));
+}
+
+/** Generate parallel / waved engraving lines along a given angle. */
+function generateParallelLines(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  params: EngravingParams,
+  angleDeg: number,
+  threshold: number,
+  pass: number,
+  widthScale = 1.0
+): VariableWidthPolyline[] {
+  const spacing = clamp(params.lineSpacing, 3, 32);
+  const rad = (angleDeg * Math.PI) / 180;
+  const dirX = Math.cos(rad);
+  const dirY = Math.sin(rad);
+  const normX = -dirY;
+  const normY = dirX;
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const diag = Math.hypot(width, height);
+  const halfSpan = diag * 0.52;
+  const stepAlong = Math.max(1.5, Math.min(3.5, spacing * 0.4));
+  const waveAmp = params.waveAmplitude;
+  const waveFreq = (params.waveFrequency * Math.PI * 2) / Math.max(32, width);
+
+  const lines: VariableWidthPolyline[] = [];
+
+  for (let v = -halfSpan; v <= halfSpan; v += spacing) {
+    let curPts: number[] = [];
+    let curWidths: number[] = [];
+
+    const flush = () => {
+      if (curPts.length >= 4) {
+        lines.push({
+          points: new Float32Array(curPts),
+          widths: new Float32Array(curWidths),
+          pass,
+        });
+      }
+      curPts = [];
+      curWidths = [];
+    };
+
+    for (let u = -halfSpan; u <= halfSpan; u += stepAlong) {
+      const waveOff = waveAmp > 0 ? Math.sin(u * waveFreq) * waveAmp : 0;
+      const x = cx + u * dirX + (v + waveOff) * normX;
+      const y = cy + u * dirY + (v + waveOff) * normY;
+
+      if (x < 0 || x >= width || y < 0 || y >= height) {
+        flush();
+        continue;
+      }
+
+      const tone = sampleField(darkness, width, height, x, y);
+      const w =
+        toneToStrokeWidth(
+          tone,
+          spacing,
+          params.minWidthRatio,
+          params.maxWidthRatio,
+          threshold
+        ) * widthScale;
+
+      if (w <= 0.15) {
+        flush();
+      } else {
+        curPts.push(x, y);
+        curWidths.push(w);
+      }
+    }
+    flush();
+  }
+
+  return lines;
+}
+
+/** Generate structure-tensor flow-field streamlines with occupancy spacing control. */
+function generateFlowHatchLines(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  params: EngravingParams,
+  tx: Float32Array,
+  ty: Float32Array,
+  orthogonal: boolean,
+  threshold: number,
+  pass: number
+): VariableWidthPolyline[] {
+  const spacing = clamp(params.lineSpacing, 3, 32);
+  const cellSize = Math.max(2, spacing * 0.78);
+  const gridW = Math.ceil(width / cellSize);
+  const gridH = Math.ceil(height / cellSize);
+  const occupied = new Uint8Array(gridW * gridH);
+
+  const isOccupied = (x: number, y: number): boolean => {
+    const gx = Math.floor(x / cellSize);
+    const gy = Math.floor(y / cellSize);
+    if (gx < 0 || gy < 0 || gx >= gridW || gy >= gridH) return true;
+    return occupied[gy * gridW + gx] !== 0;
+  };
+
+  const markOccupied = (x: number, y: number) => {
+    const gx = Math.floor(x / cellSize);
+    const gy = Math.floor(y / cellSize);
+    if (gx >= 0 && gy >= 0 && gx < gridW && gy < gridH) {
+      occupied[gy * gridW + gx] = 1;
+    }
+  };
+
+  const getVec = (x: number, y: number): [number, number] => {
+    const ix = clamp(Math.round(x), 0, width - 1);
+    const iy = clamp(Math.round(y), 0, height - 1);
+    const idx = iy * width + ix;
+    const vx = tx[idx];
+    const vy = ty[idx];
+    return orthogonal ? [-vy, vx] : [vx, vy];
+  };
+
+  const step = Math.max(1.5, Math.min(3.0, spacing * 0.35));
+  const maxSteps = Math.min(260, Math.ceil(Math.hypot(width, height) / step));
+  const lines: VariableWidthPolyline[] = [];
+
+  const traceDirection = (
+    sx: number,
+    sy: number,
+    sign: number,
+    pts: Array<[number, number, number]>
+  ) => {
+    let x = sx;
+    let y = sy;
+    let [prevVx, prevVy] = getVec(x, y);
+    prevVx *= sign;
+    prevVy *= sign;
+
+    for (let s = 0; s < maxSteps; s++) {
+      // RK2 midpoint step
+      const mx = x + prevVx * step * 0.5;
+      const my = y + prevVy * step * 0.5;
+      if (mx < 0 || mx >= width || my < 0 || my >= height) break;
+      let [mvx, mvy] = getVec(mx, my);
+      if (mvx * prevVx + mvy * prevVy < 0) {
+        mvx = -mvx;
+        mvy = -mvy;
+      }
+      const nx = x + mvx * step;
+      const ny = y + mvy * step;
+      if (nx < 0 || nx >= width || ny < 0 || ny >= height) break;
+
+      const tone = sampleField(darkness, width, height, nx, ny);
+      const w = toneToStrokeWidth(
+        tone,
+        spacing,
+        params.minWidthRatio,
+        params.maxWidthRatio,
+        threshold
+      );
+      if (w <= 0.15) break;
+
+      // Stop if running into a different streamline's cell (allow staying in same cell briefly)
+      const prevCell = Math.floor(y / cellSize) * gridW + Math.floor(x / cellSize);
+      const nextCell = Math.floor(ny / cellSize) * gridW + Math.floor(nx / cellSize);
+      if (nextCell !== prevCell && isOccupied(nx, ny)) break;
+
+      pts.push([nx, ny, w]);
+      x = nx;
+      y = ny;
+      prevVx = mvx;
+      prevVy = mvy;
+    }
+  };
+
+  const seedStep = Math.max(3, Math.round(spacing * 0.95));
+  for (let sy = Math.floor(seedStep * 0.5); sy < height; sy += seedStep) {
+    for (let sx = Math.floor(seedStep * 0.5); sx < width; sx += seedStep) {
+      if (isOccupied(sx, sy)) continue;
+      const seedTone = sampleField(darkness, width, height, sx, sy);
+      const seedW = toneToStrokeWidth(
+        seedTone,
+        spacing,
+        params.minWidthRatio,
+        params.maxWidthRatio,
+        threshold
+      );
+      if (seedW <= 0.15) continue;
+
+      const backward: Array<[number, number, number]> = [];
+      const forward: Array<[number, number, number]> = [];
+      traceDirection(sx, sy, -1, backward);
+      traceDirection(sx, sy, 1, forward);
+
+      backward.reverse();
+      const full: Array<[number, number, number]> = [...backward, [sx, sy, seedW], ...forward];
+      if (full.length < 3) continue;
+
+      const ptsArr = new Float32Array(full.length * 2);
+      const wArr = new Float32Array(full.length);
+      for (let i = 0; i < full.length; i++) {
+        ptsArr[i * 2] = full[i][0];
+        ptsArr[i * 2 + 1] = full[i][1];
+        wArr[i] = full[i][2] * (orthogonal ? 0.78 : 1.0);
+        markOccupied(full[i][0], full[i][1]);
+      }
+      lines.push({ points: ptsArr, widths: wArr, pass });
+    }
+  }
+
+  return lines;
+}
+
+/** Generate concentric rings or continuous Archimedean spiral engraving. */
+function generateConcentricLines(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  params: EngravingParams
+): VariableWidthPolyline[] {
+  const spacing = clamp(params.lineSpacing, 3, 32);
+  const cx = clamp(params.focusX, 0, 1) * width;
+  const cy = clamp(params.focusY, 0, 1) * height;
+  const maxR = Math.max(
+    Math.hypot(cx, cy),
+    Math.hypot(width - cx, cy),
+    Math.hypot(cx, height - cy),
+    Math.hypot(width - cx, height - cy)
+  );
+  const lines: VariableWidthPolyline[] = [];
+  const arcStep = Math.max(2, spacing * 0.35);
+
+  if (params.spiralMode) {
+    let curPts: number[] = [];
+    let curWidths: number[] = [];
+    const flush = () => {
+      if (curPts.length >= 4) {
+        lines.push({
+          points: new Float32Array(curPts),
+          widths: new Float32Array(curWidths),
+          pass: 0,
+        });
+      }
+      curPts = [];
+      curWidths = [];
+    };
+
+    let theta = 0;
+    const b = spacing / (Math.PI * 2);
+    while (b * theta <= maxR) {
+      const r = Math.max(spacing * 0.5, b * theta);
+      const x = cx + Math.cos(theta) * r;
+      const y = cy + Math.sin(theta) * r;
+      if (x >= 0 && x < width && y >= 0 && y < height) {
+        const tone = sampleField(darkness, width, height, x, y);
+        const w = toneToStrokeWidth(tone, spacing, params.minWidthRatio, params.maxWidthRatio, 0.04);
+        if (w > 0.15) {
+          curPts.push(x, y);
+          curWidths.push(w);
+        } else {
+          flush();
+        }
+      } else {
+        flush();
+      }
+      theta += arcStep / Math.max(spacing * 0.5, r);
+    }
+    flush();
+    return lines;
+  }
+
+  for (let r = spacing * 0.6; r <= maxR; r += spacing) {
+    const circumference = Math.PI * 2 * r;
+    const steps = Math.max(18, Math.ceil(circumference / arcStep));
+    let curPts: number[] = [];
+    let curWidths: number[] = [];
+
+    const flush = () => {
+      if (curPts.length >= 4) {
+        lines.push({
+          points: new Float32Array(curPts),
+          widths: new Float32Array(curWidths),
+          pass: 0,
+        });
+      }
+      curPts = [];
+      curWidths = [];
+    };
+
+    for (let s = 0; s <= steps; s++) {
+      const theta = (s / steps) * Math.PI * 2;
+      const x = cx + Math.cos(theta) * r;
+      const y = cy + Math.sin(theta) * r;
+      if (x < 0 || x >= width || y < 0 || y >= height) {
+        flush();
+        continue;
+      }
+      const tone = sampleField(darkness, width, height, x, y);
+      const w = toneToStrokeWidth(tone, spacing, params.minWidthRatio, params.maxWidthRatio, 0.04);
+      if (w <= 0.15) {
+        flush();
+      } else {
+        curPts.push(x, y);
+        curWidths.push(w);
+      }
+    }
+    flush();
+  }
+
+  return lines;
+}
+
+/** Generate density-weighted stippling with fast centroidal relaxation. */
+function generateStipples(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  params: EngravingParams
+): StipplePoint[] {
+  const spacing = clamp(params.lineSpacing, 3, 32);
+  const stipples: StipplePoint[] = [];
+  const half = spacing * 0.5;
+
+  for (let gy = 0; gy < height; gy += spacing) {
+    for (let gx = 0; gx < width; gx += spacing) {
+      // Compute darkness-weighted centroid inside the cell (1-step local Lloyd relaxation)
+      const x0 = Math.floor(gx);
+      const y0 = Math.floor(gy);
+      const x1 = Math.min(width, Math.ceil(gx + spacing));
+      const y1 = Math.min(height, Math.ceil(gy + spacing));
+
+      let sumW = 0;
+      let sumX = 0;
+      let sumY = 0;
+      let count = 0;
+      for (let y = y0; y < y1; y++) {
+        const row = y * width;
+        for (let x = x0; x < x1; x++) {
+          const d = darkness[row + x];
+          sumW += d;
+          sumX += x * d;
+          sumY += y * d;
+          count++;
+        }
+      }
+      const avgTone = count > 0 ? sumW / count : 0;
+      if (avgTone <= 0.05) continue;
+
+      const jx = (hash01(x0, y0, 11) - 0.5) * spacing * 0.35;
+      const jy = (hash01(x0, y0, 29) - 0.5) * spacing * 0.35;
+      const cx = sumW > 1e-4 ? clamp(sumX / sumW + jx * 0.4, 0, width - 1) : gx + half + jx;
+      const cy = sumW > 1e-4 ? clamp(sumY / sumW + jy * 0.4, 0, height - 1) : gy + half + jy;
+
+      const r =
+        0.5 *
+        spacing *
+        (params.minWidthRatio + Math.sqrt(avgTone) * (params.maxWidthRatio - params.minWidthRatio));
+      if (r >= 0.4) {
+        stipples.push({ x: cx, y: cy, r });
+      }
+    }
+  }
+
+  return stipples;
+}
+
+/** Rasterize polylines & stipples into an exact 1-bit ink mask (0 or 255). */
+function rasterizeEngravingMask(
+  width: number,
+  height: number,
+  polylines: VariableWidthPolyline[],
+  stipples: StipplePoint[]
+): Uint8Array {
+  const mask = new Uint8Array(width * height);
+
+  const stampDisc = (cx: number, cy: number, radius: number) => {
+    if (radius <= 0.15) return;
+    const rCeil = Math.ceil(radius);
+    const rSq = radius * radius;
+    const x0 = Math.max(0, Math.floor(cx - rCeil));
+    const x1 = Math.min(width - 1, Math.ceil(cx + rCeil));
+    const y0 = Math.max(0, Math.floor(cy - rCeil));
+    const y1 = Math.min(height - 1, Math.ceil(cy + rCeil));
+    for (let y = y0; y <= y1; y++) {
+      const dy = y - cy;
+      const dySq = dy * dy;
+      const row = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const dx = x - cx;
+        if (dx * dx + dySq <= rSq) {
+          mask[row + x] = 255;
+        }
+      }
+    }
+  };
+
+  for (let i = 0; i < polylines.length; i++) {
+    const pl = polylines[i];
+    const pts = pl.points;
+    const ws = pl.widths;
+    const nPts = ws.length;
+    for (let k = 0; k < nPts - 1; k++) {
+      const x0 = pts[k * 2];
+      const y0 = pts[k * 2 + 1];
+      const x1 = pts[(k + 1) * 2];
+      const y1 = pts[(k + 1) * 2 + 1];
+      const r0 = ws[k] * 0.5;
+      const r1 = ws[k + 1] * 0.5;
+      const dist = Math.hypot(x1 - x0, y1 - y0);
+      const steps = Math.max(1, Math.ceil(dist / Math.max(0.6, Math.min(r0, r1) * 0.75 + 0.5)));
+      for (let s = 0; s <= steps; s++) {
+        const t = s / steps;
+        stampDisc(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, r0 + (r1 - r0) * t);
+      }
+    }
+  }
+
+  for (let i = 0; i < stipples.length; i++) {
+    const st = stipples[i];
+    stampDisc(st.x, st.y, st.r);
+  }
+
+  return mask;
+}
+
+/**
+ * Exact Felzenszwalb-Huttenlocher 1D squared Euclidean distance transform in O(n).
+ * Given `f[0..n-1]`, writes `d[q] = min_p ((q - p)^2 + f[p])`.
+ */
+function edt1d(
+  f: Float32Array,
+  n: number,
+  out: Float32Array,
+  v: Int32Array,
+  z: Float32Array
+): void {
+  let k = 0;
+  v[0] = 0;
+  z[0] = -Infinity;
+  z[1] = Infinity;
+
+  for (let q = 1; q < n; q++) {
+    let s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    while (s <= z[k]) {
+      k--;
+      s = ((f[q] + q * q) - (f[v[k]] + v[k] * v[k])) / (2 * q - 2 * v[k]);
+    }
+    k++;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = Infinity;
+  }
+
+  k = 0;
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1] < q) k++;
+    const diff = q - v[k];
+    out[q] = diff * diff + f[v[k]];
+  }
+}
+
+/**
+ * Exact 2D squared Euclidean distance transform to the nearest ZERO pixel in `binaryMask`.
+ */
+export function computeSquaredDistanceTransform(
+  binaryMask: Uint8Array,
+  width: number,
+  height: number
+): Float32Array {
+  const INF = 1e12;
+  const n = width * height;
+  const tmp = new Float32Array(n);
+  const dst = new Float32Array(n);
+  const maxDim = Math.max(width, height);
+  const f = new Float32Array(maxDim);
+  const d = new Float32Array(maxDim);
+  const v = new Int32Array(maxDim);
+  const z = new Float32Array(maxDim + 1);
+
+  // Transform columns
+  for (let x = 0; x < width; x++) {
+    for (let y = 0; y < height; y++) {
+      f[y] = binaryMask[y * width + x] > 127 ? INF : 0;
+    }
+    edt1d(f, height, d, v, z);
+    for (let y = 0; y < height; y++) {
+      tmp[y * width + x] = d[y];
+    }
+  }
+
+  // Transform rows
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      f[x] = tmp[row + x];
+    }
+    edt1d(f, width, d, v, z);
+    for (let x = 0; x < width; x++) {
+      dst[row + x] = d[x];
+    }
+  }
+
+  return dst;
+}
+
+/**
+ * Morphological opening preflight via exact Euclidean distance transform.
+ * Identifies every raised ink ridge or island narrower than `minBridgeMm` at `printWidthIn`.
+ */
+export function computeThinRidgePreflight(
+  inkMask: Uint8Array,
+  width: number,
+  height: number,
+  printWidthIn: number,
+  medium: CarvingMediumId
+): { fragileMask: Uint8Array; preflight: FragilityPreflight } {
+  const preset = CARVING_MEDIUM_PRESETS[medium] ?? CARVING_MEDIUM_PRESETS['battleship-lino'];
+  const physicalWidthMm = Math.max(10, printWidthIn * 25.4);
+  const physicalHeightMm = width > 0 ? physicalWidthMm * (height / width) : physicalWidthMm;
+  const pxPerMm = width > 0 ? width / physicalWidthMm : 1;
+  const minBridgePx = preset.minBridgeMm * pxPerMm;
+  const minRadiusPx = minBridgePx * 0.5;
+  const minRadiusSq = minRadiusPx * minRadiusPx;
+
+  const n = width * height;
+  const fragileMask = new Uint8Array(n);
+
+  let inkPixels = 0;
+  for (let p = 0; p < n; p++) {
+    if (inkMask[p] > 127) inkPixels++;
+  }
+
+  if (inkPixels === 0 || minRadiusPx < 0.75) {
+    return {
+      fragileMask,
+      preflight: {
+        medium: preset.id,
+        minBridgeMm: preset.minBridgeMm,
+        minBridgePx,
+        pxPerMm,
+        physicalWidthMm: Math.round(physicalWidthMm * 10) / 10,
+        physicalHeightMm: Math.round(physicalHeightMm * 10) / 10,
+        inkCoveragePct: n > 0 ? Math.round((inkPixels / n) * 1000) / 10 : 0,
+        fragilePixelCount: 0,
+        fragileSharePct: 0,
+        estimatedMinFeatureMm: preset.minBridgeMm,
+        status: 'safe',
+      },
+    };
+  }
+
+  // Step 1: Distance from ink pixels to nearest background pixel -> erosion mask (d^2 >= r^2)
+  const distToBgSq = computeSquaredDistanceTransform(inkMask, width, height);
+  const erodedInverted = new Uint8Array(n); // 0 = survived erosion, 255 = did not survive
+  let minCoreDistSq = Infinity;
+  for (let p = 0; p < n; p++) {
+    if (inkMask[p] > 127) {
+      const dSq = distToBgSq[p];
+      if (dSq >= minRadiusSq) {
+        erodedInverted[p] = 0; // core pixel
+      } else {
+        erodedInverted[p] = 255;
+      }
+      if (dSq > 0 && dSq < minCoreDistSq) minCoreDistSq = dSq;
+    } else {
+      erodedInverted[p] = 255;
+    }
+  }
+
+  // Step 2: Distance from every pixel to nearest surviving core pixel -> dilation (d^2 <= r^2)
+  const distToCoreSq = computeSquaredDistanceTransform(erodedInverted, width, height);
+
+  let fragileCount = 0;
+  let maxThinLocalRadiusSq = 0;
+  let minThinPeakSq = Infinity;
+
+  for (let p = 0; p < n; p++) {
+    if (inkMask[p] > 127 && distToCoreSq[p] > minRadiusSq * 1.04) {
+      fragileMask[p] = 255;
+      fragileCount++;
+      const dSq = distToBgSq[p];
+      if (dSq > maxThinLocalRadiusSq) maxThinLocalRadiusSq = dSq;
+      if (dSq > 0 && dSq < minThinPeakSq) minThinPeakSq = dSq;
+    }
+  }
+
+  const fragileSharePct = inkPixels > 0 ? Math.round((fragileCount / inkPixels) * 1000) / 10 : 0;
+  const estimatedMinFeatureMm =
+    fragileCount > 0
+      ? Math.round(((Math.sqrt(Math.max(0.25, maxThinLocalRadiusSq)) * 2) / pxPerMm) * 100) / 100
+      : preset.minBridgeMm;
+
+  const status: FragilityPreflight['status'] =
+    fragileSharePct >= 15 ? 'fragile' : fragileSharePct >= 4 ? 'caution' : 'safe';
+
+  return {
+    fragileMask,
+    preflight: {
+      medium: preset.id,
+      minBridgeMm: preset.minBridgeMm,
+      minBridgePx: Math.round(minBridgePx * 100) / 100,
+      pxPerMm: Math.round(pxPerMm * 100) / 100,
+      physicalWidthMm: Math.round(physicalWidthMm * 10) / 10,
+      physicalHeightMm: Math.round(physicalHeightMm * 10) / 10,
+      inkCoveragePct: n > 0 ? Math.round((inkPixels / n) * 1000) / 10 : 0,
+      fragilePixelCount: fragileCount,
+      fragileSharePct,
+      estimatedMinFeatureMm,
+      status,
+    },
+  };
+}
+
+/** Main entry point: compute engraving strokes/stipples, 1-bit mask, and mm fragility preflight. */
+export function generateEngraving(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: EngravingParams
+): EngravingResult {
+  const safeW = Math.max(0, Math.floor(width));
+  const safeH = Math.max(0, Math.floor(height));
+
+  if (safeW === 0 || safeH === 0) {
+    const empty = new Uint8Array(0);
+    return {
+      width: safeW,
+      height: safeH,
+      pattern: params.pattern,
+      polylines: [],
+      stipples: [],
+      inkMask: empty,
+      fragileMask: empty,
+      preflight: computeThinRidgePreflight(empty, 0, 0, params.printWidthIn, params.medium).preflight,
+      strokeCount: 0,
+    };
+  }
+
+  const darkness = buildDarknessField(
+    rgba,
+    safeW,
+    safeH,
+    params.contrast,
+    params.gamma,
+    params.invertTone
+  );
+
+  let polylines: VariableWidthPolyline[] = [];
+  let stipples: StipplePoint[] = [];
+
+  if (params.pattern === 'flow-hatch') {
+    const { tx, ty } = computeTangentField(
+      darkness,
+      safeW,
+      safeH,
+      params.flowSmoothRadius,
+      params.angleDeg
+    );
+    polylines = generateFlowHatchLines(darkness, safeW, safeH, params, tx, ty, false, 0.05, 0);
+    if (params.enableSecondaryPass) {
+      const secondary = generateFlowHatchLines(
+        darkness,
+        safeW,
+        safeH,
+        params,
+        tx,
+        ty,
+        true,
+        params.crossHatchThreshold,
+        1
+      );
+      polylines = polylines.concat(secondary);
+    }
+  } else if (params.pattern === 'parallel') {
+    polylines = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.04, 0, 1.0);
+  } else if (params.pattern === 'crosshatch') {
+    const p0 = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.05, 0, 0.9);
+    const p1 = generateParallelLines(
+      darkness,
+      safeW,
+      safeH,
+      params,
+      (params.angleDeg + 60) % 180,
+      params.crossHatchThreshold,
+      1,
+      0.78
+    );
+    polylines = p0.concat(p1);
+    if (params.enableSecondaryPass) {
+      const p2 = generateParallelLines(
+        darkness,
+        safeW,
+        safeH,
+        params,
+        (params.angleDeg + 120) % 180,
+        Math.min(0.92, params.crossHatchThreshold + 0.18),
+        2,
+        0.65
+      );
+      polylines = polylines.concat(p2);
+    }
+  } else if (params.pattern === 'concentric') {
+    polylines = generateConcentricLines(darkness, safeW, safeH, params);
+  } else if (params.pattern === 'stipple') {
+    stipples = generateStipples(darkness, safeW, safeH, params);
+  }
+
+  const inkMask = rasterizeEngravingMask(safeW, safeH, polylines, stipples);
+  const { fragileMask, preflight } = computeThinRidgePreflight(
+    inkMask,
+    safeW,
+    safeH,
+    params.printWidthIn,
+    params.medium
+  );
+
+  return {
+    width: safeW,
+    height: safeH,
+    pattern: params.pattern,
+    polylines,
+    stipples,
+    inkMask,
+    fragileMask,
+    preflight,
+    strokeCount: polylines.length + stipples.length,
+  };
+}
+
+/** Render preview RGBA buffer with ink/paper colors and optional crimson fragility overlay. */
+export function renderEngravingPreviewRgba(
+  result: EngravingResult,
+  inkHex: string,
+  paperHex: string,
+  showFragilityOverlay: boolean
+): Uint8ClampedArray {
+  const { width, height, inkMask, fragileMask } = result;
+  const n = width * height;
+  const out = new Uint8ClampedArray(n * 4);
+  const ink = hexToRgb(inkHex);
+  const paper = hexToRgb(paperHex);
+
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    if (showFragilityOverlay && fragileMask[p] > 127) {
+      out[i] = 225;
+      out[i + 1] = 29;
+      out[i + 2] = 72;
+      out[i + 3] = 255;
+    } else if (inkMask[p] > 127) {
+      out[i] = ink.r;
+      out[i + 1] = ink.g;
+      out[i + 2] = ink.b;
+      out[i + 3] = 255;
+    } else {
+      out[i] = paper.r;
+      out[i + 1] = paper.g;
+      out[i + 2] = paper.b;
+      out[i + 3] = 255;
+    }
+  }
+  return out;
+}
+
+/**
+ * Export clean physical-mm Vector SVG (exact variable-width ribbons / circles)
+ * suitable for laser cutters, pen plotters, Cricut, or CNC toolpath import.
+ */
+export function buildEngravingSvg(
+  result: EngravingResult,
+  options: {
+    inkHex: string;
+    paperHex: string;
+    includeBackground: boolean;
+    mirrored: boolean;
+    physicalWidthMm: number;
+  }
+): string {
+  const { width, height, polylines, stipples } = result;
+  if (width === 0 || height === 0) {
+    return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"></svg>';
+  }
+  const mmPerPx = options.physicalWidthMm / width;
+  const physicalHeightMm = height * mmPerPx;
+  const fmt = (v: number) => (Math.round(v * 100) / 100).toString();
+  const mapX = (x: number) => (options.mirrored ? (width - x) * mmPerPx : x * mmPerPx);
+  const mapY = (y: number) => y * mmPerPx;
+
+  const parts: string[] = [];
+  parts.push(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${fmt(options.physicalWidthMm)}mm" height="${fmt(
+      physicalHeightMm
+    )}mm" viewBox="0 0 ${fmt(options.physicalWidthMm)} ${fmt(physicalHeightMm)}">`
+  );
+
+  if (options.includeBackground) {
+    parts.push(
+      `  <rect x="0" y="0" width="${fmt(options.physicalWidthMm)}" height="${fmt(
+        physicalHeightMm
+      )}" fill="${options.paperHex}" />`
+    );
+  }
+
+  if (polylines.length > 0) {
+    // Emit variable-width tapered filled ribbons so laser/plotter/vector apps preserve exact width modulation
+    parts.push(`  <g fill="${options.inkHex}" stroke="none">`);
+    for (let i = 0; i < polylines.length; i++) {
+      const pl = polylines[i];
+      const pts = pl.points;
+      const ws = pl.widths;
+      const nPts = ws.length;
+      if (nPts < 2) continue;
+
+      const leftSide: string[] = [];
+      const rightSide: string[] = [];
+
+      for (let k = 0; k < nPts; k++) {
+        const px = mapX(pts[k * 2]);
+        const py = mapY(pts[k * 2 + 1]);
+        const prevIdx = Math.max(0, k - 1);
+        const nextIdx = Math.min(nPts - 1, k + 1);
+        const dx = mapX(pts[nextIdx * 2]) - mapX(pts[prevIdx * 2]);
+        const dy = mapY(pts[nextIdx * 2 + 1]) - mapY(pts[prevIdx * 2 + 1]);
+        const len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len;
+        const ny = dx / len;
+        const halfW = Math.max(0.05, ws[k] * mmPerPx * 0.5);
+        leftSide.push(`${fmt(px + nx * halfW)},${fmt(py + ny * halfW)}`);
+        rightSide.push(`${fmt(px - nx * halfW)},${fmt(py - ny * halfW)}`);
+      }
+      rightSide.reverse();
+      const d = `M ${leftSide[0]} L ${leftSide.slice(1).join(' ')} L ${rightSide.join(' ')} Z`;
+      parts.push(`    <path d="${d}" />`);
+    }
+    parts.push('  </g>');
+  }
+
+  if (stipples.length > 0) {
+    parts.push(`  <g fill="${options.inkHex}" stroke="none">`);
+    for (let i = 0; i < stipples.length; i++) {
+      const st = stipples[i];
+      parts.push(
+        `    <circle cx="${fmt(mapX(st.x))}" cy="${fmt(mapY(st.y))}" r="${fmt(
+          Math.max(0.05, st.r * mmPerPx)
+        )}" />`
+      );
+    }
+    parts.push('  </g>');
+  }
+
+  parts.push('</svg>');
+  return parts.join('\n');
+}
