@@ -35,7 +35,7 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
-    <HeadFonts />
+    <HeadFonts includeHandwriting />
     <title>Jacob Brook — Relief Printmaker</title>
     <meta 
       name="description" 
@@ -54,7 +54,7 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
             <span class="text-xs uppercase tracking-widest font-semibold text-paper-accent dark:text-carbon-accent font-mono">
               Jacob Brook &middot; Relief Printmaker, Brooklyn NY
             </span>
-            <ActiveExhibitionBadge client:load variant="prints-eyebrow" />
+            <ActiveExhibitionBadge client:idle variant="prints-eyebrow" />
           </div>
           <h1 class="font-serif text-3xl sm:text-4xl lg:text-5xl font-extrabold leading-[1.12] tracking-tight text-balance text-paper-text dark:text-carbon-text mt-3 max-w-3xl">
             One linoleum block, carved away one color at a time.
@@ -66,7 +66,7 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
 
         <div class="shrink-0">
           <ContactFormModal
-            client:load
+            client:idle
             sourceSubdomain="print"
             triggerButtonText="Studio Inquiries"
             triggerButtonClassName="px-4 py-2.5 border border-paper-text/70 dark:border-carbon-text/70 hover:bg-paper-text hover:text-paper-bg dark:hover:bg-carbon-text dark:hover:text-carbon-bg text-paper-text dark:text-carbon-text font-mono text-xs tracking-wider uppercase transition-colors flex items-center gap-2 whitespace-nowrap cursor-pointer"
@@ -75,7 +75,7 @@ const { inProductionPrint } = partitionPotentialPrints(potentialPrints);
       </section>
 
       <!-- Understated Studio Studies & Voting Accordion -->
-      <PotentialPrintsAccordion client:load initialPrints={potentialPrints} />
+      <PotentialPrintsAccordion client:idle initialPrints={potentialPrints} />
 
       <!-- Published Artwork Progressive Feed (with in-progress print included seamlessly) -->
       <ArtworkGalleryFeed client:load artworks={artworks} inProductionPrint={inProductionPrint} />
