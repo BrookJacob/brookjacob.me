@@ -26,8 +26,8 @@ export const StudioShortcutsDialog: FC<StudioShortcutsDialogProps> = ({
 }) => (
   <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
-      <Dialog.Overlay className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs" />
-      <Dialog.Content className="fixed top-1/2 left-1/2 z-50 -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] max-w-md max-h-[80dvh] flex flex-col rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xl overflow-hidden focus:outline-none">
+      <Dialog.Overlay className="fixed inset-0 z-[110] bg-black/50 backdrop-blur-xs" />
+      <Dialog.Content className="fixed top-1/2 left-1/2 z-[120] -translate-x-1/2 -translate-y-1/2 w-[calc(100vw-2rem)] max-w-md max-h-[80dvh] flex flex-col rounded-2xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xl overflow-hidden overscroll-contain focus:outline-none">
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-paper-border dark:border-carbon-border">
           <div>
             <Dialog.Title className="font-serif text-base font-bold m-0">
