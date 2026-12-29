@@ -14,6 +14,7 @@ import {
   CHANNEL_META,
   CLASSIC_ANGLES_CMYK,
   CLASSIC_ANGLES_RGB,
+  CLASSIC_ANGLES_SPOT,
   DEFAULT_SUBSTRATE_CMYK,
   DEFAULT_SUBSTRATE_RGB,
   HALFTONE_LIMITS,
@@ -34,15 +35,17 @@ import {
   type PlatePolarity,
   type PreflightStats,
 } from '../../lib/rgbDotMatrix';
+import { useInkLibrary } from '../../hooks/useInkLibrary';
 import {
+  STUDIO_SEG_ITEM_CLS as SEG_ITEM_CLS,
+  STUDIO_SELECT_CLS as SELECT_CLS,
   SliderField,
+  StudioArtworkSourcePanel,
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
   StudioRecipePicker,
   StudioSection,
-  GooglePhotosImportButton,
-  IconUpload,
   type BoilerplateStudioMode,
   type PreflightMetric,
   type PreflightWarning,
@@ -58,6 +61,7 @@ export interface DotMatrixInspectorProps {
   platePolarity: PlatePolarity;
   selectedPreset: string;
   selectedPresetLabel: string;
+  imageTransformsSummary: string | null;
   maxDimension: number;
   nativeSize: { width: number; height: number };
   workingSize: { width: number; height: number };
@@ -70,15 +74,12 @@ export interface DotMatrixInspectorProps {
   onMaxDimensionChange: (maxDim: number) => void;
   onUploadClick: () => void;
   onSelectFile: (file: File) => void;
+  onOpenImageEditor: () => void;
+  onResetImageTransforms: () => void;
   onImportError?: (message: string) => void;
   onOpenExport: () => void;
 }
 
-const SELECT_CLS =
-  'w-full min-h-[34px] text-xs px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-medium cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-paper-accent dark:focus-visible:ring-carbon-accent';
-
-const SEG_ITEM_CLS =
-  'min-h-[28px] px-2 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs';
 
 export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   isCompact,
@@ -88,6 +89,7 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   platePolarity,
   selectedPreset,
   selectedPresetLabel,
+  imageTransformsSummary,
   maxDimension,
   nativeSize,
   workingSize,
@@ -100,11 +102,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   onMaxDimensionChange,
   onUploadClick,
   onSelectFile,
+  onOpenImageEditor,
+  onResetImageTransforms,
   onImportError,
   onOpenExport,
 }) => {
-  const presetId = useId();
-  const simplePresetId = useId();
   const blendSelectId = useId();
   const meshSelectId = useId();
   const printWidthId = useId();
@@ -112,6 +114,7 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   const underbaseCheckId = useId();
   const overlapCheckId = useId();
   const alphaCheckId = useId();
+  const inkLib = useInkLibrary();
 
   const maxCap = getMaxRadiusCap(params.gridSpacing, params.allowOverlap);
   const minSep = getMinIntraCellSeparation(
@@ -122,10 +125,20 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   const willOverlap = params.maxRadius * 2 > minSep + 0.01;
   const meshInfo = MESH_PRESETS[params.meshCount];
   const colorBadge =
-    params.colorModel === 'cmyk' ? 'CMYK' : params.whiteUnderbase ? 'RGB+W' : 'RGB';
+    params.colorModel === 'cmyk'
+      ? 'CMYK'
+      : params.colorModel === 'spot'
+      ? (params.spotCount ?? 2) === 3
+        ? 'Tritone'
+        : 'Duotone'
+      : params.whiteUnderbase
+      ? 'RGB+W'
+      : 'RGB';
   const placementBadge =
     params.placementMode === 'angled-grid'
       ? 'Angled'
+      : params.placementMode === 'fm-stochastic'
+      ? 'FM'
       : params.placementMode === 'subsample'
       ? 'Sub'
       : 'Tri';
@@ -182,12 +195,16 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
     if (nextModel === params.colorModel) return;
     onParamsChange({
       colorModel: nextModel,
-      substrateHex: nextModel === 'cmyk' ? DEFAULT_SUBSTRATE_CMYK : DEFAULT_SUBSTRATE_RGB,
+      substrateHex: nextModel === 'rgb' ? DEFAULT_SUBSTRATE_RGB : DEFAULT_SUBSTRATE_CMYK,
       angles: {
         ...params.angles,
-        ...(nextModel === 'cmyk' ? CLASSIC_ANGLES_CMYK : CLASSIC_ANGLES_RGB),
+        ...(nextModel === 'cmyk'
+          ? CLASSIC_ANGLES_CMYK
+          : nextModel === 'spot'
+          ? CLASSIC_ANGLES_SPOT
+          : CLASSIC_ANGLES_RGB),
       },
-      placementMode: nextModel === 'cmyk' ? 'angled-grid' : params.placementMode,
+      placementMode: nextModel === 'cmyk' || nextModel === 'spot' ? 'angled-grid' : params.placementMode,
     });
   };
 
@@ -195,7 +212,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
     onParamsChange({
       angles: {
         ...params.angles,
-        ...(params.colorModel === 'cmyk' ? CLASSIC_ANGLES_CMYK : CLASSIC_ANGLES_RGB),
+        ...(params.colorModel === 'cmyk'
+          ? CLASSIC_ANGLES_CMYK
+          : params.colorModel === 'spot'
+          ? CLASSIC_ANGLES_SPOT
+          : CLASSIC_ANGLES_RGB),
       },
     });
   };
@@ -203,43 +224,34 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   const editableChannels: ChannelKey[] =
     params.colorModel === 'cmyk'
       ? ['c', 'm', 'y', 'k']
+      : params.colorModel === 'spot'
+      ? (params.spotCount ?? 2) === 3
+        ? ['s1', 's2', 's3']
+        : ['s1', 's2']
       : params.whiteUnderbase
       ? ['r', 'g', 'b', 'w']
       : ['r', 'g', 'b'];
+
+  const artworkPanel = (
+    <StudioArtworkSourcePanel
+      selectedPreset={selectedPreset}
+      onPresetChange={onPresetChange}
+      onUploadClick={onUploadClick}
+      onSelectFile={onSelectFile}
+      onImportError={onImportError}
+      imageTransformsSummary={imageTransformsSummary}
+      onOpenImageEditor={onOpenImageEditor}
+      onResetImageTransforms={onResetImageTransforms}
+    />
+  );
 
   const panelBody =
     studioMode === 'simple' ? (
       <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
         {/* Source */}
         <div className="space-y-2">
-          <label htmlFor={simplePresetId} className="text-xs font-medium block">
-            Artwork
-          </label>
-          <div className="flex items-center gap-2">
-            <select
-              id={simplePresetId}
-              value={selectedPreset === 'custom' ? 'sunset' : selectedPreset}
-              onChange={(e) => onPresetChange(e.target.value)}
-              className={SELECT_CLS}
-            >
-              <option value="sunset">Mountain Sunset</option>
-              <option value="wave">Ocean Wave</option>
-              <option value="forest">Foggy Pine Forest</option>
-            </select>
-            <button
-              type="button"
-              onClick={onUploadClick}
-              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/25 text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
-            >
-              <IconUpload className="w-3.5 h-3.5" />
-              Upload
-            </button>
-          </div>
-          <GooglePhotosImportButton
-            maxDim={4096}
-            onSelectFile={onSelectFile}
-            onError={onImportError}
-          />
+          <span className="text-xs font-medium block">Artwork</span>
+          {artworkPanel}
           <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
             Drag &amp; drop onto canvas or press <kbd className="font-mono">Ctrl+V</kbd> to paste.
           </p>
@@ -300,35 +312,8 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
         defaultValue={['source', 'recipes', 'color', 'halftone', 'mesh', 'plates']}
         className="flex-1 min-h-0 overflow-y-auto"
       >
-        <StudioSection value="source" title="Image" badge={selectedPresetLabel}>
-          <div className="flex items-center gap-2">
-            <label htmlFor={presetId} className="sr-only">
-              Sample Preset
-            </label>
-            <select
-              id={presetId}
-              value={selectedPreset === 'custom' ? 'sunset' : selectedPreset}
-              onChange={(e) => onPresetChange(e.target.value)}
-              className={SELECT_CLS}
-            >
-              <option value="sunset">Mountain Sunset</option>
-              <option value="wave">Ocean Wave</option>
-              <option value="forest">Foggy Pine Forest</option>
-            </select>
-            <button
-              type="button"
-              onClick={onUploadClick}
-              className="min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/25 text-xs font-semibold whitespace-nowrap cursor-pointer shrink-0"
-            >
-              <IconUpload className="w-3.5 h-3.5" />
-              Upload
-            </button>
-          </div>
-          <GooglePhotosImportButton
-            maxDim={4096}
-            onSelectFile={onSelectFile}
-            onError={onImportError}
-          />
+        <StudioSection value="source" title="Image" badge={imageTransformsSummary ?? selectedPresetLabel}>
+          {artworkPanel}
           <SliderField
             label="Working Max Size"
             value={maxDimension}
@@ -360,18 +345,74 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             type="single"
             value={params.colorModel}
             onValueChange={(next) => {
-              if (next === 'cmyk' || next === 'rgb') handleModelSwitch(next);
+              if (next === 'cmyk' || next === 'rgb' || next === 'spot') handleModelSwitch(next);
             }}
             aria-label="Separation color model"
-            className="grid grid-cols-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
           >
             <ToggleGroup.Item value="cmyk" className={SEG_ITEM_CLS}>
-              CMYK (Light Stock)
+              CMYK
             </ToggleGroup.Item>
             <ToggleGroup.Item value="rgb" className={SEG_ITEM_CLS}>
-              RGB (Dark Stock)
+              RGB
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="spot" className={SEG_ITEM_CLS}>
+              Spot Inks
             </ToggleGroup.Item>
           </ToggleGroup.Root>
+
+          {params.colorModel === 'spot' && (
+            <div className="space-y-2 p-2.5 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 bg-paper-border/10 dark:bg-carbon-border/15">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium">Spot Channels</span>
+                <ToggleGroup.Root
+                  type="single"
+                  value={String(params.spotCount ?? 2)}
+                  onValueChange={(v) => {
+                    if (v === '2' || v === '3') onParamsChange({ spotCount: Number(v) as 2 | 3 });
+                  }}
+                  className="inline-flex rounded-md border border-paper-border dark:border-carbon-border p-0.5"
+                >
+                  <ToggleGroup.Item value="2" className="px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer data-[state=on]:bg-paper-text data-[state=on]:text-paper-bg dark:data-[state=on]:bg-carbon-text dark:data-[state=on]:text-carbon-bg">
+                    Duotone (2)
+                  </ToggleGroup.Item>
+                  <ToggleGroup.Item value="3" className="px-2 py-0.5 rounded text-[11px] font-semibold cursor-pointer data-[state=on]:bg-paper-text data-[state=on]:text-paper-bg dark:data-[state=on]:bg-carbon-text dark:data-[state=on]:text-carbon-bg">
+                    Tritone (3)
+                  </ToggleGroup.Item>
+                </ToggleGroup.Root>
+              </div>
+              {inkLib.pigmentInks.length > 0 && (
+                <div className="space-y-1">
+                  {editableChannels.map((ch) => (
+                    <label key={`lib-${ch}`} className="flex items-center justify-between gap-2 text-[11px]">
+                      <span className="font-mono text-paper-muted dark:text-carbon-muted shrink-0">
+                        {CHANNEL_META[ch].label}
+                      </span>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const found = inkLib.pigmentInks.find((ink) => ink.id === e.target.value);
+                          if (found) {
+                            onParamsChange({
+                              inkColors: { ...params.inkColors, [ch]: found.nominalHex },
+                            });
+                          }
+                        }}
+                        className="flex-1 min-w-0 px-2 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px]"
+                      >
+                        <option value="">Load from Ink Library…</option>
+                        {inkLib.pigmentInks.map((ink) => (
+                          <option key={ink.id} value={ink.id}>
+                            {ink.name} ({ink.nominalHex.toUpperCase()})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium">
@@ -460,15 +501,36 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           </div>
 
           {params.colorModel === 'cmyk' ? (
+            <>
+              <SliderField
+                label="Black Generation (GCR)"
+                helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.gcr} />}
+                value={Math.round(params.gcrAmount * 100)}
+                min={0}
+                max={100}
+                step={5}
+                valueDisplay={`${Math.round(params.gcrAmount * 100)}%`}
+                onChange={(pct) => onParamsChange({ gcrAmount: pct / 100 })}
+              />
+              <SliderField
+                label="Total Ink Limit (TAC)"
+                value={params.tacLimitPercent ?? 280}
+                min={180}
+                max={400}
+                step={10}
+                valueDisplay={`${params.tacLimitPercent ?? 280}%`}
+                onChange={(tacLimitPercent) => onParamsChange({ tacLimitPercent })}
+              />
+            </>
+          ) : params.colorModel === 'spot' ? (
             <SliderField
-              label="Black Generation (GCR)"
-              helpSlot={<StudioHelpTip {...DOT_MATRIX_HELP.gcr} />}
-              value={Math.round(params.gcrAmount * 100)}
-              min={0}
-              max={100}
-              step={5}
-              valueDisplay={`${Math.round(params.gcrAmount * 100)}%`}
-              onChange={(pct) => onParamsChange({ gcrAmount: pct / 100 })}
+              label="Total Ink Limit (TAC)"
+              value={params.tacLimitPercent ?? 260}
+              min={150}
+              max={300}
+              step={10}
+              valueDisplay={`${params.tacLimitPercent ?? 260}%`}
+              onChange={(tacLimitPercent) => onParamsChange({ tacLimitPercent })}
             />
           ) : (
             <div className="space-y-2 pt-1">
@@ -503,21 +565,29 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             type="single"
             value={params.placementMode}
             onValueChange={(next) => {
-              if (next === 'triangle' || next === 'subsample' || next === 'angled-grid') {
+              if (
+                next === 'triangle' ||
+                next === 'subsample' ||
+                next === 'angled-grid' ||
+                next === 'fm-stochastic'
+              ) {
                 onParamsChange({ placementMode: next as DotPlacementMode });
               }
             }}
             aria-label="Dot placement mode"
-            className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+            className="grid grid-cols-4 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
           >
             <ToggleGroup.Item value="angled-grid" className={SEG_ITEM_CLS}>
               Angled
+            </ToggleGroup.Item>
+            <ToggleGroup.Item value="fm-stochastic" className={SEG_ITEM_CLS}>
+              FM Dither
             </ToggleGroup.Item>
             <ToggleGroup.Item value="triangle" className={SEG_ITEM_CLS}>
               Triangle
             </ToggleGroup.Item>
             <ToggleGroup.Item value="subsample" className={SEG_ITEM_CLS}>
-              Sub-sample
+              Sub
             </ToggleGroup.Item>
           </ToggleGroup.Root>
 
@@ -585,17 +655,24 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <span className="text-xs font-medium block">Dot Shape</span>
+            <span className="text-xs font-medium block">Dot / Screen Shape</span>
             <ToggleGroup.Root
               type="single"
               value={params.dotShape}
               onValueChange={(next) => {
-                if (next === 'circle' || next === 'ellipse' || next === 'square') {
+                if (
+                  next === 'circle' ||
+                  next === 'ellipse' ||
+                  next === 'square' ||
+                  next === 'diamond' ||
+                  next === 'line' ||
+                  next === 'crosshatch'
+                ) {
                   onParamsChange({ dotShape: next as DotShape });
                 }
               }}
               aria-label="Dot shape"
-              className="grid grid-cols-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
+              className="grid grid-cols-3 gap-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 p-0.5 w-full"
             >
               <ToggleGroup.Item value="circle" className={SEG_ITEM_CLS}>
                 Circle
@@ -605,6 +682,15 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               </ToggleGroup.Item>
               <ToggleGroup.Item value="square" className={SEG_ITEM_CLS}>
                 Square
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="diamond" className={SEG_ITEM_CLS}>
+                Diamond
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="line" className={SEG_ITEM_CLS}>
+                Line
+              </ToggleGroup.Item>
+              <ToggleGroup.Item value="crosshatch" className={SEG_ITEM_CLS}>
+                Hatch
               </ToggleGroup.Item>
             </ToggleGroup.Root>
           </div>
