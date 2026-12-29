@@ -1,11 +1,13 @@
 import { useRef, useState, type ChangeEvent, type FC } from 'react';
 import {
+  computeWetDryShift,
+  createCranfieldCaligoProcessInks,
   createUncalibratedInk,
   getInkPreviewHex,
   type InkOpacityType,
   type InkRecord,
 } from '../../lib/inkLibrary';
-import { downloadBlob, IconClose, IconExport, IconUpload } from '../studios/shared';
+import { downloadBlob, IconClose, IconExport, IconUpload, StudioConfirmDialog } from '../studios/shared';
 
 export interface InkLibraryPanelProps {
   inks: InkRecord[];
@@ -53,6 +55,11 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
   const [densityGPerMl, setDensityGPerMl] = useState('1.15');
   const [tintStrength, setTintStrength] = useState('1.0');
   const [notes, setNotes] = useState('');
+  const [wetSwatchHex, setWetSwatchHex] = useState('#2b6cb0');
+  const [drySwatchHex, setDrySwatchHex] = useState('#225588');
+  const [wetDryNotes, setWetDryNotes] = useState('');
+  const [pendingDeleteInk, setPendingDeleteInk] = useState<InkRecord | null>(null);
+  const [deletingInk, setDeletingInk] = useState(false);
 
   const filtered = inks.filter((ink) => {
     const q = search.trim().toLowerCase();
@@ -135,6 +142,44 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!pendingDeleteInk) return;
+    const target = pendingDeleteInk;
+    setDeletingInk(true);
+    try {
+      await onDeleteInk(target.id);
+      if (selectedId === target.id) {
+        setSelectedId(null);
+      }
+      setPendingDeleteInk(null);
+      onNotify(`Deleted "${target.name}".`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : `Failed to delete "${target.name}".`, 'error');
+    } finally {
+      setDeletingInk(false);
+    }
+  };
+
+  const handleLoadCaligoProcessSet = async () => {
+    const existingIds = new Set(inks.map((i) => i.id));
+    const caligoSet = createCranfieldCaligoProcessInks();
+    const missing = caligoSet.filter((ink) => !existingIds.has(ink.id));
+    if (missing.length === 0) {
+      onNotify('All 6 Cranfield Caligo Safe Wash Process Set inks are already in your library.');
+      return;
+    }
+    try {
+      for (const ink of missing) {
+        await onSaveInk(ink);
+      }
+      onNotify(
+        `Added ${missing.length} Cranfield Caligo Safe Wash Process Set ink${missing.length === 1 ? '' : 's'} to your library.`
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Failed to load Caligo Process Set.', 'error');
+    }
+  };
+
   const handleExport = async () => {
     try {
       const json = await onExportJson();
@@ -184,6 +229,13 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
               className={INPUT_CLS}
             />
           </div>
+          <button
+            type="button"
+            onClick={() => void handleLoadCaligoProcessSet()}
+            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold hover:bg-paper-border/20 cursor-pointer whitespace-nowrap"
+          >
+            + Caligo Process Set
+          </button>
           <button
             type="button"
             onClick={openNewForm}
@@ -420,13 +472,7 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (window.confirm(`Delete "${selectedInk.name}" from your local Ink Library?`)) {
-                      void onDeleteInk(selectedInk.id);
-                      setSelectedId(null);
-                      onNotify(`Deleted "${selectedInk.name}".`);
-                    }
-                  }}
+                  onClick={() => setPendingDeleteInk(selectedInk)}
                   className="px-2.5 py-1 rounded-lg border border-red-500/40 text-red-700 dark:text-red-300 text-xs font-semibold hover:bg-red-500/10 cursor-pointer"
                 >
                   Delete
@@ -474,6 +520,83 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
               </svg>
             </div>
 
+            {/* Wet vs Dry Curing Shift Tracker */}
+            <div className="p-3 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 bg-paper-border/10 dark:bg-carbon-border/15 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
+                  Wet vs. Dry Curing Shift
+                </h4>
+                {selectedInk.wetDryShift && (
+                  <span className="text-[11px] font-mono font-semibold text-paper-text dark:text-carbon-text">
+                    ΔE {selectedInk.wetDryShift.deltaE.toFixed(2)} · ΔL*{' '}
+                    {selectedInk.wetDryShift.deltaL >= 0 ? '+' : ''}
+                    {selectedInk.wetDryShift.deltaL.toFixed(1)}
+                  </span>
+                )}
+              </div>
+              {selectedInk.wetDryShift ? (
+                <div className="flex items-center gap-2 text-[11px] font-mono">
+                  <span
+                    className="w-5 h-5 rounded border border-black/20"
+                    style={{ backgroundColor: selectedInk.wetDryShift.wetHex }}
+                    title="Wet proof swatch"
+                  />
+                  <span>Wet {selectedInk.wetDryShift.wetHex.toUpperCase()}</span>
+                  <span>→</span>
+                  <span
+                    className="w-5 h-5 rounded border border-black/20"
+                    style={{ backgroundColor: selectedInk.wetDryShift.dryHex }}
+                    title="Cured dry swatch"
+                  />
+                  <span>Dry {selectedInk.wetDryShift.dryHex.toUpperCase()}</span>
+                </div>
+              ) : (
+                <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+                  Log a wet proof swatch vs. cured dry swatch to track dry-down darkening or dulling.
+                </p>
+              )}
+              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                <label className="inline-flex items-center gap-1">
+                  <span>Wet</span>
+                  <input
+                    type="color"
+                    value={wetSwatchHex}
+                    onChange={(e) => setWetSwatchHex(e.target.value)}
+                    className="w-6 h-5 border-0 bg-transparent cursor-pointer"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1">
+                  <span>Dry</span>
+                  <input
+                    type="color"
+                    value={drySwatchHex}
+                    onChange={(e) => setDrySwatchHex(e.target.value)}
+                    className="w-6 h-5 border-0 bg-transparent cursor-pointer"
+                  />
+                </label>
+                <input
+                  type="text"
+                  value={wetDryNotes}
+                  onChange={(e) => setWetDryNotes(e.target.value)}
+                  placeholder="Optional dry-down note…"
+                  className="flex-1 min-w-[110px] px-2 py-1 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px]"
+                />
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const shift = computeWetDryShift(wetSwatchHex, drySwatchHex, wetDryNotes);
+                    await onSaveInk({ ...selectedInk, wetDryShift: shift });
+                    onNotify(
+                      `Logged wet→dry shift for "${selectedInk.name}" (ΔE ${shift.deltaE.toFixed(2)}, ΔL* ${shift.deltaL.toFixed(1)}).`
+                    );
+                  }}
+                  className="px-2.5 py-1 rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-semibold hover:bg-paper-border/20 cursor-pointer"
+                >
+                  Log Shift
+                </button>
+              </div>
+            </div>
+
             <div className="space-y-2">
               <h4 className="text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
                 Calibration History ({selectedInk.calibrationHistory.length})
@@ -484,7 +607,7 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
                 </p>
               ) : (
                 <ul className="space-y-1.5 m-0 p-0 list-none max-h-40 overflow-y-auto">
-                  {[...selectedInk.calibrationHistory].reverse().map((h) => (
+                  {selectedInk.calibrationHistory.toReversed().map((h) => (
                     <li
                       key={h.id}
                       className="text-[11px] font-mono p-2 rounded-lg border border-paper-border/70 dark:border-carbon-border/70 flex justify-between gap-2"
@@ -507,6 +630,44 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
           </div>
         )}
       </div>
+
+      <StudioConfirmDialog
+        open={pendingDeleteInk !== null}
+        onOpenChange={(open) => {
+          if (!open && !deletingInk) {
+            setPendingDeleteInk(null);
+          }
+        }}
+        variant="danger"
+        title="Delete Ink from Library?"
+        description={
+          pendingDeleteInk
+            ? `Delete "${pendingDeleteInk.name}" from your local Ink Library? This permanently removes the ink and its calibration history from this browser.`
+            : ''
+        }
+        confirmLabel={deletingInk ? 'Deleting…' : 'Delete Ink'}
+        cancelLabel="Cancel"
+        busy={deletingInk}
+        onConfirm={handleConfirmDelete}
+      >
+        {pendingDeleteInk && (
+          <div className="flex items-center gap-3 p-2.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15">
+            <span
+              aria-hidden="true"
+              className="w-8 h-8 rounded-lg border border-black/15 shrink-0"
+              style={{ backgroundColor: getInkPreviewHex(pendingDeleteInk, paperHex) }}
+            />
+            <div className="min-w-0">
+              <div className="font-semibold text-paper-text dark:text-carbon-text truncate">
+                {pendingDeleteInk.name}
+              </div>
+              <div className="text-[11px] text-paper-muted dark:text-carbon-muted truncate">
+                {pendingDeleteInk.brand || 'Unbranded'} · <span className="capitalize">{pendingDeleteInk.type}</span>
+              </div>
+            </div>
+          </div>
+        )}
+      </StudioConfirmDialog>
     </div>
   );
 };

@@ -5,6 +5,7 @@
  * strictly in the browser's IndexedDB — no data ever leaves the device.
  */
 import {
+  createCranfieldCaligoProcessInks,
   createInMemoryInkLibrary,
   createStarterInkLibrary,
   migrateLibraryEnvelope,
@@ -99,9 +100,9 @@ export function getInkLibrary(): InkLibraryApi {
       seeded = true;
       const metaTx = db.transaction([STORE_META, STORE_INKS], 'readwrite');
       const metaStore = metaTx.objectStore(STORE_META);
+      const inkStore = metaTx.objectStore(STORE_INKS);
       const marker = await requestToPromise(metaStore.get('seeded-v1'));
       if (!marker) {
-        const inkStore = metaTx.objectStore(STORE_INKS);
         const existingCount = await requestToPromise(inkStore.count());
         if (existingCount === 0) {
           for (const starter of createStarterInkLibrary()) {
@@ -109,6 +110,18 @@ export function getInkLibrary(): InkLibraryApi {
           }
         }
         metaStore.put({ key: 'seeded-v1', value: new Date().toISOString() });
+        metaStore.put({ key: 'seeded-caligo-process-v1', value: new Date().toISOString() });
+      } else {
+        const caligoMarker = await requestToPromise(metaStore.get('seeded-caligo-process-v1'));
+        if (!caligoMarker) {
+          for (const caligoInk of createCranfieldCaligoProcessInks()) {
+            const existing = await requestToPromise(inkStore.get(caligoInk.id));
+            if (!existing) {
+              inkStore.put(caligoInk);
+            }
+          }
+          metaStore.put({ key: 'seeded-caligo-process-v1', value: new Date().toISOString() });
+        }
       }
       await txDone(metaTx);
     }

@@ -5,8 +5,8 @@
  * and the Reduction Proof Comparator. Zero DOM or IndexedDB dependencies here so
  * validation, migrations, and serialization are unit-testable in Node.
  */
-import { isValidHexColor } from './color';
-import { rgbToHex } from './colorMath';
+import { ciede2000, isValidHexColor } from './color';
+import { hexToRgb, rgbToHex, rgbToLab } from './colorMath';
 import {
   SPECTRUM_BANDS,
   computeOpacityEstimate,
@@ -20,6 +20,96 @@ export const INK_LIBRARY_FORMAT = 'brookjacob-ink-library';
 export const INK_LIBRARY_SCHEMA_VERSION = 1;
 
 export type InkOpacityType = 'transparent' | 'semi-transparent' | 'opaque';
+
+export interface PaperStockPreset {
+  id: string;
+  name: string;
+  hex: string;
+  dotGainBiasPct: number;
+  absorbency: 'low' | 'medium' | 'high';
+  notes: string;
+}
+
+export const PAPER_STOCK_PRESETS: ReadonlyArray<PaperStockPreset> = [
+  {
+    id: 'bfk-rives-white',
+    name: 'BFK Rives White (250 gsm)',
+    hex: '#faf8f5',
+    dotGainBiasPct: 12,
+    absorbency: 'medium',
+    notes: '100% cotton rag, balanced sizing — standard relief & intaglio benchmark.',
+  },
+  {
+    id: 'hosho-warm',
+    name: 'Japanese Hosho (Warm)',
+    hex: '#f4efe2',
+    dotGainBiasPct: 16,
+    absorbency: 'high',
+    notes: 'Soft mulberry/kozo sheet ideal for hand baren burnishing; absorbs oil slightly faster.',
+  },
+  {
+    id: 'kozo-natural',
+    name: 'Kozo / Mulberry Natural',
+    hex: '#ede3ce',
+    dotGainBiasPct: 18,
+    absorbency: 'high',
+    notes: 'Warm unbleached fibers shift cool blues/cyans slightly warmer in glazes.',
+  },
+  {
+    id: 'stonehenge-warm',
+    name: 'Stonehenge Warm White',
+    hex: '#f2ede1',
+    dotGainBiasPct: 11,
+    absorbency: 'medium',
+    notes: 'Smooth vellum surface holding crisp fine lines and low dot gain.',
+  },
+  {
+    id: 'stonehenge-black',
+    name: 'Stonehenge Black Stock',
+    hex: '#1e1e1c',
+    dotGainBiasPct: 10,
+    absorbency: 'medium',
+    notes: 'Dark substrate requiring opaque pigments or white underbase passes.',
+  },
+  {
+    id: 'newsprint-proof',
+    name: 'Newsprint Proofing Sheet',
+    hex: '#e2dccb',
+    dotGainBiasPct: 22,
+    absorbency: 'high',
+    notes: 'High absorbency proof stock — inks dry noticeably duller/flatter than cotton rag.',
+  },
+];
+
+export interface WetDryShiftRecord {
+  wetHex: string;
+  dryHex: string;
+  deltaE: number;
+  /** Positive = lightens on drying, negative = darkens on drying */
+  deltaL: number;
+  measuredAt: string;
+  notes?: string;
+}
+
+/** Compute CIEDE2000 and CIELAB L* dry-down shift between a wet proof and cured dry print. */
+export function computeWetDryShift(
+  wetHex: string,
+  dryHex: string,
+  notes?: string
+): WetDryShiftRecord {
+  const wRgb = hexToRgb(wetHex);
+  const dRgb = hexToRgb(dryHex);
+  const wLab = rgbToLab(wRgb.r, wRgb.g, wRgb.b);
+  const dLab = rgbToLab(dRgb.r, dRgb.g, dRgb.b);
+  return {
+    wetHex: wetHex.toLowerCase(),
+    dryHex: dryHex.toLowerCase(),
+    deltaE: Math.round(ciede2000(wLab, dLab) * 100) / 100,
+    deltaL: Math.round((dLab[0] - wLab[0]) * 100) / 100,
+    measuredAt: new Date().toISOString(),
+    notes: notes?.trim() || undefined,
+  };
+}
 
 export interface InkExtenderBehavior {
   /** Optional ID of a specific extender/base ink record in the library. */
@@ -76,6 +166,8 @@ export interface InkRecord {
   extenderBehavior?: InkExtenderBehavior;
   /** Optional specific gravity (g/mL) for volume-to-weight recipe conversions. */
   densityGPerMl?: number;
+  /** Optional measured wet-to-dry curing shift record. */
+  wetDryShift?: WetDryShiftRecord;
   /** Historical calibration runs (newest last). */
   calibrationHistory: CalibrationHistoryEntry[];
   createdAt: string;
@@ -341,6 +433,19 @@ export function normalizeInkRecord(raw: unknown, warnings: string[] = []): InkRe
         : isExtender
         ? 1.05
         : 1.15,
+    wetDryShift:
+      obj.wetDryShift &&
+      typeof obj.wetDryShift === 'object' &&
+      typeof (obj.wetDryShift as Record<string, unknown>).wetHex === 'string' &&
+      typeof (obj.wetDryShift as Record<string, unknown>).dryHex === 'string'
+        ? computeWetDryShift(
+            normalizeHex((obj.wetDryShift as Record<string, unknown>).wetHex),
+            normalizeHex((obj.wetDryShift as Record<string, unknown>).dryHex),
+            typeof (obj.wetDryShift as Record<string, unknown>).notes === 'string'
+              ? String((obj.wetDryShift as Record<string, unknown>).notes)
+              : undefined
+          )
+        : undefined,
     calibrationHistory: history,
     createdAt: typeof obj.createdAt === 'string' ? obj.createdAt : now,
     updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : now,
@@ -534,8 +639,106 @@ export function serializeRecipesCsv(recipes: SavedRecipe[]): string {
 }
 
 /**
+ * Cranfield Caligo Safe Wash Relief Ink Process Set (6 tubes: CMYK + Opaque White + Transparent Extender).
+ * Initial uncalibrated Kubelka-Munk K/S estimates tagged with official pigment codes (CI) and BWS ratings;
+ * scan a calibration card to replace estimates with measured studio press curves.
+ */
+export function createCranfieldCaligoProcessInks(): InkRecord[] {
+  const now = '2026-01-01T00:00:00.000Z';
+  const specs: Array<{
+    id: string;
+    name: string;
+    brand: string;
+    type: InkOpacityType;
+    nominalHex: string;
+    isExtender?: boolean;
+    tintStrength: number;
+    densityGPerMl: number;
+    notes: string;
+  }> = [
+    {
+      id: 'caligo-sw-extender',
+      name: 'Caligo Safe Wash Transparent Extender',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'transparent',
+      nominalHex: '#f7f5f0',
+      isExtender: true,
+      tintStrength: 0.1,
+      densityGPerMl: 1.06,
+      notes: 'Process Set · PW18 Calcium Carbonate extender (WTC 83405). Reduces color strength without losing body or transparency.',
+    },
+    {
+      id: 'caligo-sw-opaque-white',
+      name: 'Caligo Safe Wash Opaque White',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'opaque',
+      nominalHex: '#f7f5f0',
+      tintStrength: 1.2,
+      densityGPerMl: 1.58,
+      notes: 'Process Set · PW6 Titanium Dioxide (WTC 83391, BWS 8). High-hiding oil-based water-washable mixing white.',
+    },
+    {
+      id: 'caligo-sw-process-yellow',
+      name: 'Caligo Safe Wash Process Yellow',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'transparent',
+      nominalHex: '#f5d000',
+      tintStrength: 0.85,
+      densityGPerMl: 1.1,
+      notes: 'Process Set · PY3 Monoazo / Hansa Yellow (YLC 91884, BWS 6–7). Cool transparent process yellow for clean greens & oranges.',
+    },
+    {
+      id: 'caligo-sw-process-red',
+      name: 'Caligo Safe Wash Process Red (Magenta)',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'transparent',
+      nominalHex: '#c81d66',
+      tintStrength: 1.15,
+      densityGPerMl: 1.12,
+      notes: 'Process Set · PV19 Quinacridone (RDC 63827, BWS 7). Transparent process magenta for clean violets & warm reds.',
+    },
+    {
+      id: 'caligo-sw-process-blue',
+      name: 'Caligo Safe Wash Process Blue (Cyan)',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'transparent',
+      nominalHex: '#0076b6',
+      tintStrength: 1.7,
+      densityGPerMl: 1.14,
+      notes: 'Process Set · PB15:3 Phthalocyanine Blue (BLC 25291, BWS 7). High-strength transparent process cyan.',
+    },
+    {
+      id: 'caligo-sw-black',
+      name: 'Caligo Safe Wash Black',
+      brand: 'Cranfield Caligo Safe Wash',
+      type: 'opaque',
+      nominalHex: '#1c1b1a',
+      tintStrength: 1.45,
+      densityGPerMl: 1.18,
+      notes: 'Process Set · PBk7 Carbon Black (BKC 1860, BWS 8). Dense neutral relief key-block black.',
+    },
+  ];
+
+  return specs.map((s) =>
+    createUncalibratedInk({
+      id: s.id,
+      name: s.name,
+      brand: s.brand,
+      type: s.type,
+      nominalHex: s.nominalHex,
+      isExtender: s.isExtender,
+      tintStrength: s.tintStrength,
+      densityGPerMl: s.densityGPerMl,
+      notes: s.notes,
+      now,
+    })
+  );
+}
+
+/**
  * Starter relief printmaking ink set (clearly marked uncalibrated synthetic estimates)
- * so users can test cards, fitting, recipes, and proofing immediately before scanning real inks.
+ * plus the Cranfield Caligo Safe Wash Process Set so users can test cards, fitting,
+ * recipes, and proofing immediately before scanning real inks.
  */
 export function createStarterInkLibrary(): InkRecord[] {
   const now = '2026-01-01T00:00:00.000Z';
@@ -633,7 +836,7 @@ export function createStarterInkLibrary(): InkRecord[] {
     },
   ];
 
-  return specs.map((s) =>
+  const starters = specs.map((s) =>
     createUncalibratedInk({
       id: s.id,
       name: s.name,
@@ -647,6 +850,8 @@ export function createStarterInkLibrary(): InkRecord[] {
       now,
     })
   );
+
+  return [...createCranfieldCaligoProcessInks(), ...starters];
 }
 
 /**
