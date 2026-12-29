@@ -56,6 +56,7 @@ import {
 import { rgbToHex } from '../lib/colorMath';
 import type { ProofWorkerRequest, ProofWorkerResponse } from '../workers/proofComparator.worker';
 import {
+  BoundedNumberInput,
   GooglePhotosExportButton,
   GooglePhotosImportButton,
   IconExport,
@@ -1030,13 +1031,13 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
                       </select>
                     </label>
                     <label className="space-y-1">
-                      <span className="font-semibold block">Scan DPI</span>
-                      <input
-                        type="number"
+                      <span className="font-semibold block">Scan DPI (mm scale)</span>
+                      <BoundedNumberInput
                         min={50}
                         max={1200}
+                        integer
                         value={scanDpi}
-                        onChange={(e) => setScanDpi(Math.max(50, Number(e.target.value) || 150))}
+                        onChange={setScanDpi}
                         className="w-full px-2 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg text-xs font-mono"
                       />
                     </label>
@@ -1112,7 +1113,12 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
                 </section>
 
                 <section className="p-4 rounded-xl border border-blue-500/35 bg-blue-500/5 space-y-2.5">
-                  <h3 className="font-serif text-sm font-bold m-0">Synthetic Proof (No Printing Needed)</h3>
+                  <div>
+                    <h3 className="font-serif text-sm font-bold m-0">Synthetic Proof (No Printing Needed)</h3>
+                    <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+                      Applied when you click Generate Synthetic Proof below.
+                    </p>
+                  </div>
                   <SliderField label="Registration Shift (px)" value={synShiftPx} min={-6} max={6} onChange={setSynShiftPx} valueDisplay={`${synShiftPx} px`} />
                   <SliderField label="Ink Warmth Shift" value={synWarmShift} min={-30} max={30} onChange={setSynWarmShift} valueDisplay={`${synWarmShift > 0 ? '+' : ''}${synWarmShift}`} />
                   <SliderField label="Missing-Ink Dropout" value={synDropoutPct} min={0} max={25} onChange={setSynDropoutPct} valueDisplay={`${synDropoutPct}%`} />

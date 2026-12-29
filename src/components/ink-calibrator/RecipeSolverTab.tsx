@@ -18,7 +18,7 @@ import {
   type ProjectPassRecipe,
   type RecipeCandidate,
 } from '../../lib/recipeSolver';
-import { downloadBlob, GooglePhotosImportButton, IconExport, IconUpload } from '../studios/shared';
+import { BoundedNumberInput, downloadBlob, GooglePhotosImportButton, IconExport, IconUpload } from '../studios/shared';
 
 export interface RecipeSolverTabProps {
   inks: InkRecord[];
@@ -400,7 +400,14 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
           <div className="grid grid-cols-2 gap-2.5 pt-1">
             <label className="block text-xs space-y-1">
               <span className="font-semibold">Batch Size ({batchBasis === 'weight' ? 'g' : 'mL'})</span>
-              <input type="number" min="1" max="1000" value={batchSize} onChange={(e) => setBatchSize(Math.max(1, Number(e.target.value) || 10))} className={`${INPUT_CLS} font-mono`} />
+              <BoundedNumberInput
+                min={1}
+                max={1000}
+                step={1}
+                value={batchSize}
+                onChange={setBatchSize}
+                className={`${INPUT_CLS} font-mono`}
+              />
             </label>
             <label className="block text-xs space-y-1">
               <span className="font-semibold">Measure By</span>
@@ -556,36 +563,34 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
               <div className="flex flex-wrap items-center gap-2">
                 <label className="inline-flex items-center gap-1">
                   <span>Edition:</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={1}
                     max={500}
+                    integer
                     value={editionCount}
-                    onChange={(e) => setEditionCount(Math.max(1, Number(e.target.value) || 25))}
+                    onChange={setEditionCount}
                     className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
                   />
                 </label>
                 <label className="inline-flex items-center gap-1">
                   <span>Width (in):</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={2}
                     max={36}
                     step={0.5}
                     value={editionWidthIn}
-                    onChange={(e) => setEditionWidthIn(Math.max(2, Number(e.target.value) || 8))}
+                    onChange={setEditionWidthIn}
                     className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
                   />
                 </label>
                 <label className="inline-flex items-center gap-1">
                   <span>Slab Waste (g):</span>
-                  <input
-                    type="number"
+                  <BoundedNumberInput
                     min={0}
                     max={25}
                     step={0.5}
                     value={wastePerPassG}
-                    onChange={(e) => setWastePerPassG(Math.max(0, Number(e.target.value) || 0))}
+                    onChange={setWastePerPassG}
                     className="w-14 px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
                   />
                 </label>

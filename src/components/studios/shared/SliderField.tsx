@@ -134,3 +134,78 @@ export const SliderField: FC<SliderFieldProps> = ({
     </div>
   );
 };
+
+export interface BoundedNumberInputProps {
+  id?: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  integer?: boolean;
+  disabled?: boolean;
+  ariaLabel?: string;
+  className?: string;
+  onChange: (value: number) => void;
+}
+
+/**
+ * Numeric input that buffers intermediate keystrokes while focused (preventing
+ * multi-digit values like "120" from snapping to `min` on the first digit)
+ * and clamps cleanly to `[min, max]` on blur or Enter.
+ */
+export const BoundedNumberInput: FC<BoundedNumberInputProps> = ({
+  id,
+  value,
+  min,
+  max,
+  step = 1,
+  integer = false,
+  disabled = false,
+  ariaLabel,
+  className,
+  onChange,
+}) => {
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const commit = (raw: string) => {
+    const parsed = integer ? parseInt(raw, 10) : parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.min(max, Math.max(min, integer ? Math.round(parsed) : parsed));
+      if (clamped !== value) onChange(clamped);
+    }
+    setDraft(null);
+  };
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      value={draft ?? value}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onFocus={() => setDraft(String(value))}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const parsed = integer ? parseInt(raw, 10) : parseFloat(raw);
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          onChange(integer ? Math.round(parsed) : parsed);
+        }
+      }}
+      onBlur={(e) => commit(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          commit(e.currentTarget.value);
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          setDraft(null);
+          e.currentTarget.blur();
+        }
+      }}
+      className={className}
+    />
+  );
+};
