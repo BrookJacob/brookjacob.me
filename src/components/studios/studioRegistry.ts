@@ -63,10 +63,10 @@ export const STUDIOS: StudioMeta[] = [
     title: 'Engraving & Hatching Studio',
     shortTitle: 'Engraving',
     tagline:
-      'Convert continuous-tone imagery into contour-following flow-field woodcut lines, cross-hatching, spirals, and density-weighted stippling with real-mm Euclidean thin-ridge carving preflight.',
+      'Convert continuous-tone imagery into contour-following flow-field woodcut lines, cross-hatching, banknote guilloché weaves, spirals, and Weighted Voronoi stippling with real-mm Euclidean thin-ridge carving preflight.',
     outputSummary:
-      'Structure-tensor flow lines, mm fragility overlay (lino/wood/laser), 1-bit DPI PNG, physical-mm SVG & tiled transfer PDF',
-    techTags: ['Structure Tensor', 'Euclidean EDT', 'Web Worker', 'Vector SVG / PDF'],
+      'Structure-tensor flow lines, Weighted Voronoi stipples, guilloché weaves, mm fragility overlay, 1-bit DPI PNG, physical-mm SVG & tiled transfer PDF',
+    techTags: ['Structure Tensor', 'Weighted Voronoi', 'Guilloché', 'Euclidean EDT'],
   },
   {
     id: 'ink-calibrator',

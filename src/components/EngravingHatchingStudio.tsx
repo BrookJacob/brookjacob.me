@@ -16,6 +16,7 @@ import {
   type CarvingMediumId,
   type EngravingParams,
   type EngravingPattern,
+  type GuillocheStyle,
 } from '../lib/engravingHatching';
 import { useEngravingHatchingWorker } from '../hooks/useEngravingHatchingWorker';
 import {
@@ -147,11 +148,57 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<EngravingParams>>> = [
     payload: { pattern: 'concentric', lineSpacing: 8, spiralMode: true, maxWidthRatio: 0.85, invertTone: false },
   },
   {
-    id: 'aquatint-stipple',
-    label: 'Aquatint Stipple',
-    badge: 'Dots',
-    description: 'Density-weighted pointillist stippling for laser blocks or intaglio grain.',
-    payload: { pattern: 'stipple', lineSpacing: 7, minWidthRatio: 0, maxWidthRatio: 0.88, invertTone: false },
+    id: 'banknote-guilloche',
+    label: 'Banknote Guilloché',
+    badge: 'Weave',
+    description: 'Interlaced 3-strand harmonic currency wave lattice with tonal phase sculpting.',
+    payload: {
+      pattern: 'guilloche',
+      guillocheStyle: 'ribbon',
+      guillocheStrands: 3,
+      guillochePhaseMod: 0.3,
+      lineSpacing: 7,
+      waveAmplitude: 6,
+      waveFrequency: 4,
+      angleDeg: 0,
+      minWidthRatio: 0,
+      maxWidthRatio: 0.85,
+      enableSecondaryPass: true,
+      crossHatchThreshold: 0.65,
+      invertTone: false,
+    },
+  },
+  {
+    id: 'rosette-medallion',
+    label: 'Rosette Guilloché',
+    badge: 'Lathe',
+    description: 'Rose-engine concentric lobed basketweave centered on focal medallion.',
+    payload: {
+      pattern: 'guilloche',
+      guillocheStyle: 'rosette',
+      guillocheStrands: 3,
+      guillocheLobes: 12,
+      guillochePhaseMod: 0.2,
+      lineSpacing: 7,
+      waveAmplitude: 5,
+      minWidthRatio: 0,
+      maxWidthRatio: 0.85,
+      invertTone: false,
+    },
+  },
+  {
+    id: 'voronoi-stipple',
+    label: 'Voronoi Stipple',
+    badge: 'Voronoi',
+    description: 'Weighted Voronoi (Lloyd-relaxed) organic stipple engraving with zero grid aliasing.',
+    payload: {
+      pattern: 'stipple',
+      lineSpacing: 7,
+      voronoiIterations: 8,
+      minWidthRatio: 0,
+      maxWidthRatio: 0.88,
+      invertTone: false,
+    },
   },
 ];
 
@@ -172,7 +219,8 @@ const PATTERNS: Array<{ id: EngravingPattern; label: string }> = [
   { id: 'parallel', label: 'Parallel' },
   { id: 'crosshatch', label: 'Cross' },
   { id: 'concentric', label: 'Spiral' },
-  { id: 'stipple', label: 'Stipple' },
+  { id: 'guilloche', label: 'Guilloché' },
+  { id: 'stipple', label: 'Voronoi' },
 ];
 
 function snapshotsEqual(a: EngravingSnapshot, b: EngravingSnapshot): boolean {
@@ -186,6 +234,9 @@ function validateSnapshot(raw: unknown): EngravingSnapshot | null {
   const merged: EngravingParams = { ...DEFAULT_ENGRAVING_PARAMS, ...(rawParams as Partial<EngravingParams>) };
   if (!(merged.medium in CARVING_MEDIUM_PRESETS)) merged.medium = 'battleship-lino';
   if (!PATTERNS.some((p) => p.id === merged.pattern)) merged.pattern = 'flow-hatch';
+  if (merged.guillocheStyle !== 'ribbon' && merged.guillocheStyle !== 'rosette') {
+    merged.guillocheStyle = 'ribbon';
+  }
   return { params: merged, isMirrored: typeof obj.isMirrored === 'boolean' ? obj.isMirrored : false };
 }
 
@@ -437,10 +488,18 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
 
   const notesText = useMemo(() => {
     const med = CARVING_MEDIUM_PRESETS[params.medium];
+    const extraLine =
+      params.pattern === 'stipple'
+        ? `Voronoi Relaxation: ${params.voronoiIterations} Lloyd passes`
+        : params.pattern === 'guilloche'
+          ? `Guilloché: ${params.guillocheStyle} · ${params.guillocheStrands} strands${
+              params.guillocheStyle === 'rosette' ? ` · ${params.guillocheLobes} lobes` : ` · ${params.waveFrequency}× cycles`
+            } · Phase Relief ${Math.round(params.guillochePhaseMod * 100)}%`
+          : `Angle: ${params.angleDeg}° | Cross-Hatch: ${params.enableSecondaryPass ? `On (${Math.round(params.crossHatchThreshold * 100)}%)` : 'Off'}`;
     return [
       `--- ${image.sourceFilenameStem.toUpperCase()} — ENGRAVING & WOODCUT RECIPE ---`,
       `Pattern: ${params.pattern} | Pitch: ${params.lineSpacing} px | Widths: ${Math.round(params.minWidthRatio * 100)}–${Math.round(params.maxWidthRatio * 100)}%`,
-      `Angle: ${params.angleDeg}° | Cross-Hatch: ${params.enableSecondaryPass ? `On (${Math.round(params.crossHatchThreshold * 100)}%)` : 'Off'}`,
+      extraLine,
       `Tone: Contrast ${params.contrast.toFixed(2)}× | Gamma ${params.gamma.toFixed(2)} | ${params.invertTone ? 'White-Line' : 'Black-Line'}`,
       `Physical Width: ${params.printWidthIn.toFixed(1)} in (${Math.round(params.printWidthIn * 25.4)} mm) | ${isMirrored ? 'Mirrored' : 'Normal'}`,
       `Medium: ${med.label} (≥ ${med.minBridgeMm} mm) | Ink ${params.inkHex} on ${params.paperHex}`,
@@ -593,13 +652,13 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
               </StudioSection>
 
               <StudioSection value="pattern" title="Pattern & Gouge Geometry" badge={params.pattern}>
-                <ToggleGroup.Root type="single" value={params.pattern} onValueChange={(v) => { if (v) updateParams({ pattern: v as EngravingPattern }); }} aria-label="Engraving pattern" className="grid grid-cols-5 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full">
+                <ToggleGroup.Root type="single" value={params.pattern} onValueChange={(v) => { if (v) updateParams({ pattern: v as EngravingPattern }); }} aria-label="Engraving pattern" className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full">
                   {PATTERNS.map((opt) => <ToggleGroup.Item key={opt.id} value={opt.id} className={STUDIO_SEG_ITEM_CLS}>{opt.label}</ToggleGroup.Item>)}
                 </ToggleGroup.Root>
                 <SliderField label="Line / Cell Pitch" value={params.lineSpacing} min={3} max={28} step={1} showNumberInput numberSuffix="px" onChange={(v) => updateParams({ lineSpacing: v }, 'lineSpacing')} />
                 <SliderField label="Max Stroke Weight" value={Math.round(params.maxWidthRatio * 100)} min={25} max={100} step={5} valueDisplay={`${Math.round(params.maxWidthRatio * 100)}%`} onChange={(v) => updateParams({ maxWidthRatio: v / 100 }, 'maxWidthRatio')} />
                 <SliderField label="Min Stroke Floor" value={Math.round(params.minWidthRatio * 100)} min={0} max={35} step={5} valueDisplay={`${Math.round(params.minWidthRatio * 100)}%`} onChange={(v) => updateParams({ minWidthRatio: v / 100 }, 'minWidthRatio')} />
-                {(params.pattern === 'parallel' || params.pattern === 'crosshatch' || params.pattern === 'flow-hatch') && (
+                {(params.pattern === 'parallel' || params.pattern === 'crosshatch' || params.pattern === 'flow-hatch' || (params.pattern === 'guilloche' && params.guillocheStyle === 'ribbon')) && (
                   <SliderField label={params.pattern === 'flow-hatch' ? 'Base Grain Angle' : 'Line Angle'} value={params.angleDeg} min={0} max={180} step={5} valueDisplay={`${params.angleDeg}°`} onChange={(v) => updateParams({ angleDeg: v }, 'angleDeg')} />
                 )}
                 {params.pattern === 'flow-hatch' && (
@@ -611,10 +670,90 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
                     {params.waveAmplitude > 0 && <SliderField label="Wave Cycles" value={params.waveFrequency} min={1} max={10} step={0.5} valueDisplay={`${params.waveFrequency}×`} onChange={(v) => updateParams({ waveFrequency: v }, 'waveFrequency')} />}
                   </>
                 )}
-                {(params.pattern === 'flow-hatch' || params.pattern === 'crosshatch') && (
+                {params.pattern === 'guilloche' && (
+                  <>
+                    <ToggleGroup.Root
+                      type="single"
+                      value={params.guillocheStyle}
+                      onValueChange={(v) => { if (v) updateParams({ guillocheStyle: v as GuillocheStyle }); }}
+                      aria-label="Guilloché style"
+                      className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
+                    >
+                      <ToggleGroup.Item value="ribbon" className={STUDIO_SEG_ITEM_CLS}>Banknote Ribbon</ToggleGroup.Item>
+                      <ToggleGroup.Item value="rosette" className={STUDIO_SEG_ITEM_CLS}>Rose-Engine Rosette</ToggleGroup.Item>
+                    </ToggleGroup.Root>
+                    <SliderField
+                      label="Braided Strands"
+                      helpSlot={<StudioHelpTip label="Interlaced Guilloché Strands" body="Number of phase-shifted harmonic waves woven together per band to form the security mesh." />}
+                      value={params.guillocheStrands}
+                      min={2}
+                      max={5}
+                      step={1}
+                      valueDisplay={`${params.guillocheStrands} strands`}
+                      onChange={(v) => updateParams({ guillocheStrands: v }, 'guillocheStrands')}
+                    />
+                    <SliderField
+                      label="Wave Amplitude"
+                      value={params.waveAmplitude > 0 ? params.waveAmplitude : Math.round(params.lineSpacing * 0.78)}
+                      min={2}
+                      max={18}
+                      step={0.5}
+                      valueDisplay={`${(params.waveAmplitude > 0 ? params.waveAmplitude : Math.round(params.lineSpacing * 0.78)).toFixed(1)} px`}
+                      onChange={(v) => updateParams({ waveAmplitude: v }, 'waveAmplitude')}
+                    />
+                    {params.guillocheStyle === 'ribbon' ? (
+                      <SliderField
+                        label="Wave Cycles"
+                        value={params.waveFrequency}
+                        min={1}
+                        max={10}
+                        step={0.5}
+                        valueDisplay={`${params.waveFrequency}×`}
+                        onChange={(v) => updateParams({ waveFrequency: v }, 'waveFrequency')}
+                      />
+                    ) : (
+                      <>
+                        <SliderField
+                          label="Rosette Lobes"
+                          value={params.guillocheLobes}
+                          min={4}
+                          max={24}
+                          step={1}
+                          valueDisplay={`${params.guillocheLobes} lobes`}
+                          onChange={(v) => updateParams({ guillocheLobes: v }, 'guillocheLobes')}
+                        />
+                        <SliderField label="Focal Center X" value={Math.round(params.focusX * 100)} min={0} max={100} step={2} valueDisplay={`${Math.round(params.focusX * 100)}%`} onChange={(v) => updateParams({ focusX: v / 100 }, 'focusX')} />
+                        <SliderField label="Focal Center Y" value={Math.round(params.focusY * 100)} min={0} max={100} step={2} valueDisplay={`${Math.round(params.focusY * 100)}%`} onChange={(v) => updateParams({ focusY: v / 100 }, 'focusY')} />
+                      </>
+                    )}
+                    <SliderField
+                      label="Tonal Phase Relief"
+                      helpSlot={<StudioHelpTip label="Tonal Phase Deflection" body="Subtly bends the guilloché wave phase with image darkness so portraits and contours sculpt through the weave." />}
+                      value={Math.round(params.guillochePhaseMod * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      valueDisplay={`${Math.round(params.guillochePhaseMod * 100)}%`}
+                      onChange={(v) => updateParams({ guillochePhaseMod: v / 100 }, 'guillochePhaseMod')}
+                    />
+                  </>
+                )}
+                {params.pattern === 'stipple' && (
+                  <SliderField
+                    label="Voronoi Relaxation"
+                    helpSlot={<StudioHelpTip label="Weighted Voronoi (Lloyd) Passes" body="Iteratively moves each stipple to the darkness-weighted centroid of its exact 2D Voronoi cell for even, organic intaglio grain without grid artifacts." />}
+                    value={params.voronoiIterations}
+                    min={1}
+                    max={15}
+                    step={1}
+                    valueDisplay={`${params.voronoiIterations} passes`}
+                    onChange={(v) => updateParams({ voronoiIterations: v }, 'voronoiIterations')}
+                  />
+                )}
+                {(params.pattern === 'flow-hatch' || params.pattern === 'crosshatch' || (params.pattern === 'guilloche' && params.guillocheStyle === 'ribbon')) && (
                   <>
                     <label className="flex items-center justify-between text-xs cursor-pointer">
-                      <span>Shadow Cross-Hatch Pass</span>
+                      <span>{params.pattern === 'guilloche' ? 'Shadow Cross-Weave Pass' : 'Shadow Cross-Hatch Pass'}</span>
                       <input type="checkbox" checked={params.enableSecondaryPass} onChange={(e) => updateParams({ enableSecondaryPass: e.target.checked })} className="accent-paper-accent cursor-pointer" />
                     </label>
                     {params.enableSecondaryPass && (
