@@ -259,11 +259,11 @@ export const ExportDialog: FC = () => {
                 <button
                   type="button"
                   disabled={!hasOutput || isProcessing}
-                  onClick={() => io.handleDownloadPassOutlineSvg(203.2)}
+                  onClick={() => io.handleDownloadPassOutlineSvg(Math.round(ui.printWidthIn * 254) / 10)}
                   className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 cursor-pointer"
                 >
                   <IconExport className="w-4 h-4" />
-                  <span>Pass {passes.currentStep} Outline SVG</span>
+                  <span>Pass {passes.currentStep} Outline SVG ({ui.printWidthIn}&quot;)</span>
                 </button>
               </div>
 
@@ -306,7 +306,7 @@ export const ExportDialog: FC = () => {
                 disabled={!hasOutput || isProcessing}
                 sourceWidth={imageSize.width}
                 sourceHeight={imageSize.height}
-                defaultWidthIn={10}
+                defaultWidthIn={ui.printWidthIn}
                 defaultMirrored={isMirrored || true}
                 defaultRenderMode="carving-outlines"
                 hasLabelMap

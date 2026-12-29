@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { planStack } from '../overprint';
+import { filterLabGaussian } from '../prefilter';
 import {
   buildPassOutlineSvg,
   estimateEditionInkUsage,
@@ -174,5 +175,36 @@ describe('Part B studio upgrades', () => {
     const consumed = await consumeStudioHandoff('block-transfer');
     expect(consumed?.bytes).toEqual(bytes);
     expect(await peekStudioHandoff('block-transfer')).toBeNull();
+  });
+
+  it('varies spectral-km opacity smoothly from 0% to 100% and distinguishes consecutive Gaussian pre-blur steps', () => {
+    const targets = [
+      { r: 240, g: 196, b: 25, hex: '#f0c419', lightness: 80, inkPass: 1 },
+      { r: 11, g: 79, b: 138, hex: '#0b4f8a', lightness: 32, inkPass: 2 },
+    ];
+    const op0 = planStack(targets, { overprintMode: 'spectral-km', inkOpacity: 0, paperHex: '#faf8f5' });
+    const op8 = planStack(targets, { overprintMode: 'spectral-km', inkOpacity: 8, paperHex: '#faf8f5' });
+    const op50 = planStack(targets, { overprintMode: 'spectral-km', inkOpacity: 50, paperHex: '#faf8f5' });
+    const op100 = planStack(targets, { overprintMode: 'spectral-km', inkOpacity: 100, paperHex: '#faf8f5' });
+
+    // 0% opacity leaves bare paper; 8% already differs from 0% (no 0-11% dead zone)
+    expect(op0.stack[0].hex).toBe('#faf8f5');
+    expect(op8.stack[0].hex).not.toBe(op0.stack[0].hex);
+    expect(op50.stack[1].hex).not.toBe(op8.stack[1].hex);
+    expect(op100.stack[1].hex).not.toBe(op50.stack[1].hex);
+
+    // Every consecutive integer radius produces a distinct Gaussian blur
+    const w = 24;
+    const h = 24;
+    const lab = new Float32Array(w * h * 3);
+    lab[(12 * w + 12) * 3] = 100;
+    const b1 = filterLabGaussian(lab, w, h, 1);
+    const b2 = filterLabGaussian(lab, w, h, 2);
+    const b3 = filterLabGaussian(lab, w, h, 3);
+    const b4 = filterLabGaussian(lab, w, h, 4);
+    const center = (12 * w + 12) * 3;
+    expect(b1[center]).toBeGreaterThan(b2[center]);
+    expect(b2[center]).toBeGreaterThan(b3[center]);
+    expect(b3[center]).toBeGreaterThan(b4[center]);
   });
 });

@@ -92,11 +92,21 @@ export const filterLabGaussian = (
   let bufA = new Float32Array(lab.length);
   let bufB = new Float32Array(lab.length);
 
-  // Split radius across 3 box passes so effective sigma matches visual expectation
-  const rPass = Math.max(1, Math.round(r * 0.58));
-  boxBlurLabPass(lab, temp, bufA, width, height, rPass);
-  boxBlurLabPass(bufA, temp, bufB, width, height, rPass);
-  boxBlurLabPass(bufB, temp, bufA, width, height, rPass);
+  // Distribute total blur radius across up to 3 box passes so every integer slider step is distinct
+  const total = r === 1 ? 1 : Math.round(r * 1.74);
+  const r1 = Math.ceil(total / 3);
+  const r2 = Math.ceil((total - r1) / 2);
+  const r3 = total - r1 - r2;
+
+  boxBlurLabPass(lab, temp, bufA, width, height, r1);
+  if (r2 > 0) {
+    boxBlurLabPass(bufA, temp, bufB, width, height, r2);
+    if (r3 > 0) {
+      boxBlurLabPass(bufB, temp, bufA, width, height, r3);
+      return bufA;
+    }
+    return bufB;
+  }
 
   return bufA;
 };
