@@ -173,7 +173,7 @@ export const buildRainbowRollLut = (
 
   if (stops.length === 0) return { lutR, lutG, lutB };
 
-  const sorted = [...stops].sort((a, b) => a.t - b.t);
+  const sorted = stops.toSorted((a, b) => a.t - b.t);
   const lastIdx = sorted.length - 1;
 
   for (let i = 0; i < 256; i++) {
@@ -727,7 +727,7 @@ export const compileRainbowRolls = (params: {
         };
       });
 
-      const orderedForBands = roll.reversed ? [...pairs].reverse() : pairs;
+      const orderedForBands = roll.reversed ? pairs.toReversed() : pairs;
       bands = orderedForBands.map((pair, idx) => {
         const start = idx / orderedForBands.length;
         const end = (idx + 1) / orderedForBands.length;
@@ -819,7 +819,7 @@ export const remapRainbowRolls = (
 /** Format a compact pass-range label such as "Passes 1–4" or "Passes 1, 3, 5". */
 export const formatPassRangeLabel = (passIndices: number[]): string => {
   if (passIndices.length === 0) return '';
-  const sorted = [...passIndices].sort((a, b) => a - b);
+  const sorted = passIndices.toSorted((a, b) => a - b);
   const isContiguous = sorted.every((val, i) => i === 0 || val === sorted[i - 1] + 1);
   if (isContiguous && sorted.length >= 2) {
     return `Passes ${sorted[0] + 1}–${sorted[sorted.length - 1] + 1}`;
@@ -835,7 +835,7 @@ export const buildCssGradientPreview = (
   colorSpace: GradientColorSpace = 'oklab'
 ): string => {
   if (colors.length === 0) return 'transparent';
-  const ordered = reversed ? [...colors].reverse() : colors;
+  const ordered = reversed ? colors.toReversed() : colors;
   if (ordered.length === 1) return ordered[0].hex;
   const stops = ordered.map((c) => c.hex).join(', ');
   const spaceVar =

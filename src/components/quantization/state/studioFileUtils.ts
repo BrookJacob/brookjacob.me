@@ -55,7 +55,7 @@ export const buildCarvingScriptText = (
     const hexes = indices.map((i) =>
       (overprintPlan?.inks[i]?.hex ?? swatches[i].inkHex ?? swatches[i].hex).toUpperCase()
     );
-    const orderedHexes = roll.reversed ? [...hexes].reverse() : hexes;
+    const orderedHexes = roll.reversed ? hexes.toReversed() : hexes;
     const modeTag =
       roll.stopSpacing === 'bands'
         ? ` · Bands (${Math.round(roll.blendSoftness ?? DEFAULT_BLEND_SOFTNESS)}% blend)`

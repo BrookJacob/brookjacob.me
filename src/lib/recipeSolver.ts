@@ -132,8 +132,8 @@ function evaluateMix(
 }
 
 function recipeFingerprint(ingredients: RecipeIngredient[]): string {
-  return [...ingredients]
-    .sort((a, b) => a.inkId.localeCompare(b.inkId))
+  return ingredients
+    .toSorted((a, b) => a.inkId.localeCompare(b.inkId))
     .map((i) => `${i.inkId}:${Math.round(i.ratio * 20)}`)
     .join('|');
 }
