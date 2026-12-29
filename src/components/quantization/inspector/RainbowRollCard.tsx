@@ -118,7 +118,7 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
             };
           })
           .filter((item): item is { member: RainbowRollMember; widthPct: number | null } => item !== null)
-      : (roll.reversed ? [...members].reverse() : members).map((member) => ({
+      : (roll.reversed ? members.toReversed() : members).map((member) => ({
           member,
           widthPct: null,
         }));

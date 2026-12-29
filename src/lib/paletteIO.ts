@@ -236,7 +236,7 @@ export const filterPaletteForImage = (
 
   // Guard: if nothing matched within threshold, keep the closest 2 (or 1) so the studio never has an empty palette
   if (matched.length === 0 && scored.length > 0) {
-    const byClosest = [...scored].sort((a, b) => a.minDeltaE - b.minDeltaE);
+    const byClosest = scored.toSorted((a, b) => a.minDeltaE - b.minDeltaE);
     const keepCount = Math.min(2, byClosest.length);
     return {
       matched: byClosest.slice(0, keepCount).map((s) => s.hex),
