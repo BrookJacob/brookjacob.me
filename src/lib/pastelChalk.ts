@@ -2,7 +2,7 @@
  * Pastel & Chalk Studio DSP Engine
  *
  * Pure TypeScript module (zero DOM dependencies) emulating physical pastel
- * drawing & chalk-manner print/study media:
+ * drawing grounded strictly in the Caran d'Ache Neocolor II Box of 30 (7500.330):
  *   1. Soft / Chalk Pastel: dry pigment catching raised paper tooth (scumbling),
  *      toned substrate peek-through in valleys, matte chalk lift, and directional
  *      finger/chamois smudging along contour tangents.
@@ -11,10 +11,11 @@
  *      impasto ridge shading.
  *   3. Procedural Paper Substrates: Ingres Laid (ribs + chain lines), Sanded
  *      Pastel Board (mineral grit), Cold-Press Cotton Rag, and Woven Canvas.
- *   4. Pastel Box Stick Palette: deterministic CIELAB K-Means++ extraction of
- *      real-world stick swatches with coverage % for studio reference cards.
+ *   4. Caran d'Ache Neocolor II Box of 30 Palette Engine: exact CIELAB matching
+ *      and optimal subset selection from the 30 official Neocolor II wax pastels,
+ *      with optical two-stick broken-color layering for intermediate hues.
  */
-import { hexToRgb, labToRgb, rgbToHex, rgbToLab } from './colorMath';
+import { hexToRgb, rgbToLab } from './colorMath';
 import { boxBlurFloat } from './dspUtils';
 
 export type PastelMedium = 'soft-pastel' | 'oil-pastel';
@@ -83,8 +84,72 @@ export const PAPER_TYPE_OPTIONS: ReadonlyArray<{ id: PastelPaperType; label: str
   { id: 'canvas', label: 'Woven Canvas' },
 ];
 
+export interface NeocolorStickDefinition {
+  /** Official 3-digit Caran d'Ache Neocolor II color code (Box of 30, Ref. 7500.330). */
+  code: string;
+  name: string;
+  hex: string;
+  r: number;
+  g: number;
+  b: number;
+  lab: readonly [number, number, number];
+}
+
+const RAW_NEOCOLOR_II_30: ReadonlyArray<readonly [string, string, string]> = [
+  ['001', 'White', '#FFFFFF'],
+  ['003', 'Light Grey', '#D3D3D3'],
+  ['005', 'Grey', '#808080'],
+  ['009', 'Black', '#222222'],
+  ['010', 'Yellow', '#FFE000'],
+  ['030', 'Orange', '#F68127'],
+  ['035', 'Ochre', '#DA9544'],
+  ['049', 'Raw Umber', '#6F4A2E'],
+  ['051', 'Salmon', '#F49983'],
+  ['059', 'Brown', '#6E473B'],
+  ['060', 'Vermilion', '#EB4027'],
+  ['065', 'Russet', '#9E472A'],
+  ['070', 'Scarlet', '#E2242A'],
+  ['080', 'Carmine', '#CC264D'],
+  ['081', 'Pink', '#E87A90'],
+  ['090', 'Purple', '#7B3F93'],
+  ['110', 'Lilac', '#B388CE'],
+  ['120', 'Violet', '#433E9B'],
+  ['131', 'Periwinkle Blue', '#7B88C3'],
+  ['140', 'Ultramarine', '#24499A'],
+  ['159', 'Prussian Blue', '#18355E'],
+  ['160', 'Cobalt Blue', '#1E72B9'],
+  ['161', 'Light Blue', '#59B9EA'],
+  ['171', 'Turquoise Blue', '#0097A9'],
+  ['180', 'Malachite Green', '#00855A'],
+  ['210', 'Emerald Green', '#00965E'],
+  ['230', 'Yellow Green', '#8CC63F'],
+  ['240', 'Lemon Yellow', '#FFED00'],
+  ['245', 'Light Olive', '#A4B66B'],
+  ['249', 'Olive', '#6F743E'],
+];
+
+/** Official 30-color Caran d'Ache Neocolor II Assortment Tin (Ref. 7500.330). */
+export const NEOCOLOR_II_30_SET: ReadonlyArray<NeocolorStickDefinition> = RAW_NEOCOLOR_II_30.map(
+  ([code, name, hex]) => {
+    const { r, g, b } = hexToRgb(hex);
+    return {
+      code,
+      name,
+      hex,
+      r,
+      g,
+      b,
+      lab: rgbToLab(r, g, b),
+    };
+  }
+);
+
 export interface PastelStickSwatch {
   index: number;
+  /** Official 3-digit Caran d'Ache Neocolor II code (e.g. '140'). */
+  code: string;
+  /** Official Caran d'Ache color name (e.g. 'Ultramarine'). */
+  name: string;
   hex: string;
   r: number;
   g: number;
@@ -118,10 +183,10 @@ export interface PastelChalkParams {
   impastoRelief: number;
   /** Oil pastel / pigment vibrancy boost (0.6..1.6). */
   vibrancy: number;
-  /** Constrain pigments to an extracted finite pastel stick box. */
-  useStickPalette: boolean;
-  /** Number of pastel sticks in the extracted box (6..32). */
+  /** Maximum number of sticks pulled from the Caran d'Ache Neocolor II Box of 30 (4..30). */
   stickCount: number;
+  /** Optional list of Neocolor II 3-digit codes excluded from the tin (e.g. ['009']). */
+  disabledStickCodes: string[];
   /** Deterministic stroke & grain seed. */
   seed: number;
   /** Physical drawing width in inches (4..30) for transfer/print sizing. */
@@ -143,8 +208,8 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   chalkiness: 0.32,
   impastoRelief: 0.58,
   vibrancy: 1.12,
-  useStickPalette: true,
-  stickCount: 18,
+  stickCount: 30,
+  disabledStickCodes: [],
   seed: 108,
   drawingWidthIn: 11,
 };
@@ -303,27 +368,38 @@ function tunePigmentRgb(
 }
 
 /**
- * Deterministic CIELAB K-Means++ extraction of a finite pastel stick palette.
- * Returns sorted sticks (darkest -> lightest) and per-pixel nearest stick index map.
+ * Match every pixel strictly to the Caran d'Ache Neocolor II Box of 30 (Ref. 7500.330)
+ * in perceptual CIELAB space. When `stickCount < eligible.length`, uses greedy CIELAB
+ * perceptual error reduction (k-medoids) to pull the optimal real sticks from the tin.
+ *
+ * Also computes each pixel's 2nd-nearest stick and optical mix ratio so intermediate
+ * hues can be layered optically using two real Neocolor II sticks (broken-color scumbling).
  */
-function extractPastelStickBox(
+function matchNeocolorStickBox(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
   stickCount: number,
+  disabledStickCodes: ReadonlyArray<string>,
   medium: PastelMedium,
   vibrancy: number,
-  chalkiness: number,
-  seed: number
+  chalkiness: number
 ): {
   sticks: PastelStickSwatch[];
   stickMap: Uint8Array;
+  secondStickMap: Uint8Array;
+  secondStickProb: Uint8Array;
   tunedRgb: Float32Array;
 } {
   const n = width * height;
-  const k = clamp(Math.round(stickCount), 4, 32);
+  const disabledSet = new Set(disabledStickCodes);
+  let eligible = NEOCOLOR_II_30_SET.filter((st) => !disabledSet.has(st.code));
+  if (eligible.length === 0) {
+    eligible = [...NEOCOLOR_II_30_SET];
+  }
+  const maxSticks = clamp(Math.round(stickCount), 1, eligible.length);
 
-  // Pre-tune source pixels to pastel pigment colors
+  // Pre-tune source pixels before Lab matching (controls how warmth/vibrancy biases stick selection)
   const tunedRgb = new Float32Array(n * 3);
   for (let p = 0, i = 0, j = 0; p < n; p++, i += 4, j += 3) {
     const [tr, tg, tb] = tunePigmentRgb(
@@ -339,166 +415,167 @@ function extractPastelStickBox(
     tunedRgb[j + 2] = tb;
   }
 
-  // Build strided sample set (up to ~3000 pixels) in CIELAB for fast deterministic K-Means++
-  const stride = Math.max(1, Math.floor(n / 2800));
-  const sampleCount = Math.ceil(n / stride);
-  const sampleLab = new Float32Array(sampleCount * 3);
-  for (let s = 0, p = 0; s < sampleCount && p < n; s++, p += stride) {
-    const j = p * 3;
-    const [L, a, b] = rgbToLab(tunedRgb[j], tunedRgb[j + 1], tunedRgb[j + 2]);
-    sampleLab[s * 3] = L;
-    sampleLab[s * 3 + 1] = a;
-    sampleLab[s * 3 + 2] = b;
-  }
+  // Optimal greedy CIELAB subset selection when pulling fewer than all eligible sticks
+  let activeDefs: NeocolorStickDefinition[] = eligible;
+  if (maxSticks < eligible.length) {
+    const stride = Math.max(1, Math.floor(n / 1800));
+    const sampleCount = Math.ceil(n / stride);
+    const m = eligible.length;
+    const distMatrix = new Float32Array(sampleCount * m);
 
-  // Seeded K-Means++ initialization
-  const centroids = new Float32Array(k * 3);
-  const firstIdx = Math.floor(hash01(seed, k, 13) * sampleCount) % sampleCount;
-  centroids[0] = sampleLab[firstIdx * 3];
-  centroids[1] = sampleLab[firstIdx * 3 + 1];
-  centroids[2] = sampleLab[firstIdx * 3 + 2];
-
-  const minDist = new Float32Array(sampleCount).fill(Infinity);
-  for (let c = 1; c < k; c++) {
-    const prevL = centroids[(c - 1) * 3];
-    const prevA = centroids[(c - 1) * 3 + 1];
-    const prevB = centroids[(c - 1) * 3 + 2];
-    let totalD = 0;
-    for (let s = 0; s < sampleCount; s++) {
-      const off = s * 3;
-      const dL = sampleLab[off] - prevL;
-      const da = sampleLab[off + 1] - prevA;
-      const db = sampleLab[off + 2] - prevB;
-      const d = dL * dL + da * da + db * db;
-      if (d < minDist[s]) minDist[s] = d;
-      totalD += minDist[s];
+    for (let s = 0, p = 0; s < sampleCount && p < n; s++, p += stride) {
+      const j = p * 3;
+      const [L, a, b] = rgbToLab(tunedRgb[j], tunedRgb[j + 1], tunedRgb[j + 2]);
+      const rowOff = s * m;
+      for (let c = 0; c < m; c++) {
+        const [cL, cA, cB] = eligible[c].lab;
+        const dL = L - cL;
+        const da = a - cA;
+        const db = b - cB;
+        distMatrix[rowOff + c] = dL * dL + da * da + db * db;
+      }
     }
-    let pick = 0;
-    if (totalD > 1e-6) {
-      const target = hash01(c, seed, 37) * totalD;
-      let acc = 0;
+
+    const bestErr = new Float32Array(sampleCount).fill(Infinity);
+    const chosenFlags = new Uint8Array(m);
+    const chosenIndices: number[] = [];
+
+    for (let step = 0; step < maxSticks; step++) {
+      let bestCand = -1;
+      let bestTotalErr = Infinity;
+      for (let c = 0; c < m; c++) {
+        if (chosenFlags[c]) continue;
+        let total = 0;
+        for (let s = 0; s < sampleCount; s++) {
+          const d = distMatrix[s * m + c];
+          total += d < bestErr[s] ? d : bestErr[s];
+        }
+        if (total < bestTotalErr) {
+          bestTotalErr = total;
+          bestCand = c;
+        }
+      }
+      if (bestCand < 0) break;
+      chosenFlags[bestCand] = 1;
+      chosenIndices.push(bestCand);
       for (let s = 0; s < sampleCount; s++) {
-        acc += minDist[s];
-        if (acc >= target) {
-          pick = s;
-          break;
-        }
-      }
-    } else {
-      pick = (c * 7) % sampleCount;
-    }
-    centroids[c * 3] = sampleLab[pick * 3];
-    centroids[c * 3 + 1] = sampleLab[pick * 3 + 1];
-    centroids[c * 3 + 2] = sampleLab[pick * 3 + 2];
-  }
-
-  // 8 Lloyd iterations on the Lab sample set
-  const sumL = new Float64Array(k);
-  const sumA = new Float64Array(k);
-  const sumB = new Float64Array(k);
-  const counts = new Uint32Array(k);
-
-  for (let iter = 0; iter < 8; iter++) {
-    sumL.fill(0);
-    sumA.fill(0);
-    sumB.fill(0);
-    counts.fill(0);
-
-    for (let s = 0; s < sampleCount; s++) {
-      const off = s * 3;
-      const L = sampleLab[off];
-      const a = sampleLab[off + 1];
-      const b = sampleLab[off + 2];
-      let bestC = 0;
-      let bestD = Infinity;
-      for (let c = 0; c < k; c++) {
-        const co = c * 3;
-        const dL = L - centroids[co];
-        const da = a - centroids[co + 1];
-        const db = b - centroids[co + 2];
-        const d = dL * dL + da * da + db * db;
-        if (d < bestD) {
-          bestD = d;
-          bestC = c;
-        }
-      }
-      sumL[bestC] += L;
-      sumA[bestC] += a;
-      sumB[bestC] += b;
-      counts[bestC]++;
-    }
-
-    for (let c = 0; c < k; c++) {
-      if (counts[c] > 0) {
-        centroids[c * 3] = sumL[c] / counts[c];
-        centroids[c * 3 + 1] = sumA[c] / counts[c];
-        centroids[c * 3 + 2] = sumB[c] / counts[c];
+        const d = distMatrix[s * m + bestCand];
+        if (d < bestErr[s]) bestErr[s] = d;
       }
     }
+
+    activeDefs = chosenIndices.map((idx) => eligible[idx]);
   }
 
-  // Sort centroids darkest -> lightest by Lab L*
-  const order = Array.from({ length: k }, (_, i) => i).sort(
-    (a, b) => centroids[a * 3] - centroids[b * 3]
-  );
-  const sortedRgb = new Uint8Array(k * 3);
-  const sortedLab = new Float32Array(k * 3);
-  for (let idx = 0; idx < k; idx++) {
-    const src = order[idx];
-    const L = centroids[src * 3];
-    const a = centroids[src * 3 + 1];
-    const b = centroids[src * 3 + 2];
-    sortedLab[idx * 3] = L;
-    sortedLab[idx * 3 + 1] = a;
-    sortedLab[idx * 3 + 2] = b;
-    const [r, g, bl] = labToRgb(L, a, b);
-    sortedRgb[idx * 3] = r;
-    sortedRgb[idx * 3 + 1] = g;
-    sortedRgb[idx * 3 + 2] = bl;
-  }
+  // Sort active Neocolor II sticks darkest -> lightest by Lab L*
+  const sortedDefs = [...activeDefs].sort((a, b) => a.lab[0] - b.lab[0]);
+  const k = sortedDefs.length;
 
-  // Assign every pixel to its nearest stick (using fast RGB distance for speed; centroids are Lab-optimal)
+  // Build 5-bit (32x32x32) exact CIELAB lookup table for O(1) per-pixel 1st & 2nd stick lookup
+  const lutBest1 = new Uint8Array(32768);
+  const lutBest2 = new Uint8Array(32768);
+  const lutMix2 = new Uint8Array(32768);
+  const lutComputed = new Uint8Array(32768);
+
   const stickMap = new Uint8Array(n);
+  const secondStickMap = new Uint8Array(n);
+  const secondStickProb = new Uint8Array(n);
   const fullCounts = new Uint32Array(k);
+
   for (let p = 0, j = 0; p < n; p++, j += 3) {
     const r = tunedRgb[j];
     const g = tunedRgb[j + 1];
     const b = tunedRgb[j + 2];
-    let bestC = 0;
-    let bestD = Infinity;
-    for (let c = 0; c < k; c++) {
-      const co = c * 3;
-      const dr = r - sortedRgb[co];
-      const dg = g - sortedRgb[co + 1];
-      const db = b - sortedRgb[co + 2];
-      // Perceptual redmean-weighted squared RGB distance
-      const d = 2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db;
-      if (d < bestD) {
-        bestD = d;
-        bestC = c;
+    const r5 = (r >> 3) & 31;
+    const g5 = (g >> 3) & 31;
+    const b5 = (b >> 3) & 31;
+    const bin = (r5 << 10) | (g5 << 5) | b5;
+
+    if (lutComputed[bin] === 0) {
+      const [L, a, bl] = rgbToLab((r5 << 3) + 4, (g5 << 3) + 4, (b5 << 3) + 4);
+      let b1 = 0;
+      let d1 = Infinity;
+      let b2 = 0;
+      let d2 = Infinity;
+
+      for (let c = 0; c < k; c++) {
+        const [cL, cA, cB] = sortedDefs[c].lab;
+        const dL = L - cL;
+        const da = a - cA;
+        const db = bl - cB;
+        const d = dL * dL + da * da + db * db;
+        if (d < d1) {
+          d2 = d1;
+          b2 = b1;
+          d1 = d;
+          b1 = c;
+        } else if (d < d2) {
+          d2 = d;
+          b2 = c;
+        }
       }
+
+      lutBest1[bin] = b1;
+      lutBest2[bin] = k > 1 ? b2 : b1;
+
+      // Optical broken-color layering probability when color sits between two Neocolor II sticks
+      let mixProb = 0;
+      if (k > 1 && d1 > 28 && d2 < Infinity) {
+        const e1 = Math.sqrt(d1);
+        const e2 = Math.sqrt(d2);
+        const ratio = e1 / Math.max(1e-4, e1 + e2); // [0..0.5]
+        mixProb = clamp((ratio - 0.16) * 1.15, 0, 0.42);
+      }
+      lutMix2[bin] = Math.round(mixProb * 255);
+      lutComputed[bin] = 1;
     }
-    stickMap[p] = bestC;
-    fullCounts[bestC]++;
+
+    const s1 = lutBest1[bin];
+    stickMap[p] = s1;
+    secondStickMap[p] = lutBest2[bin];
+    secondStickProb[p] = lutMix2[bin];
+    fullCounts[s1]++;
   }
 
+  // Compact to only sticks actually used in this artwork (keeping index alignment exact)
+  const remap = new Uint8Array(k);
   const sticks: PastelStickSwatch[] = [];
   for (let c = 0; c < k; c++) {
-    const co = c * 3;
-    const r = sortedRgb[co];
-    const g = sortedRgb[co + 1];
-    const b = sortedRgb[co + 2];
+    if (fullCounts[c] === 0 && sticks.length > 0) continue;
+    const def = sortedDefs[c];
+    const newIdx = sticks.length;
+    remap[c] = newIdx;
     sticks.push({
-      index: c,
-      hex: rgbToHex(r, g, b),
-      r,
-      g,
-      b,
+      index: newIdx,
+      code: def.code,
+      name: def.name,
+      hex: def.hex,
+      r: def.r,
+      g: def.g,
+      b: def.b,
       coveragePct: n > 0 ? Math.round((fullCounts[c] / n) * 1000) / 10 : 0,
     });
   }
 
-  return { sticks, stickMap, tunedRgb };
+  // If any unused sticks were skipped, remap stickMap and secondStickMap cleanly
+  if (sticks.length < k) {
+    // Fill remap for any skipped index to nearest kept stick (index 0 safe fallback)
+    for (let c = 0; c < k; c++) {
+      if (fullCounts[c] === 0) remap[c] = 0;
+    }
+    for (let p = 0; p < n; p++) {
+      stickMap[p] = remap[stickMap[p]];
+      const s2Raw = secondStickMap[p];
+      if (fullCounts[s2Raw] > 0) {
+        secondStickMap[p] = remap[s2Raw];
+      } else {
+        secondStickMap[p] = stickMap[p];
+        secondStickProb[p] = 0;
+      }
+    }
+  }
+
+  return { sticks, stickMap, secondStickMap, secondStickProb, tunedRgb };
 }
 
 /**
@@ -641,15 +718,15 @@ export function generatePastelChalk(
     params.seed
   );
 
-  const { sticks, stickMap, tunedRgb } = extractPastelStickBox(
+  const { sticks, stickMap, secondStickMap, secondStickProb, tunedRgb } = matchNeocolorStickBox(
     rgba,
     safeW,
     safeH,
     params.stickCount,
+    params.disabledStickCodes ?? [],
     params.medium,
     params.vibrancy,
-    params.chalkiness,
-    params.seed
+    params.chalkiness
   );
 
   const { tx, ty, gradMag, flowAngle } = computeStrokeFlowField(
@@ -681,31 +758,25 @@ export function generatePastelChalk(
   const baseLength = clamp(params.strokeLength, 8, 44);
   const pressure = clamp(params.pressure, 0.2, 1.0);
 
-  // Helper to resolve pigment RGB at a seed pixel (either finite stick box or continuous pigment)
+  // Resolve pigment strictly from the Caran d'Ache Neocolor II Box of 30 sticks.
+  // When a source hue sits between two real sticks, underpainting & scumble strokes
+  // optically layer the 2nd-nearest Neocolor II stick beneath the 1st-nearest stick.
   const getPigmentAt = (
     p: number,
+    passIdx: number,
     jitterSeed: number
   ): [number, number, number] => {
-    let pr: number;
-    let pg: number;
-    let pb: number;
-    if (params.useStickPalette && sticks.length > 0) {
-      const st = sticks[stickMap[p]];
-      // Blend 82% stick swatch + 18% local source so optical broken-color layering feels alive
-      pr = st.r * 0.82 + tunedRgb[p * 3] * 0.18;
-      pg = st.g * 0.82 + tunedRgb[p * 3 + 1] * 0.18;
-      pb = st.b * 0.82 + tunedRgb[p * 3 + 2] * 0.18;
-    } else {
-      pr = tunedRgb[p * 3];
-      pg = tunedRgb[p * 3 + 1];
-      pb = tunedRgb[p * 3 + 2];
+    const prob2 = secondStickProb[p] / 255;
+    let useSecond = false;
+    if (prob2 > 0.01) {
+      const roll = hash01(p, jitterSeed, 211);
+      // Favor 2nd stick slightly more on under-painting pass (pass 0) for authentic optical layering
+      const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
+      useSecond = roll < threshold;
     }
-    // Subtle hand-picked stick variation for broken-color vibrancy
-    const jAmt = isOil ? 10 : 12;
-    pr = clamp(pr + (hash01(p, jitterSeed, 211) - 0.5) * jAmt, 0, 255);
-    pg = clamp(pg + (hash01(p, jitterSeed, 223) - 0.5) * jAmt, 0, 255);
-    pb = clamp(pb + (hash01(p, jitterSeed, 227) - 0.5) * jAmt, 0, 255);
-    return [pr, pg, pb];
+    const st = sticks[useSecond ? secondStickMap[p] : stickMap[p]] ?? sticks[0];
+    if (!st) return [paperRgb.r, paperRgb.g, paperRgb.b];
+    return [st.r, st.g, st.b];
   };
 
   let strokeCount = 0;
@@ -882,7 +953,7 @@ export function generatePastelChalk(
         if (gradMag[p] < 0.22 && lum < 0.74) continue;
       }
 
-      const [pr, pg, pb] = getPigmentAt(p, passIdx * 101 + idx);
+      const [pr, pg, pb] = getPigmentAt(p, passIdx, passIdx * 101 + idx);
 
       // Skip laying down pigment identical to bare toned paper during soft-pastel under-pass so real paper breathes
       if (!isOil && passIdx === 0) {
@@ -1073,7 +1144,7 @@ export function generatePastelChalk(
       pigmentCoveragePct,
       paperShowThroughPct,
       strokeCount,
-      stickCount: params.useStickPalette ? sticks.length : 0,
+      stickCount: sticks.length,
       status,
       warnings,
     },
@@ -1161,10 +1232,13 @@ export function buildPastelRecipeNotes(
   ];
 
   if (result.sticks.length > 0) {
-    lines.push('', `PASTEL STICK BOX (${result.sticks.length} STICKS · DARK -> LIGHT):`);
+    lines.push(
+      '',
+      `CARAN D'ACHE NEOCOLOR II · BOX OF 30 (7500.330) — ${result.sticks.length} STICKS USED (DARK -> LIGHT):`
+    );
     for (const st of result.sticks) {
       lines.push(
-        `  • Stick ${String(st.index + 1).padStart(2, '0')}: ${st.hex.toUpperCase()} (${st.coveragePct.toFixed(1)}%)`
+        `  • ${st.code} ${st.name.padEnd(16, ' ')} ${st.hex.toUpperCase()} (${st.coveragePct.toFixed(1)}%)`
       );
     }
   }

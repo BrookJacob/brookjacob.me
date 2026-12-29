@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_PASTEL_PARAMS,
+  NEOCOLOR_II_30_SET,
   buildPaperHeightmap,
   buildPastelRecipeNotes,
   generatePastelChalk,
@@ -48,11 +49,21 @@ describe('pastelChalk engine', () => {
     expect(res.width).toBe(w);
     expect(res.height).toBe(h);
     expect(res.compositeRgba.length).toBe(w * h * 4);
-    expect(res.sticks.length).toBe(12);
+    expect(res.sticks.length).toBeGreaterThan(0);
+    expect(res.sticks.length).toBeLessThanOrEqual(12);
     expect(res.preflight.strokeCount).toBeGreaterThan(40);
     expect(res.preflight.pigmentCoveragePct).toBeGreaterThan(25);
 
-    // Sticks are sorted darkest -> lightest (coverage sums to ~100%)
+    // Every stick must come strictly from the Caran d'Ache Neocolor II Box of 30
+    const neocolorByCode = new Map(NEOCOLOR_II_30_SET.map((s) => [s.code, s]));
+    for (const st of res.sticks) {
+      const def = neocolorByCode.get(st.code);
+      expect(def).toBeDefined();
+      expect(st.name).toBe(def!.name);
+      expect(st.hex).toBe(def!.hex);
+    }
+
+    // Coverage sums to ~100%
     const totalPct = res.sticks.reduce((acc, s) => acc + s.coveragePct, 0);
     expect(totalPct).toBeGreaterThan(98);
     expect(totalPct).toBeLessThan(102);
@@ -64,7 +75,27 @@ describe('pastelChalk engine', () => {
 
     const notes = buildPastelRecipeNotes('landscape', { ...DEFAULT_PASTEL_PARAMS, medium }, res);
     expect(notes).toContain('PASTEL & CHALK STUDIO SHEET');
-    expect(notes).toContain('PASTEL STICK BOX (12 STICKS');
+    expect(notes).toContain("CARAN D'ACHE NEOCOLOR II · BOX OF 30 (7500.330)");
+  });
+
+  it('contains all 30 unique Caran dAche Neocolor II sticks and respects disabledStickCodes', () => {
+    expect(NEOCOLOR_II_30_SET.length).toBe(30);
+    const uniqueCodes = new Set(NEOCOLOR_II_30_SET.map((s) => s.code));
+    expect(uniqueCodes.size).toBe(30);
+
+    const w = 64;
+    const h = 48;
+    const rgba = makeColorTestImage(w, h);
+    const excluded = ['009', '140', '035', '160'];
+    const res = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      stickCount: 16,
+      disabledStickCodes: excluded,
+    });
+
+    for (const st of res.sticks) {
+      expect(excluded).not.toContain(st.code);
+    }
   });
 
   it.each(paperTypes)('generates normalized [0, 1] heightmap with texture variance for "%s"', (paperType) => {
