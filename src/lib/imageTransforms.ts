@@ -1,0 +1,733 @@
+/**
+ * Pure non-destructive source image transform engine.
+ *
+ * Supports interactive cropping (freeform + aspect-locked), 90° quarter-turns,
+ * horizontal/vertical flipping, fine straightening with automatic zoom-to-fill
+ * (zero empty corners), and pixel-accurate brightness/contrast/saturation.
+ *
+ * Shared by Quantization Studio and RGB Dot Matrix Studio.
+ */
+
+export type QuarterTurn = 0 | 90 | 180 | 270;
+
+export interface NormalizedCropRect {
+  /** Normalized left edge in [0..1] within the oriented/straightened frame */
+  x: number;
+  /** Normalized top edge in [0..1] within the oriented/straightened frame */
+  y: number;
+  /** Normalized width in (0..1] */
+  width: number;
+  /** Normalized height in (0..1] */
+  height: number;
+}
+
+export interface ImageTransforms {
+  crop: NormalizedCropRect;
+  rotate90: QuarterTurn;
+  /** Fine straighten rotation in degrees [-45..45] */
+  straightenDeg: number;
+  flipX: boolean;
+  flipY: boolean;
+  /** Brightness adjustment in [-100..100], 0 = neutral */
+  brightness: number;
+  /** Contrast adjustment in [-100..100], 0 = neutral */
+  contrast: number;
+  /** Saturation adjustment in [-100..100], 0 = neutral */
+  saturation: number;
+}
+
+export type AspectRatioPresetId =
+  | 'free'
+  | 'original'
+  | '1:1'
+  | '4:5'
+  | '3:4'
+  | '2:3'
+  | '5:7'
+  | '11:14'
+  | '16:9';
+
+export interface AspectRatioPreset {
+  id: AspectRatioPresetId;
+  label: string;
+  /** Width / height ratio when non-null (null for 'free' and 'original') */
+  ratio: number | null;
+}
+
+export type CropHandle = 'move' | 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se';
+
+export const MIN_CROP_FRACTION = 0.05;
+export const MAX_STRAIGHTEN_DEG = 45;
+
+export const DEFAULT_CROP_RECT: NormalizedCropRect = {
+  x: 0,
+  y: 0,
+  width: 1,
+  height: 1,
+};
+
+export const DEFAULT_IMAGE_TRANSFORMS: ImageTransforms = {
+  crop: { ...DEFAULT_CROP_RECT },
+  rotate90: 0,
+  straightenDeg: 0,
+  flipX: false,
+  flipY: false,
+  brightness: 0,
+  contrast: 0,
+  saturation: 0,
+};
+
+export const ASPECT_RATIO_PRESETS: ReadonlyArray<AspectRatioPreset> = [
+  { id: 'free', label: 'Free', ratio: null },
+  { id: 'original', label: 'Original', ratio: null },
+  { id: '1:1', label: '1:1', ratio: 1 },
+  { id: '4:5', label: '4:5', ratio: 4 / 5 },
+  { id: '3:4', label: '3:4', ratio: 3 / 4 },
+  { id: '2:3', label: '2:3', ratio: 2 / 3 },
+  { id: '5:7', label: '5:7', ratio: 5 / 7 },
+  { id: '11:14', label: '11:14', ratio: 11 / 14 },
+  { id: '16:9', label: '16:9', ratio: 16 / 9 },
+];
+
+const EPS = 1e-4;
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v));
+}
+
+function roundTo(v: number, decimals = 6): number {
+  const f = 10 ** decimals;
+  return Math.round(v * f) / f;
+}
+
+export function isDefaultCrop(crop: NormalizedCropRect): boolean {
+  return (
+    Math.abs(crop.x) < EPS &&
+    Math.abs(crop.y) < EPS &&
+    Math.abs(crop.width - 1) < EPS &&
+    Math.abs(crop.height - 1) < EPS
+  );
+}
+
+export function hasToneAdjustments(t: ImageTransforms): boolean {
+  return t.brightness !== 0 || t.contrast !== 0 || t.saturation !== 0;
+}
+
+export function isDefaultImageTransforms(t: ImageTransforms): boolean {
+  return (
+    isDefaultCrop(t.crop) &&
+    t.rotate90 === 0 &&
+    Math.abs(t.straightenDeg) < EPS &&
+    !t.flipX &&
+    !t.flipY &&
+    !hasToneAdjustments(t)
+  );
+}
+
+export function imageTransformsEqual(a: ImageTransforms, b: ImageTransforms): boolean {
+  return (
+    Math.abs(a.crop.x - b.crop.x) < EPS &&
+    Math.abs(a.crop.y - b.crop.y) < EPS &&
+    Math.abs(a.crop.width - b.crop.width) < EPS &&
+    Math.abs(a.crop.height - b.crop.height) < EPS &&
+    a.rotate90 === b.rotate90 &&
+    Math.abs(a.straightenDeg - b.straightenDeg) < EPS &&
+    a.flipX === b.flipX &&
+    a.flipY === b.flipY &&
+    a.brightness === b.brightness &&
+    a.contrast === b.contrast &&
+    a.saturation === b.saturation
+  );
+}
+
+export function clampCropRect(crop: NormalizedCropRect): NormalizedCropRect {
+  const width = clamp(
+    Number.isFinite(crop.width) ? crop.width : 1,
+    MIN_CROP_FRACTION,
+    1
+  );
+  const height = clamp(
+    Number.isFinite(crop.height) ? crop.height : 1,
+    MIN_CROP_FRACTION,
+    1
+  );
+  const x = clamp(Number.isFinite(crop.x) ? crop.x : 0, 0, 1 - width);
+  const y = clamp(Number.isFinite(crop.y) ? crop.y : 0, 0, 1 - height);
+  return {
+    x: roundTo(x),
+    y: roundTo(y),
+    width: roundTo(width),
+    height: roundTo(height),
+  };
+}
+
+export function validateImageTransforms(raw: unknown): ImageTransforms {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ...DEFAULT_IMAGE_TRANSFORMS, crop: { ...DEFAULT_CROP_RECT } };
+  }
+  const obj = raw as Record<string, unknown>;
+  const rawCrop =
+    obj.crop && typeof obj.crop === 'object' && !Array.isArray(obj.crop)
+      ? (obj.crop as Record<string, unknown>)
+      : null;
+
+  const crop = rawCrop
+    ? clampCropRect({
+        x: typeof rawCrop.x === 'number' ? rawCrop.x : 0,
+        y: typeof rawCrop.y === 'number' ? rawCrop.y : 0,
+        width: typeof rawCrop.width === 'number' ? rawCrop.width : 1,
+        height: typeof rawCrop.height === 'number' ? rawCrop.height : 1,
+      })
+    : { ...DEFAULT_CROP_RECT };
+
+  const rotate90: QuarterTurn =
+    obj.rotate90 === 90 || obj.rotate90 === 180 || obj.rotate90 === 270 ? obj.rotate90 : 0;
+
+  const straightenDeg =
+    typeof obj.straightenDeg === 'number' && Number.isFinite(obj.straightenDeg)
+      ? roundTo(clamp(obj.straightenDeg, -MAX_STRAIGHTEN_DEG, MAX_STRAIGHTEN_DEG), 1)
+      : 0;
+
+  const flipX = typeof obj.flipX === 'boolean' ? obj.flipX : false;
+  const flipY = typeof obj.flipY === 'boolean' ? obj.flipY : false;
+
+  const clampTone = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(clamp(v, -100, 100)) : 0;
+
+  return {
+    crop,
+    rotate90,
+    straightenDeg,
+    flipX,
+    flipY,
+    brightness: clampTone(obj.brightness),
+    contrast: clampTone(obj.contrast),
+    saturation: clampTone(obj.saturation),
+  };
+}
+
+export function getOrientedDimensions(
+  rawWidth: number,
+  rawHeight: number,
+  rotate90: QuarterTurn
+): { width: number; height: number } {
+  const w = Math.max(1, Math.round(rawWidth));
+  const h = Math.max(1, Math.round(rawHeight));
+  if (rotate90 === 90 || rotate90 === 270) {
+    return { width: h, height: w };
+  }
+  return { width: w, height: h };
+}
+
+/**
+ * Exact minimum uniform scale factor (>= 1) so that rotating a `baseW × baseH`
+ * frame by `straightenDeg` still completely covers the axis-aligned `baseW × baseH`
+ * rectangle with zero blank corners.
+ */
+export function computeStraightenFillScale(
+  baseW: number,
+  baseH: number,
+  straightenDeg: number
+): number {
+  if (Math.abs(straightenDeg) < EPS || baseW <= 0 || baseH <= 0) return 1;
+  const rad = (Math.abs(straightenDeg) * Math.PI) / 180;
+  const cos = Math.abs(Math.cos(rad));
+  const sin = Math.abs(Math.sin(rad));
+  const maxRatio = Math.max(baseW / baseH, baseH / baseW);
+  return cos + maxRatio * sin;
+}
+
+function fitWithinDim(
+  width: number,
+  height: number,
+  maxDimension: number
+): { width: number; height: number } {
+  let w = Math.max(1, Math.round(width));
+  let h = Math.max(1, Math.round(height));
+  if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
+    return { width: w, height: h };
+  }
+  if (w > maxDimension || h > maxDimension) {
+    const ratio = Math.min(maxDimension / w, maxDimension / h);
+    w = Math.max(1, Math.round(w * ratio));
+    h = Math.max(1, Math.round(h * ratio));
+  }
+  return { width: w, height: h };
+}
+
+export interface TransformedDimensions {
+  baseWidth: number;
+  baseHeight: number;
+  nativeWidth: number;
+  nativeHeight: number;
+  workingWidth: number;
+  workingHeight: number;
+}
+
+export function getTransformedDimensions(
+  rawWidth: number,
+  rawHeight: number,
+  transforms: ImageTransforms,
+  maxDimension: number
+): TransformedDimensions {
+  const oriented = getOrientedDimensions(rawWidth, rawHeight, transforms.rotate90);
+  const crop = clampCropRect(transforms.crop);
+  const nativeWidth = Math.max(1, Math.round(oriented.width * crop.width));
+  const nativeHeight = Math.max(1, Math.round(oriented.height * crop.height));
+  const working = fitWithinDim(nativeWidth, nativeHeight, maxDimension);
+  return {
+    baseWidth: oriented.width,
+    baseHeight: oriented.height,
+    nativeWidth,
+    nativeHeight,
+    workingWidth: working.width,
+    workingHeight: working.height,
+  };
+}
+
+/**
+ * Visually rotates the current image (including any existing flips and crop box)
+ * by 90° clockwise or counter-clockwise.
+ */
+export function rotateTransforms90(
+  t: ImageTransforms,
+  direction: 'cw' | 'ccw'
+): ImageTransforms {
+  const delta = direction === 'cw' ? 90 : 270;
+  const nextRotate90 = (((t.rotate90 + delta) % 360) as QuarterTurn);
+  const { x, y, width, height } = clampCropRect(t.crop);
+
+  const nextCrop: NormalizedCropRect =
+    direction === 'cw'
+      ? clampCropRect({
+          x: 1 - y - height,
+          y: x,
+          width: height,
+          height: width,
+        })
+      : clampCropRect({
+          x: y,
+          y: 1 - x - width,
+          width: height,
+          height: width,
+        });
+
+  return {
+    ...t,
+    rotate90: nextRotate90,
+    // Under a 90° turn in screen space, screen-space flipX and flipY swap axes
+    flipX: t.flipY,
+    flipY: t.flipX,
+    crop: nextCrop,
+  };
+}
+
+/**
+ * Visually mirrors the current image horizontally or vertically, preserving the
+ * visual appearance of any straighten angle and mirroring the crop selection.
+ */
+export function flipTransforms(t: ImageTransforms, axis: 'x' | 'y'): ImageTransforms {
+  const { x, y, width, height } = clampCropRect(t.crop);
+  if (axis === 'x') {
+    return {
+      ...t,
+      flipX: !t.flipX,
+      straightenDeg: t.straightenDeg === 0 ? 0 : -t.straightenDeg,
+      crop: clampCropRect({
+        x: 1 - x - width,
+        y,
+        width,
+        height,
+      }),
+    };
+  }
+  return {
+    ...t,
+    flipY: !t.flipY,
+    straightenDeg: t.straightenDeg === 0 ? 0 : -t.straightenDeg,
+    crop: clampCropRect({
+      x,
+      y: 1 - y - height,
+      width,
+      height,
+    }),
+  };
+}
+
+/**
+ * Computes a crop rectangle anchored near `currentCrop`'s center that satisfies
+ * `targetAspectRatio` (`pixelWidth / pixelHeight`) within `[0, 1] × [0, 1]`.
+ */
+export function fitCropToAspectRatio(
+  currentCrop: NormalizedCropRect,
+  baseW: number,
+  baseH: number,
+  targetAspectRatio: number
+): NormalizedCropRect {
+  if (baseW <= 0 || baseH <= 0 || targetAspectRatio <= 0) {
+    return clampCropRect(currentCrop);
+  }
+  const c = clampCropRect(currentCrop);
+  const imgAspect = baseW / baseH;
+  // Normalized w / h ratio needed to achieve pixel aspect `targetAspectRatio`
+  const rNorm = targetAspectRatio / imgAspect;
+
+  const cx = c.x + c.width / 2;
+  const cy = c.y + c.height / 2;
+
+  // Try keeping roughly the same area / fitting inside the current crop's bounding span
+  let w = c.width;
+  let h = w / rNorm;
+  if (h > c.height) {
+    h = c.height;
+    w = h * rNorm;
+  }
+
+  // If the current crop was full frame (or very close), maximize within [0,1]^2
+  if (isDefaultCrop(c)) {
+    if (rNorm >= 1) {
+      w = 1;
+      h = 1 / rNorm;
+    } else {
+      h = 1;
+      w = rNorm;
+    }
+  }
+
+  // Ensure minimum crop fraction while respecting [0, 1] bounds
+  const maxW = Math.min(1, rNorm);
+  const minW = Math.min(maxW, Math.max(MIN_CROP_FRACTION, MIN_CROP_FRACTION * rNorm));
+  w = clamp(w, minW, maxW);
+  h = w / rNorm;
+
+  const x = clamp(cx - w / 2, 0, 1 - w);
+  const y = clamp(cy - h / 2, 0, 1 - h);
+
+  return clampCropRect({ x, y, width: w, height: h });
+}
+
+/**
+ * Computes an updated normalized crop rectangle for pointer dragging or keyboard nudging.
+ *
+ * - `'move'` translates without altering dimensions.
+ * - Corner & edge handles keep the opposite corner/edge anchored and stay strictly within [0, 1].
+ * - When `lockedAspectRatio` (`pixelWidth / pixelHeight`) is provided, preserves exact ratio.
+ */
+export function resizeCropRect(
+  startCrop: NormalizedCropRect,
+  handle: CropHandle,
+  deltaNormX: number,
+  deltaNormY: number,
+  baseW: number,
+  baseH: number,
+  lockedAspectRatio: number | null
+): NormalizedCropRect {
+  const s = clampCropRect(startCrop);
+
+  if (handle === 'move') {
+    const x = clamp(s.x + deltaNormX, 0, 1 - s.width);
+    const y = clamp(s.y + deltaNormY, 0, 1 - s.height);
+    return clampCropRect({ x, y, width: s.width, height: s.height });
+  }
+
+  // Freeform resizing
+  if (!lockedAspectRatio || lockedAspectRatio <= 0 || baseW <= 0 || baseH <= 0) {
+    let left = s.x;
+    let right = s.x + s.width;
+    let top = s.y;
+    let bottom = s.y + s.height;
+
+    if (handle.includes('w')) {
+      left = clamp(left + deltaNormX, 0, right - MIN_CROP_FRACTION);
+    }
+    if (handle.includes('e')) {
+      right = clamp(right + deltaNormX, left + MIN_CROP_FRACTION, 1);
+    }
+    if (handle.includes('n')) {
+      top = clamp(top + deltaNormY, 0, bottom - MIN_CROP_FRACTION);
+    }
+    if (handle.includes('s')) {
+      bottom = clamp(bottom + deltaNormY, top + MIN_CROP_FRACTION, 1);
+    }
+
+    return clampCropRect({
+      x: left,
+      y: top,
+      width: right - left,
+      height: bottom - top,
+    });
+  }
+
+  // Aspect-locked resizing
+  const imgAspect = baseW / baseH;
+  const rNorm = lockedAspectRatio / imgAspect;
+  const minW = Math.max(MIN_CROP_FRACTION, MIN_CROP_FRACTION * rNorm);
+  const startRight = s.x + s.width;
+  const startBottom = s.y + s.height;
+
+  // Corner handles: anchor opposite corner strictly
+  if (handle === 'nw' || handle === 'ne' || handle === 'sw' || handle === 'se') {
+    const anchorX = handle.includes('w') ? startRight : s.x;
+    const anchorY = handle.includes('n') ? startBottom : s.y;
+
+    const maxWAvail = handle.includes('w') ? anchorX : 1 - anchorX;
+    const maxHAvail = handle.includes('n') ? anchorY : 1 - anchorY;
+    const maxW = Math.min(maxWAvail, maxHAvail * rNorm);
+
+    const candWFromX = handle.includes('w')
+      ? s.width - deltaNormX
+      : s.width + deltaNormX;
+    const candHFromY = handle.includes('n')
+      ? s.height - deltaNormY
+      : s.height + deltaNormY;
+
+    const useX = Math.abs(deltaNormX * baseW) >= Math.abs(deltaNormY * baseH);
+    const rawW = useX ? candWFromX : candHFromY * rNorm;
+    const effectiveMinW = Math.min(minW, maxW);
+    const w = clamp(rawW, effectiveMinW, maxW);
+    const h = w / rNorm;
+
+    const x = handle.includes('w') ? anchorX - w : anchorX;
+    const y = handle.includes('n') ? anchorY - h : anchorY;
+
+    return clampCropRect({ x, y, width: w, height: h });
+  }
+
+  // Horizontal edge handles (e / w): anchor opposite vertical edge, expand vertically around center
+  if (handle === 'e' || handle === 'w') {
+    const anchorX = handle === 'w' ? startRight : s.x;
+    const cy = s.y + s.height / 2;
+    const maxWAvail = handle === 'w' ? anchorX : 1 - anchorX;
+    const maxW = Math.min(maxWAvail, rNorm); // max h is 1 => max w is rNorm
+    const rawW = handle === 'w' ? s.width - deltaNormX : s.width + deltaNormX;
+    const effectiveMinW = Math.min(minW, maxW);
+    const w = clamp(rawW, effectiveMinW, maxW);
+    const h = w / rNorm;
+    const x = handle === 'w' ? anchorX - w : anchorX;
+    const y = clamp(cy - h / 2, 0, 1 - h);
+    return clampCropRect({ x, y, width: w, height: h });
+  }
+
+  // Vertical edge handles (n / s): anchor opposite horizontal edge, expand horizontally around center
+  const anchorY = handle === 'n' ? startBottom : s.y;
+  const cx = s.x + s.width / 2;
+  const maxHAvail = handle === 'n' ? anchorY : 1 - anchorY;
+  const maxH = Math.min(maxHAvail, 1 / rNorm); // max w is 1 => max h is 1 / rNorm
+  const minH = Math.max(MIN_CROP_FRACTION, MIN_CROP_FRACTION / rNorm);
+  const rawH = handle === 'n' ? s.height - deltaNormY : s.height + deltaNormY;
+  const effectiveMinH = Math.min(minH, maxH);
+  const h = clamp(rawH, effectiveMinH, maxH);
+  const w = h * rNorm;
+  const x = clamp(cx - w / 2, 0, 1 - w);
+  const y = handle === 'n' ? anchorY - h : anchorY;
+  return clampCropRect({ x, y, width: w, height: h });
+}
+
+/**
+ * Pixel-accurate brightness, contrast, and Rec. 709 saturation pass on RGBA data.
+ * Mutates `data` in place; no-op when all three values are 0.
+ *
+ * Matches standard linear semantics:
+ *   brightness in [-100..100] -> factor = 1 + brightness / 100
+ *   contrast   in [-100..100] -> factor = 1 + contrast / 100 (centered at 128)
+ *   saturation in [-100..100] -> factor = 1 + saturation / 100 (Rec. 709 luma)
+ */
+export function applyToneAdjustmentsToRgba(
+  data: Uint8ClampedArray,
+  brightness: number,
+  contrast: number,
+  saturation: number
+): void {
+  if (brightness === 0 && contrast === 0 && saturation === 0) return;
+
+  const bFactor = 1 + clamp(brightness, -100, 100) / 100;
+  const cFactor = 1 + clamp(contrast, -100, 100) / 100;
+  const sFactor = 1 + clamp(saturation, -100, 100) / 100;
+  const applySat = saturation !== 0;
+
+  // Precompute 256-entry LUT for brightness + contrast
+  const lut = new Uint8ClampedArray(256);
+  for (let i = 0; i < 256; i++) {
+    const b = i * bFactor;
+    const c = (b - 128) * cFactor + 128;
+    lut[i] = c <= 0 ? 0 : c >= 255 ? 255 : Math.round(c);
+  }
+
+  for (let i = 0; i < data.length; i += 4) {
+    let r = lut[data[i]];
+    let g = lut[data[i + 1]];
+    let b = lut[data[i + 2]];
+
+    if (applySat) {
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      r = luma + (r - luma) * sFactor;
+      g = luma + (g - luma) * sFactor;
+      b = luma + (b - luma) * sFactor;
+    }
+
+    data[i] = r;
+    data[i + 1] = g;
+    data[i + 2] = b;
+  }
+}
+
+/**
+ * Renders the full uncropped oriented/flipped/straightened/tone-adjusted preview
+ * onto a canvas (used inside the interactive Crop & Edit modal).
+ */
+export function renderOrientedPreviewToCanvas(
+  source: CanvasImageSource,
+  rawWidth: number,
+  rawHeight: number,
+  targetCanvas: HTMLCanvasElement,
+  transforms: ImageTransforms,
+  maxPreviewDim = 1000
+): { width: number; height: number; baseWidth: number; baseHeight: number } {
+  const oriented = getOrientedDimensions(rawWidth, rawHeight, transforms.rotate90);
+  const preview = fitWithinDim(oriented.width, oriented.height, maxPreviewDim);
+
+  if (targetCanvas.width !== preview.width) targetCanvas.width = preview.width;
+  if (targetCanvas.height !== preview.height) targetCanvas.height = preview.height;
+
+  const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    return {
+      width: preview.width,
+      height: preview.height,
+      baseWidth: oriented.width,
+      baseHeight: oriented.height,
+    };
+  }
+
+  const fillScale = computeStraightenFillScale(
+    oriented.width,
+    oriented.height,
+    transforms.straightenDeg
+  );
+  const scaleX = preview.width / oriented.width;
+  const scaleY = preview.height / oriented.height;
+
+  ctx.save();
+  ctx.clearRect(0, 0, preview.width, preview.height);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  ctx.scale(scaleX, scaleY);
+  ctx.translate(oriented.width / 2, oriented.height / 2);
+  ctx.scale(fillScale, fillScale);
+  if (transforms.straightenDeg !== 0) {
+    ctx.rotate((transforms.straightenDeg * Math.PI) / 180);
+  }
+  if (transforms.flipX || transforms.flipY) {
+    ctx.scale(transforms.flipX ? -1 : 1, transforms.flipY ? -1 : 1);
+  }
+  if (transforms.rotate90 !== 0) {
+    ctx.rotate((transforms.rotate90 * Math.PI) / 180);
+  }
+  ctx.drawImage(source, -rawWidth / 2, -rawHeight / 2, rawWidth, rawHeight);
+  ctx.restore();
+
+  if (hasToneAdjustments(transforms)) {
+    const imgData = ctx.getImageData(0, 0, preview.width, preview.height);
+    applyToneAdjustmentsToRgba(
+      imgData.data,
+      transforms.brightness,
+      transforms.contrast,
+      transforms.saturation
+    );
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  return {
+    width: preview.width,
+    height: preview.height,
+    baseWidth: oriented.width,
+    baseHeight: oriented.height,
+  };
+}
+
+/**
+ * Renders the final cropped + rotated + flipped + straightened + tone-adjusted
+ * image onto `targetCanvas`, constrained to `maxDimension` (pass `Infinity` for
+ * full native resolution).
+ */
+export function renderTransformedImageToCanvas(
+  source: CanvasImageSource,
+  rawWidth: number,
+  rawHeight: number,
+  targetCanvas: HTMLCanvasElement,
+  transforms: ImageTransforms,
+  maxDimension: number
+): TransformedDimensions {
+  const dims = getTransformedDimensions(rawWidth, rawHeight, transforms, maxDimension);
+  const crop = clampCropRect(transforms.crop);
+
+  if (targetCanvas.width !== dims.workingWidth) targetCanvas.width = dims.workingWidth;
+  if (targetCanvas.height !== dims.workingHeight) targetCanvas.height = dims.workingHeight;
+
+  const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return dims;
+
+  // Fast path: untouched transforms match the exact legacy ctx.drawImage call
+  if (isDefaultImageTransforms(transforms)) {
+    ctx.drawImage(source, 0, 0, dims.workingWidth, dims.workingHeight);
+    return dims;
+  }
+
+  const fillScale = computeStraightenFillScale(
+    dims.baseWidth,
+    dims.baseHeight,
+    transforms.straightenDeg
+  );
+  const scaleX = dims.workingWidth / (dims.baseWidth * crop.width);
+  const scaleY = dims.workingHeight / (dims.baseHeight * crop.height);
+
+  ctx.save();
+  ctx.clearRect(0, 0, dims.workingWidth, dims.workingHeight);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  ctx.scale(scaleX, scaleY);
+  ctx.translate(-crop.x * dims.baseWidth, -crop.y * dims.baseHeight);
+  ctx.translate(dims.baseWidth / 2, dims.baseHeight / 2);
+  ctx.scale(fillScale, fillScale);
+  if (transforms.straightenDeg !== 0) {
+    ctx.rotate((transforms.straightenDeg * Math.PI) / 180);
+  }
+  if (transforms.flipX || transforms.flipY) {
+    ctx.scale(transforms.flipX ? -1 : 1, transforms.flipY ? -1 : 1);
+  }
+  if (transforms.rotate90 !== 0) {
+    ctx.rotate((transforms.rotate90 * Math.PI) / 180);
+  }
+  ctx.drawImage(source, -rawWidth / 2, -rawHeight / 2, rawWidth, rawHeight);
+  ctx.restore();
+
+  if (hasToneAdjustments(transforms)) {
+    const imgData = ctx.getImageData(0, 0, dims.workingWidth, dims.workingHeight);
+    applyToneAdjustmentsToRgba(
+      imgData.data,
+      transforms.brightness,
+      transforms.contrast,
+      transforms.saturation
+    );
+    ctx.putImageData(imgData, 0, 0);
+  }
+
+  return dims;
+}
+
+/** Short human-readable summary of active image edits for badges and announcements. */
+export function summarizeImageTransforms(t: ImageTransforms): string | null {
+  const parts: string[] = [];
+  if (!isDefaultCrop(t.crop)) parts.push('Cropped');
+  if (t.rotate90 !== 0) parts.push(`${t.rotate90}°`);
+  if (Math.abs(t.straightenDeg) >= 0.1) {
+    parts.push(`${t.straightenDeg > 0 ? '+' : ''}${t.straightenDeg.toFixed(1)}°`);
+  }
+  if (t.flipX && t.flipY) parts.push('Flipped H/V');
+  else if (t.flipX) parts.push('Flipped H');
+  else if (t.flipY) parts.push('Flipped V');
+  if (hasToneAdjustments(t)) parts.push('Tone');
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
