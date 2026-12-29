@@ -156,4 +156,75 @@ describe('pastelChalk engine', () => {
     expect(empty.width).toBe(0);
     expect(empty.sticks.length).toBe(0);
   });
+
+  it('visibly responds to paper tooth, grain scale, paper tone, chalkiness, and vibrancy sliders', () => {
+    const w = 72;
+    const h = 54;
+    const rgba = makeColorTestImage(w, h);
+    const meanRgbDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let sum = 0;
+      const pixels = a.length / 4;
+      for (let i = 0; i < a.length; i += 4) {
+        sum += (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3;
+      }
+      return sum / pixels;
+    };
+
+    const smoothTooth = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 0,
+    });
+    const heavyTooth = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 1.0,
+    });
+    expect(meanRgbDiff(smoothTooth.compositeRgba, heavyTooth.compositeRgba)).toBeGreaterThan(8);
+    expect(heavyTooth.preflight.paperShowThroughPct).toBeGreaterThan(
+      smoothTooth.preflight.paperShowThroughPct
+    );
+
+    const fineScale = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 0.85,
+      paperScale: 0.6,
+    });
+    const coarseScale = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 0.85,
+      paperScale: 2.2,
+    });
+    expect(meanRgbDiff(fineScale.compositeRgba, coarseScale.compositeRgba)).toBeGreaterThan(6);
+
+    const lightPaper = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 0.8,
+      paperHex: '#f5efe3',
+    });
+    const darkPaper = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      toothStrength: 0.8,
+      paperHex: '#2c3138',
+    });
+    expect(meanRgbDiff(lightPaper.compositeRgba, darkPaper.compositeRgba)).toBeGreaterThan(15);
+
+    const crispChalk = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      chalkiness: 0,
+    });
+    const dustyChalk = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      chalkiness: 1.0,
+    });
+    expect(meanRgbDiff(crispChalk.compositeRgba, dustyChalk.compositeRgba)).toBeGreaterThan(5);
+
+    const mutedVib = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      vibrancy: 0.6,
+    });
+    const vividVib = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      vibrancy: 1.6,
+    });
+    expect(meanRgbDiff(mutedVib.compositeRgba, vividVib.compositeRgba)).toBeGreaterThan(8);
+  });
 });
