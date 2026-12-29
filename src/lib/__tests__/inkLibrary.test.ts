@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   INK_LIBRARY_FORMAT,
   INK_LIBRARY_SCHEMA_VERSION,
+  createCranfieldCaligoProcessInks,
   createInMemoryInkLibrary,
   createStarterInkLibrary,
   createUncalibratedInk,
@@ -21,6 +22,35 @@ describe('Ink Library model, migrations, and API', () => {
       expect(ink.opacityEstimate).toBeLessThanOrEqual(1);
       expect(ink.kSpectrum.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
       expect(ink.sSpectrum.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+    }
+  });
+
+  it('provides the 6-tube Cranfield Caligo Safe Wash Process Set with valid K/S spectra', () => {
+    const caligo = createCranfieldCaligoProcessInks();
+    expect(caligo).toHaveLength(6);
+    const ids = caligo.map((i) => i.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        'caligo-sw-process-blue',
+        'caligo-sw-process-red',
+        'caligo-sw-process-yellow',
+        'caligo-sw-black',
+        'caligo-sw-opaque-white',
+        'caligo-sw-extender',
+      ])
+    );
+    expect(caligo.every((i) => i.brand === 'Cranfield Caligo Safe Wash')).toBe(true);
+    expect(caligo.find((i) => i.id === 'caligo-sw-extender')?.isExtender).toBe(true);
+    for (const ink of caligo) {
+      expect(ink.kSpectrum).toHaveLength(16);
+      expect(ink.sSpectrum).toHaveLength(16);
+      expect(ink.kSpectrum.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+      expect(ink.sSpectrum.every((v) => Number.isFinite(v) && v >= 0)).toBe(true);
+    }
+
+    const starterIds = new Set(createStarterInkLibrary().map((i) => i.id));
+    for (const id of ids) {
+      expect(starterIds.has(id)).toBe(true);
     }
   });
 
