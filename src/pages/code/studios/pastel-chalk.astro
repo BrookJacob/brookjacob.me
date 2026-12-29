@@ -1,0 +1,84 @@
+---
+/**
+ * Pastel & Chalk Studio Page (/code/studios/pastel-chalk)
+ *
+ * Interactive browser studio emulating both Soft/Chalk Pastel (dry powdery
+ * scumbling over laid/sanded paper tooth with chamois smudging) and Oil Pastel
+ * (opaque buttery directional impasto strokes with raking-light ridge relief).
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { PastelChalkStudio } from '../../../components/PastelChalkStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Pastel &amp; Chalk Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Transform artwork into Soft/Chalk Pastel on Ingres laid or sanded paper or buttery Oil Pastel impasto on woven canvas, complete with CIELAB stick-box palette extraction and printable swatch reference cards."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="pastel-chalk" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Soft / Chalk Pastel &amp; Oil Impasto Media Studio
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Pastel &amp; Chalk Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Emulate dry chalk scumbling over ribbed Ingres laid and mineral-sanded papers or lush buttery oil-pastel impasto with raking-light ridge relief — paired with an extracted pastel stick box and printable swatch reference card.
+        </p>
+      </header>
+
+      <PastelChalkStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Procedural Paper Tooth &amp; Dry Scumbling
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Synthesizes Ingres laid ribs, UArt mineral-sanded grit, cold-press cotton rag, and woven linen heightmaps so dry chalk catches raised peaks while toned paper breathes naturally through valleys.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Contour-Guided Soft Smudge &amp; Oil Impasto
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Aligns multi-pass strokes along smoothed structure-tensor contours, finishing soft pastel with edge-preserving directional chamois smudging and oil pastel with raking-light 3D waxy ridge relief.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            CIELAB Pastel Stick Box Extraction
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Clusters source tones into 6–32 physical pastel sticks sorted dark-to-light with exact area coverage, exporting a printable 300 DPI swatch card alongside full-resolution proofs and tiled transfer PDFs.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>

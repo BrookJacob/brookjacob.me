@@ -312,7 +312,8 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                 renderMode:
                   payload.sourceStudio === 'engraving-hatching' ||
                   payload.sourceStudio === 'rgb-dot-matrix' ||
-                  payload.sourceStudio === 'aquatint-mezzotint'
+                  payload.sourceStudio === 'aquatint-mezzotint' ||
+                  payload.sourceStudio === 'pastel-chalk'
                     ? 'full-tone'
                     : prev.config.renderMode,
                 artworkWidthMm:
