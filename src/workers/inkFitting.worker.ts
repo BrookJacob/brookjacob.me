@@ -150,6 +150,10 @@ workerScope.onmessage = (event: MessageEvent<InkStudioWorkerRequest>) => {
     }
 
     if (msg.type === 'detectCard') {
+      if (cancelledIds.has(msg.requestId)) {
+        cancelledIds.delete(msg.requestId);
+        return;
+      }
       workerScope.postMessage({
         type: 'progress',
         requestId: msg.requestId,
@@ -167,6 +171,11 @@ workerScope.onmessage = (event: MessageEvent<InkStudioWorkerRequest>) => {
             warnings: [],
           }
         : detectCardFiducials(msg.rgba, msg.width, msg.height);
+
+      if (cancelledIds.has(msg.requestId)) {
+        cancelledIds.delete(msg.requestId);
+        return;
+      }
 
       if (!detection.found || !detection.corners) {
         workerScope.postMessage({
@@ -192,6 +201,10 @@ workerScope.onmessage = (event: MessageEvent<InkStudioWorkerRequest>) => {
         detection.corners,
         1000
       );
+      if (cancelledIds.has(msg.requestId)) {
+        cancelledIds.delete(msg.requestId);
+        return;
+      }
       if (!warped) {
         workerScope.postMessage({
           type: 'cardDetected',

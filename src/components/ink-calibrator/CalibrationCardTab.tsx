@@ -301,9 +301,14 @@ export const CalibrationCardTab: FC<CalibrationCardTabProps> = ({
 
         {/* Zero-print synthetic scan testing */}
         <section className="p-4 rounded-xl border border-blue-500/35 bg-blue-500/5 space-y-2.5">
-          <h3 className="font-serif text-sm font-bold m-0 text-paper-text dark:text-carbon-text">
-            Test Without Printing (Synthetic Scan)
-          </h3>
+          <div>
+            <h3 className="font-serif text-sm font-bold m-0 text-paper-text dark:text-carbon-text">
+              Test Without Printing (Synthetic Scan)
+            </h3>
+            <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+              Applied when you click Generate Synthetic Scan below.
+            </p>
+          </div>
           <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
             Renders this card with Kubelka-Munk physics plus rotation, uneven lighting, warm lamp cast, and sensor noise, then sends it straight to Scan &amp; Fit.
           </p>

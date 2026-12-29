@@ -122,4 +122,37 @@ describe('calibrationCard & pdfExport', () => {
     expect(scan.width).toBeGreaterThan(400);
     expect(scan.height).toBeGreaterThan(500);
   });
+
+  it('exposes accurate maxFitPatchMm ceiling and reflects ink tintStrength in tint patch previews', () => {
+    const weakInk = { ...sampleInks[0], tintStrength: 0.25 };
+    const strongInk = { ...sampleInks[0], tintStrength: 3.0 };
+
+    const weakCard = buildCalibrationCardLayout({
+      paperSize: 'letter',
+      inks: [weakInk],
+      extender,
+      tintSteps: 2,
+      patchSizeMm: 22,
+      gapMm: 4,
+      includeGrayRef: false,
+      mirrored: false,
+      carveFriendly: false,
+    });
+    const strongCard = buildCalibrationCardLayout({
+      paperSize: 'letter',
+      inks: [strongInk],
+      extender,
+      tintSteps: 2,
+      patchSizeMm: 22,
+      gapMm: 4,
+      includeGrayRef: false,
+      mirrored: false,
+      carveFriendly: false,
+    });
+
+    expect(weakCard.maxFitPatchMm).toBeGreaterThan(22);
+    const weakTint = weakCard.patches.find((p) => p.kind === 'tint')!;
+    const strongTint = strongCard.patches.find((p) => p.kind === 'tint')!;
+    expect(weakTint.previewHex).not.toBe(strongTint.previewHex);
+  });
 });

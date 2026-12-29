@@ -108,19 +108,45 @@ export const InkLibraryPanel: FC<InkLibraryPanelProps> = ({
     try {
       const existing = editingId ? inks.find((i) => i.id === editingId) : undefined;
       if (existing) {
+        const normalizedHex = nominalHex.toLowerCase();
+        const opticsChanged =
+          normalizedHex !== existing.nominalHex.toLowerCase() ||
+          type !== existing.type ||
+          Boolean(isExtender) !== Boolean(existing.isExtender);
+        const freshSpectra = opticsChanged
+          ? createUncalibratedInk({
+              name: name.trim(),
+              brand: brand.trim(),
+              type,
+              nominalHex: normalizedHex,
+              isExtender,
+            })
+          : null;
         const updated: InkRecord = {
           ...existing,
+          ...(freshSpectra
+            ? {
+                kSpectrum: freshSpectra.kSpectrum,
+                sSpectrum: freshSpectra.sSpectrum,
+                opacityEstimate: freshSpectra.opacityEstimate,
+                calibrated: false,
+              }
+            : {}),
           name: name.trim(),
           brand: brand.trim(),
           type,
-          nominalHex: nominalHex.toLowerCase(),
+          nominalHex: normalizedHex,
           isExtender: isExtender || undefined,
           densityGPerMl: Math.max(0.5, parseFloat(densityGPerMl) || 1.15),
           tintStrength: Math.max(0.05, parseFloat(tintStrength) || 1.0),
           notes: notes.trim() || undefined,
         };
         await onSaveInk(updated);
-        onNotify(`Updated "${updated.name}".`);
+        onNotify(
+          opticsChanged
+            ? `Updated "${updated.name}" and recomputed spectral K/S from new color/type.`
+            : `Updated "${updated.name}".`
+        );
       } else {
         const created = createUncalibratedInk({
           name: name.trim(),
