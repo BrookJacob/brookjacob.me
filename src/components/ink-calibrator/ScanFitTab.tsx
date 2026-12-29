@@ -13,6 +13,7 @@ import type { FitObservation, FitReport } from '../../lib/inkFitting';
 import { generateInkId, type InkRecord } from '../../lib/inkLibrary';
 import {
   applyLightingCorrectionToRgba,
+  ingestWarpedCard,
   type FiducialDetectionResult,
   type LightingCorrectionModel,
   type PatchSample,
@@ -80,7 +81,6 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(1);
   const activeReqIdRef = useRef<number | null>(null);
-  const lightingDebounceRef = useRef<number | null>(null);
   const rawCanvasRef = useRef<HTMLCanvasElement>(null);
   const warpedCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -144,13 +144,32 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
     };
     workerRef.current = worker;
     return () => {
-      if (lightingDebounceRef.current !== null) {
-        window.clearTimeout(lightingDebounceRef.current);
-      }
       worker.terminate();
       workerRef.current = null;
     };
   }, [onNotify]);
+
+  // Fast main-thread re-sampling from cached warped buffer (instant, avoids re-running 1000px homography warp)
+  const resampleFromWarped = useCallback(
+    (
+      nextOffsets: Record<number, { dx: number; dy: number }>,
+      ns: number,
+      ng: number
+    ): boolean => {
+      if (!warped) return false;
+      const ingested = ingestWarpedCard(warped.rgba, warped.width, warped.height, layout, {
+        patchOffsets: nextOffsets,
+        whiteStrength: ns,
+        grayStrength: ng,
+      });
+      setSamples(ingested.samples);
+      setLighting(ingested.lighting);
+      setIdStats({ verified: ingested.idVerifiedCount, total: ingested.idTotalCheckable });
+      setFitReport(null);
+      return true;
+    },
+    [layout, warped]
+  );
 
   const dispatchDetect = useCallback(
     (
@@ -352,11 +371,13 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
       },
     };
     setPatchOffsets(nextOffsets);
-    dispatchDetect(
-      scan,
-      manualCorners.length === 4 ? (manualCorners as [Point2D, Point2D, Point2D, Point2D]) : detection?.corners ?? undefined,
-      nextOffsets
-    );
+    if (!resampleFromWarped(nextOffsets, whiteStrength, grayStrength)) {
+      dispatchDetect(
+        scan,
+        manualCorners.length === 4 ? (manualCorners as [Point2D, Point2D, Point2D, Point2D]) : detection?.corners ?? undefined,
+        nextOffsets
+      );
+    }
   };
 
   const handleRunFit = () => {
@@ -603,53 +624,65 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
               </div>
             </div>
 
-            {lighting && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15">
-                <SliderField
-                  label="White-Point Correction"
-                  value={Math.round(whiteStrength * 100)}
-                  min={0}
-                  max={100}
-                  onChange={(v) => {
-                    const ns = v / 100;
-                    setWhiteStrength(ns);
-                    if (!showCorrected) setShowCorrected(true);
-                    if (lightingDebounceRef.current !== null) {
-                      window.clearTimeout(lightingDebounceRef.current);
-                    }
-                    if (scan && detection?.corners) {
-                      const corners = detection.corners;
-                      lightingDebounceRef.current = window.setTimeout(() => {
-                        dispatchDetect(scan, corners, patchOffsets, ns, grayStrength);
-                      }, 140);
-                    }
-                  }}
-                  valueDisplay={`${Math.round(whiteStrength * 100)}%`}
-                />
-                <SliderField
-                  label="Gray Ref Gamma"
-                  value={Math.round(grayStrength * 100)}
-                  min={0}
-                  max={100}
-                  disabled={!lighting.measuredGrayRgb}
-                  onChange={(v) => {
-                    const ng = v / 100;
-                    setGrayStrength(ng);
-                    if (!showCorrected) setShowCorrected(true);
-                    if (lightingDebounceRef.current !== null) {
-                      window.clearTimeout(lightingDebounceRef.current);
-                    }
-                    if (scan && detection?.corners) {
-                      const corners = detection.corners;
-                      lightingDebounceRef.current = window.setTimeout(() => {
-                        dispatchDetect(scan, corners, patchOffsets, whiteStrength, ng);
-                      }, 140);
-                    }
-                  }}
-                  valueDisplay={lighting.measuredGrayRgb ? `${Math.round(grayStrength * 100)}% (γ ${lighting.grayGamma.toFixed(2)})` : 'No gray ref'}
-                />
-              </div>
-            )}
+            {lighting && (() => {
+              const gRgb = lighting.measuredGrayRgb;
+              const grayLuma = gRgb ? 0.2126 * gRgb[0] + 0.7152 * gRgb[1] + 0.0722 * gRgb[2] : 0;
+              const likelyUntapedGraySlot = Boolean(gRgb && grayLuma > 205 && lighting.grayGamma > 1.45);
+              return (
+                <div className="space-y-2 p-3 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <SliderField
+                      label="White-Point Correction"
+                      value={Math.round(whiteStrength * 100)}
+                      min={0}
+                      max={100}
+                      onChange={(v) => {
+                        const ns = v / 100;
+                        setWhiteStrength(ns);
+                        if (!showCorrected) setShowCorrected(true);
+                        if (!resampleFromWarped(patchOffsets, ns, grayStrength) && scan && detection?.corners) {
+                          dispatchDetect(scan, detection.corners, patchOffsets, ns, grayStrength);
+                        }
+                      }}
+                      valueDisplay={`${Math.round(whiteStrength * 100)}%`}
+                    />
+                    <SliderField
+                      label="Gray Ref Gamma"
+                      value={Math.round(grayStrength * 100)}
+                      min={0}
+                      max={100}
+                      disabled={!lighting.measuredGrayRgb}
+                      onChange={(v) => {
+                        const ng = v / 100;
+                        setGrayStrength(ng);
+                        if (!showCorrected) setShowCorrected(true);
+                        if (!resampleFromWarped(patchOffsets, whiteStrength, ng) && scan && detection?.corners) {
+                          dispatchDetect(scan, detection.corners, patchOffsets, whiteStrength, ng);
+                        }
+                      }}
+                      valueDisplay={lighting.measuredGrayRgb ? `${Math.round(grayStrength * 100)}% (γ ${lighting.grayGamma.toFixed(2)})` : 'No gray ref'}
+                    />
+                  </div>
+                  {likelyUntapedGraySlot && grayStrength > 0.05 && (
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                      <span>
+                        <strong>G0 looks un-taped</strong> (very bright gray slot). Tape a 50% gray chip over G0 when scanning, or set Gray Ref Gamma to 0%.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setGrayStrength(0);
+                          resampleFromWarped(patchOffsets, whiteStrength, 0);
+                        }}
+                        className="shrink-0 px-2 py-0.5 rounded bg-amber-600 text-white font-semibold hover:bg-amber-700 cursor-pointer"
+                      >
+                        Set 0%
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             <div className="rounded-xl border border-paper-border dark:border-carbon-border bg-black/5 overflow-hidden">
               <canvas
