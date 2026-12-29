@@ -133,4 +133,41 @@ describe('aquatintMezzotint engine', () => {
     expect(empty.width).toBe(0);
     expect(empty.inkRetention.length).toBe(0);
   });
+
+  it('visibly responds to cotton rag tooth, wipe streak texture, and wipe angle sliders', () => {
+    const w = 72;
+    const h = 54;
+    const rgba = makeRadialGradientImage(w, h);
+    const res = generateAquatintMezzotint(rgba, w, h, DEFAULT_AQUATINT_PARAMS);
+    const meanRgbDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let sum = 0;
+      const pixels = a.length / 4;
+      for (let i = 0; i < a.length; i += 4) {
+        sum += (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) / 3;
+      }
+      return sum / pixels;
+    };
+
+    const baseOpts = {
+      viewMode: 'composite' as const,
+      activeStage: 1,
+      inkHex: '#151413',
+      paperHex: '#f6f1e7',
+      plateTone: 0,
+      wipeStreakStrength: 0,
+      wipeAngleDeg: 0,
+      paperTooth: 0,
+      showPlatemark: true,
+    };
+
+    const noTooth = renderIntaglioPreviewRgba(res, baseOpts);
+    const maxTooth = renderIntaglioPreviewRgba(res, { ...baseOpts, paperTooth: 1.0 });
+    expect(meanRgbDiff(noTooth, maxTooth)).toBeGreaterThan(4);
+
+    // Wipe streaks remain visible even when plateTone is 0
+    const maxWipe0 = renderIntaglioPreviewRgba(res, { ...baseOpts, wipeStreakStrength: 1.0, wipeAngleDeg: 0 });
+    const maxWipe90 = renderIntaglioPreviewRgba(res, { ...baseOpts, wipeStreakStrength: 1.0, wipeAngleDeg: 90 });
+    expect(meanRgbDiff(noTooth, maxWipe0)).toBeGreaterThan(2.5);
+    expect(meanRgbDiff(maxWipe0, maxWipe90)).toBeGreaterThan(2.5);
+  });
 });
