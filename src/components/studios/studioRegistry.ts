@@ -89,10 +89,10 @@ export const STUDIOS: StudioMeta[] = [
     title: 'Pastel & Chalk Studio',
     shortTitle: 'Pastel',
     tagline:
-      'Emulate dry Soft/Chalk Pastel catching laid or sanded paper tooth with chamois smudging, or buttery Oil Pastel impasto with raking-light ridge relief and CIELAB pastel stick-box extraction.',
+      'Emulate dry Soft/Chalk Pastel catching laid or sanded paper tooth or buttery Oil/Wax Impasto strictly using the Caran d’Ache Neocolor II Box of 30 (7500.330) with CIELAB stick matching and printable swatch cards.',
     outputSummary:
-      'Laid/sanded/canvas heightmaps, contour strokes, oil impasto relief, 300 DPI PNG, stick swatch card & tiled transfer PDF',
-    techTags: ['Soft & Oil Pastel', 'Paper Tooth', 'Structure Tensor', 'CIELAB Sticks'],
+      'Caran d’Ache Neocolor II 30-set matching, laid/sanded/canvas heightmaps, impasto relief, 300 DPI PNG & stick card',
+    techTags: ['Neocolor II (30)', 'Soft & Oil Pastel', 'Paper Tooth', 'Structure Tensor'],
   },
   {
     id: 'ink-calibrator',
