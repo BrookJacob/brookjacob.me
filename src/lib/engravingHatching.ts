@@ -15,7 +15,10 @@ export type EngravingPattern =
   | 'parallel'
   | 'crosshatch'
   | 'concentric'
+  | 'guilloche'
   | 'stipple';
+
+export type GuillocheStyle = 'ribbon' | 'rosette';
 
 export type CarvingMediumId =
   | 'soft-lino'
@@ -96,6 +99,16 @@ export interface EngravingParams {
   spiralMode: boolean;
   /** Structure tensor smoothing radius in pixels (1..6) for flow-hatch. */
   flowSmoothRadius: number;
+  /** Lloyd relaxation iterations (1..15) for Weighted Voronoi stippling. */
+  voronoiIterations: number;
+  /** Guilloché geometry: 'ribbon' (banknote wave weave) or 'rosette' (rose-engine medallion). */
+  guillocheStyle: GuillocheStyle;
+  /** Number of phase-shifted interlaced guilloché strands per band (2..5). */
+  guillocheStrands: number;
+  /** Number of rose-engine lobes for rosette guilloché (4..24). */
+  guillocheLobes: number;
+  /** Image-tone phase deflection strength for guilloché sculpting (0..1). */
+  guillochePhaseMod: number;
   /** Physical print width in inches for real mm fragility preflight & SVG export. */
   printWidthIn: number;
   /** Target carving medium preset. */
@@ -125,6 +138,11 @@ export const DEFAULT_ENGRAVING_PARAMS: EngravingParams = {
   focusY: 0.5,
   spiralMode: false,
   flowSmoothRadius: 3,
+  voronoiIterations: 8,
+  guillocheStyle: 'ribbon',
+  guillocheStrands: 3,
+  guillocheLobes: 12,
+  guillochePhaseMod: 0.25,
   printWidthIn: 8,
   medium: 'battleship-lino',
   inkHex: '#1b1a18',
@@ -643,54 +661,419 @@ function generateConcentricLines(
   return lines;
 }
 
-/** Generate density-weighted stippling with fast centroidal relaxation. */
+/**
+ * Generate interlaced banknote ribbon or rose-engine rosette guilloché engraving.
+ * Modulates both stroke weight and subtle wave phase by local image darkness.
+ */
+function generateGuillocheLines(
+  darkness: Float32Array,
+  width: number,
+  height: number,
+  params: EngravingParams,
+  angleDegOverride?: number,
+  minTone = 0.04,
+  pass = 0,
+  widthScale = 0.72
+): VariableWidthPolyline[] {
+  const spacing = clamp(params.lineSpacing, 3, 32);
+  const strands = clamp(Math.round(params.guillocheStrands ?? 3), 2, 5);
+  const phaseMod = clamp(params.guillochePhaseMod ?? 0.25, 0, 1);
+  const style: GuillocheStyle = params.guillocheStyle === 'rosette' ? 'rosette' : 'ribbon';
+  const amp = clamp(params.waveAmplitude > 0 ? params.waveAmplitude : spacing * 0.78, 1.5, 24);
+  const lines: VariableWidthPolyline[] = [];
+
+  if (style === 'rosette') {
+    const cx = clamp(params.focusX, 0, 1) * width;
+    const cy = clamp(params.focusY, 0, 1) * height;
+    const maxR =
+      Math.max(
+        Math.hypot(cx, cy),
+        Math.hypot(width - cx, cy),
+        Math.hypot(cx, height - cy),
+        Math.hypot(width - cx, height - cy)
+      ) + amp;
+    const lobes = clamp(Math.round(params.guillocheLobes ?? 12), 4, 24);
+    const ringPitch = spacing * Math.max(1.3, strands * 0.52);
+    const radialScale = Math.min(1, widthScale * (2.6 / Math.sqrt(strands + 2)));
+
+    let ringIdx = 0;
+    for (let rBase = Math.max(spacing * 1.1, amp * 1.15); rBase <= maxR; rBase += ringPitch) {
+      const approxArc = Math.PI * 2 * Math.hypot(rBase, amp * lobes * 0.55);
+      const steps = clamp(Math.ceil(approxArc / 2.0), 64, 720);
+      const ringPhaseOffset = (ringIdx * Math.PI) / strands;
+
+      for (let k = 0; k < strands; k++) {
+        const phi = (k / strands) * Math.PI * 2 + ringPhaseOffset;
+        let curPts: number[] = [];
+        let curWidths: number[] = [];
+
+        const flush = () => {
+          if (curPts.length >= 4) {
+            lines.push({
+              points: new Float32Array(curPts),
+              widths: new Float32Array(curWidths),
+              pass,
+            });
+          }
+          curPts = [];
+          curWidths = [];
+        };
+
+        for (let s = 0; s <= steps; s++) {
+          const theta = (s / steps) * Math.PI * 2;
+          const cosT = Math.cos(theta);
+          const sinT = Math.sin(theta);
+
+          // Sample base ring position for gentle image-sculpted phase relief
+          let phaseShift = 0;
+          if (phaseMod > 0.001) {
+            const bx = cx + cosT * rBase;
+            const by = cy + sinT * rBase;
+            if (bx >= 0 && bx < width && by >= 0 && by < height) {
+              phaseShift = sampleField(darkness, width, height, bx, by) * phaseMod * Math.PI * 0.7;
+            }
+          }
+
+          const harmonic =
+            amp * Math.sin(lobes * theta + phi + phaseShift) +
+            amp * 0.22 * Math.sin(lobes * 2 * theta - phi * 1.5);
+          const r = rBase + harmonic;
+          if (r <= 0.5) {
+            flush();
+            continue;
+          }
+          const x = cx + cosT * r;
+          const y = cy + sinT * r;
+          if (x < 0 || x >= width || y < 0 || y >= height) {
+            flush();
+            continue;
+          }
+
+          const tone = sampleField(darkness, width, height, x, y);
+          const w =
+            toneToStrokeWidth(tone, spacing, params.minWidthRatio, params.maxWidthRatio, minTone) *
+            radialScale;
+          if (w <= 0.15) {
+            flush();
+          } else {
+            curPts.push(x, y);
+            curWidths.push(w);
+          }
+        }
+        flush();
+      }
+      ringIdx++;
+    }
+    return lines;
+  }
+
+  // Banknote ribbon wave-interference lattice
+  const angleRad = (((angleDegOverride ?? params.angleDeg) % 180) * Math.PI) / 180;
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const nx = -sinA;
+  const ny = cosA;
+  const cx = width * 0.5;
+  const cy = height * 0.5;
+  const diag = Math.hypot(width, height);
+  const halfDiag = diag * 0.55;
+  const step = 2.0;
+  const bandPitch = spacing * Math.max(1.35, strands * 0.56);
+  const cycles = clamp(params.waveFrequency, 0.5, 12);
+  const freq = (cycles * Math.PI * 2) / Math.max(width, height);
+  const ribbonScale = Math.min(1, widthScale * (2.6 / Math.sqrt(strands + 2)));
+
+  let bandIdx = 0;
+  for (let vBase = -halfDiag; vBase <= halfDiag; vBase += bandPitch) {
+    const bandPhase = (bandIdx % 2) * (Math.PI / strands);
+
+    for (let k = 0; k < strands; k++) {
+      const phi = (k / strands) * Math.PI * 2 + bandPhase;
+      let curPts: number[] = [];
+      let curWidths: number[] = [];
+
+      const flush = () => {
+        if (curPts.length >= 4) {
+          lines.push({
+            points: new Float32Array(curPts),
+            widths: new Float32Array(curWidths),
+            pass,
+          });
+        }
+        curPts = [];
+        curWidths = [];
+      };
+
+      for (let u = -halfDiag; u <= halfDiag; u += step) {
+        const bx = cx + cosA * u + nx * vBase;
+        const by = cy + sinA * u + ny * vBase;
+
+        let phaseShift = 0;
+        if (phaseMod > 0.001 && bx >= 0 && bx < width && by >= 0 && by < height) {
+          phaseShift = sampleField(darkness, width, height, bx, by) * phaseMod * Math.PI * 0.85;
+        }
+
+        const envelope = 0.72 + 0.28 * Math.cos(u * freq * 0.35 + bandPhase);
+        const wave =
+          amp * envelope * Math.sin(u * freq + phi + phaseShift) +
+          amp * 0.26 * Math.sin(u * freq * 2 - phi * 1.5);
+        const x = bx + nx * wave;
+        const y = by + ny * wave;
+
+        if (x < 0 || x >= width || y < 0 || y >= height) {
+          flush();
+          continue;
+        }
+
+        const tone = sampleField(darkness, width, height, x, y);
+        const w =
+          toneToStrokeWidth(tone, spacing, params.minWidthRatio, params.maxWidthRatio, minTone) *
+          ribbonScale;
+        if (w <= 0.15) {
+          flush();
+        } else {
+          curPts.push(x, y);
+          curWidths.push(w);
+        }
+      }
+      flush();
+    }
+    bandIdx++;
+  }
+
+  return lines;
+}
+
+/**
+ * Generate Weighted Voronoi Stippling via exact O(W·H) separable 2D Euclidean Voronoi
+ * (Felzenszwalb-Huttenlocher lower envelope) and darkness-weighted Lloyd relaxation (Secord).
+ */
 function generateStipples(
   darkness: Float32Array,
   width: number,
   height: number,
   params: EngravingParams
 ): StipplePoint[] {
+  const n = width * height;
+  if (n === 0) return [];
+
   const spacing = clamp(params.lineSpacing, 3, 32);
-  const stipples: StipplePoint[] = [];
-  const half = spacing * 0.5;
+  const iterations = clamp(Math.round(params.voronoiIterations ?? 8), 1, 15);
 
-  for (let gy = 0; gy < height; gy += spacing) {
-    for (let gx = 0; gx < width; gx += spacing) {
-      // Compute darkness-weighted centroid inside the cell (1-step local Lloyd relaxation)
-      const x0 = Math.floor(gx);
-      const y0 = Math.floor(gy);
-      const x1 = Math.min(width, Math.ceil(gx + spacing));
-      const y1 = Math.min(height, Math.ceil(gy + spacing));
+  // Build importance density rho(p) and cumulative distribution for deterministic seeding
+  const rho = new Float32Array(n);
+  const cdf = new Float64Array(n);
+  let totalDarkMass = 0;
+  let totalCdf = 0;
+  for (let p = 0; p < n; p++) {
+    const d = darkness[p];
+    const w = Math.pow(d, 1.15);
+    rho[p] = w;
+    totalDarkMass += w;
+    totalCdf += w + 0.0015;
+    cdf[p] = totalCdf;
+  }
 
-      let sumW = 0;
-      let sumX = 0;
-      let sumY = 0;
-      let count = 0;
-      for (let y = y0; y < y1; y++) {
-        const row = y * width;
-        for (let x = x0; x < x1; x++) {
-          const d = darkness[row + x];
-          sumW += d;
-          sumX += x * d;
-          sumY += y * d;
-          count++;
+  if (totalDarkMass < 0.25) return [];
+
+  const maxAllowedSites = Math.min(12000, Math.max(12, Math.floor(n * 0.4)));
+  const targetCount = clamp(
+    Math.round((totalDarkMass / (spacing * spacing)) * 1.35),
+    Math.min(12, maxAllowedSites),
+    maxAllowedSites
+  );
+
+  const siteX = new Float32Array(targetCount);
+  const siteY = new Float32Array(targetCount);
+
+  // Stratified importance-sampled deterministic initial placement (zero grid aliasing)
+  for (let i = 0; i < targetCount; i++) {
+    const target = ((i + hash01(i, targetCount, 97)) / targetCount) * totalCdf;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (cdf[mid] < target) lo = mid + 1;
+      else hi = mid;
+    }
+    const px = lo % width;
+    const py = (lo / width) | 0;
+    siteX[i] = clamp(px + (hash01(i, 1, 13) - 0.5) * 0.9, 0, width - 1);
+    siteY[i] = clamp(py + (hash01(i, 2, 29) - 0.5) * 0.9, 0, height - 1);
+  }
+
+  // Reusable O(W·H) separable Voronoi & Lloyd accumulation buffers
+  const INF = 1e12;
+  const siteGrid = new Int32Array(n);
+  const colDistSq = new Float32Array(n);
+  const colSiteId = new Int32Array(n);
+  const v = new Int32Array(width);
+  const z = new Float32Array(width + 1);
+
+  const sumW = new Float64Array(targetCount);
+  const sumX = new Float64Array(targetCount);
+  const sumY = new Float64Array(targetCount);
+  const sumTone = new Float64Array(targetCount);
+  const cellArea = new Int32Array(targetCount);
+
+  const placeSiteUnique = (id: number, x: number, y: number): void => {
+    const ix = clamp(Math.round(x), 0, width - 1);
+    const iy = clamp(Math.round(y), 0, height - 1);
+    const baseIdx = iy * width + ix;
+    if (siteGrid[baseIdx] === -1) {
+      siteGrid[baseIdx] = id;
+      return;
+    }
+    // Expanding local search to keep every site distinct on the discrete grid
+    for (let rad = 1; rad <= 4; rad++) {
+      for (let dy = -rad; dy <= rad; dy++) {
+        const ny = iy + dy;
+        if (ny < 0 || ny >= height) continue;
+        const row = ny * width;
+        for (let dx = -rad; dx <= rad; dx++) {
+          if (Math.abs(dx) !== rad && Math.abs(dy) !== rad) continue;
+          const nx = ix + dx;
+          if (nx < 0 || nx >= width) continue;
+          if (siteGrid[row + nx] === -1) {
+            siteGrid[row + nx] = id;
+            return;
+          }
         }
       }
-      const avgTone = count > 0 ? sumW / count : 0;
-      if (avgTone <= 0.05) continue;
+    }
+  };
 
-      const jx = (hash01(x0, y0, 11) - 0.5) * spacing * 0.35;
-      const jy = (hash01(x0, y0, 29) - 0.5) * spacing * 0.35;
-      const cx = sumW > 1e-4 ? clamp(sumX / sumW + jx * 0.4, 0, width - 1) : gx + half + jx;
-      const cy = sumW > 1e-4 ? clamp(sumY / sumW + jy * 0.4, 0, height - 1) : gy + half + jy;
+  for (let iter = 0; iter < iterations; iter++) {
+    siteGrid.fill(-1);
+    for (let i = 0; i < targetCount; i++) {
+      placeSiteUnique(i, siteX[i], siteY[i]);
+    }
 
-      const r =
-        0.5 *
-        spacing *
-        (params.minWidthRatio + Math.sqrt(avgTone) * (params.maxWidthRatio - params.minWidthRatio));
-      if (r >= 0.4) {
-        stipples.push({ x: cx, y: cy, r });
+    // Pass 1: Exact 1D nearest-site along every column (forward + backward scan)
+    for (let x = 0; x < width; x++) {
+      let lastY = -1;
+      let lastId = -1;
+      for (let y = 0; y < height; y++) {
+        const idx = y * width + x;
+        const sid = siteGrid[idx];
+        if (sid >= 0) {
+          lastY = y;
+          lastId = sid;
+          colDistSq[idx] = 0;
+          colSiteId[idx] = sid;
+        } else if (lastY >= 0) {
+          const dy = y - lastY;
+          colDistSq[idx] = dy * dy;
+          colSiteId[idx] = lastId;
+        } else {
+          colDistSq[idx] = INF;
+          colSiteId[idx] = -1;
+        }
       }
+
+      let nextY = -1;
+      let nextId = -1;
+      for (let y = height - 1; y >= 0; y--) {
+        const idx = y * width + x;
+        const sid = siteGrid[idx];
+        if (sid >= 0) {
+          nextY = y;
+          nextId = sid;
+        } else if (nextY >= 0) {
+          const dy = nextY - y;
+          const dSq = dy * dy;
+          if (dSq < colDistSq[idx]) {
+            colDistSq[idx] = dSq;
+            colSiteId[idx] = nextId;
+          }
+        }
+      }
+    }
+
+    sumW.fill(0);
+    sumX.fill(0);
+    sumY.fill(0);
+    sumTone.fill(0);
+    cellArea.fill(0);
+
+    // Pass 2: Exact 1D parabolic lower envelope along every row -> exact 2D Voronoi ownership
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      let k = -1;
+      for (let q = 0; q < width; q++) {
+        const fq = colDistSq[row + q];
+        if (fq >= INF) continue;
+        if (k < 0) {
+          k = 0;
+          v[0] = q;
+          z[0] = -Infinity;
+          z[1] = Infinity;
+          continue;
+        }
+        let s = (fq + q * q - (colDistSq[row + v[k]] + v[k] * v[k])) / (2 * (q - v[k]));
+        while (k > 0 && s <= z[k]) {
+          k--;
+          s = (fq + q * q - (colDistSq[row + v[k]] + v[k] * v[k])) / (2 * (q - v[k]));
+        }
+        if (s <= z[k]) {
+          v[0] = q;
+          z[0] = -Infinity;
+          z[1] = Infinity;
+          k = 0;
+        } else {
+          k++;
+          v[k] = q;
+          z[k] = s;
+          z[k + 1] = Infinity;
+        }
+      }
+
+      if (k < 0) continue;
+
+      let envIdx = 0;
+      for (let q = 0; q < width; q++) {
+        while (z[envIdx + 1] < q) envIdx++;
+        const owner = colSiteId[row + v[envIdx]];
+        if (owner >= 0) {
+          const d = darkness[row + q];
+          const w = rho[row + q] + 0.0005;
+          sumW[owner] += w;
+          sumX[owner] += q * w;
+          sumY[owner] += y * w;
+          sumTone[owner] += d;
+          cellArea[owner]++;
+        }
+      }
+    }
+
+    // Move each site to its exact darkness-weighted Voronoi centroid
+    for (let i = 0; i < targetCount; i++) {
+      const sw = sumW[i];
+      if (sw > 1e-6) {
+        siteX[i] = clamp(sumX[i] / sw, 0, width - 1);
+        siteY[i] = clamp(sumY[i] / sw, 0, height - 1);
+      }
+    }
+  }
+
+  // Emit relaxed stipple dots sized by cell darkness & user weight floor/ceiling
+  const stipples: StipplePoint[] = [];
+  const minR = 0.5 * spacing * params.minWidthRatio;
+  const maxR = 0.5 * spacing * params.maxWidthRatio;
+
+  for (let i = 0; i < targetCount; i++) {
+    const area = cellArea[i];
+    if (area <= 0) continue;
+    const avgTone = clamp(sumTone[i] / area, 0, 1);
+    if (avgTone <= 0.035 && params.minWidthRatio <= 0.001) continue;
+
+    // Combine density-equalized cell darkness mass with subtle tone-based radius modulation
+    const massRadius = Math.sqrt(Math.max(0, sumTone[i]) / Math.PI);
+    const toneScale = 0.45 + 0.55 * Math.sqrt(avgTone);
+    const desiredR = massRadius * (params.minWidthRatio + (params.maxWidthRatio - params.minWidthRatio) * toneScale);
+    const r = clamp(desiredR, minR, maxR);
+    if (r >= 0.4) {
+      stipples.push({ x: siteX[i], y: siteY[i], r });
     }
   }
 
@@ -1034,6 +1417,21 @@ export function generateEngraving(
     }
   } else if (params.pattern === 'concentric') {
     polylines = generateConcentricLines(darkness, safeW, safeH, params);
+  } else if (params.pattern === 'guilloche') {
+    polylines = generateGuillocheLines(darkness, safeW, safeH, params, undefined, 0.04, 0, 0.78);
+    if (params.enableSecondaryPass && params.guillocheStyle !== 'rosette') {
+      const secondary = generateGuillocheLines(
+        darkness,
+        safeW,
+        safeH,
+        params,
+        (params.angleDeg + 90) % 180,
+        params.crossHatchThreshold,
+        1,
+        0.65
+      );
+      polylines = polylines.concat(secondary);
+    }
   } else if (params.pattern === 'stipple') {
     stipples = generateStipples(darkness, safeW, safeH, params);
   }
