@@ -218,11 +218,32 @@ export const planStack = (
     }
 
     if (overprintMode === 'spectral-km') {
+      if (opacity <= 1e-4) {
+        const [sr, sg, sb] = spectrumToSrgbBytes(prevSpectrum);
+        const simHex = rgbToHex(sr, sg, sb);
+        const dE = Math.sqrt(labDistSq(rgbToLab(sr, sg, sb), rgbToLab(t.r, t.g, t.b)));
+        inks.push({ r: t.r, g: t.g, b: t.b, hex: t.hex });
+        stack.push({ r: sr, g: sg, b: sb, hex: simHex });
+        reachError.push(Math.round(dE * 100) / 100);
+        prevComposite = rgbBytesToLinear(sr, sg, sb);
+        continue;
+      }
+
       const targetSpec = hexToSpectrum(t.hex);
-      const opticsType = opacity >= 0.85 ? 'opaque' : opacity <= 0.45 ? 'transparent' : 'semi-transparent';
-      const thickness = Math.max(0.15, opacity * 1.35);
-      const ks = inferKSFromSpectrum(targetSpec, 1.0, opticsType);
-      const blendedSpec = blendKubelkaMunkKS(prevSpectrum, ks.k, ks.s, thickness);
+      // Smoothly interpolate scattering optics from transparent glaze -> semi-transparent -> opaque
+      // without step discontinuities or low-opacity dead zones
+      const ksTrans = inferKSFromSpectrum(targetSpec, 1.0, 'transparent');
+      const ksOpaque = inferKSFromSpectrum(targetSpec, 1.0, 'opaque');
+      const scatterMix = opacity * opacity;
+      const kBlend = new Float32Array(ksTrans.k.length);
+      const sBlend = new Float32Array(ksTrans.s.length);
+      for (let b = 0; b < kBlend.length; b++) {
+        kBlend[b] = ksTrans.k[b] * (1 - scatterMix) + ksOpaque.k[b] * scatterMix;
+        sBlend[b] = ksTrans.s[b] * (1 - scatterMix) + ksOpaque.s[b] * scatterMix;
+      }
+      const thickness = opacity * 1.45;
+      const coverage = Math.min(1, opacity * 1.15);
+      const blendedSpec = blendKubelkaMunkKS(prevSpectrum, kBlend, sBlend, thickness, coverage);
       const [sr, sg, sb] = spectrumToSrgbBytes(blendedSpec);
       const simHex = rgbToHex(sr, sg, sb);
       const dE = Math.sqrt(labDistSq(rgbToLab(sr, sg, sb), rgbToLab(t.r, t.g, t.b)));

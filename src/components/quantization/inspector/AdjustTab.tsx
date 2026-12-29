@@ -427,7 +427,7 @@ const InksPaperSection: FC = () => {
         disabled={settings.overprintMode === 'opaque'}
         hint={
           settings.overprintMode === 'opaque'
-            ? 'Switch to Blend or Multiply to adjust opacity.'
+            ? 'Switch to Blend, Multiply, or Spectral K-M to adjust opacity.'
             : 'Updates instantly without re-clustering.'
         }
         onChange={(val) => dispatchSettings({ type: 'SET_INK_OPACITY', value: val })}

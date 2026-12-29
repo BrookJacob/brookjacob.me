@@ -342,7 +342,7 @@ export const RainbowRollCard: FC<RainbowRollCardProps> = ({
               label="Direction"
               value={roll.angle}
               min={0}
-              max={360}
+              max={359}
               valueDisplay={`${roll.angle}°`}
               onChange={(angle) => onUpdate({ angle }, `RAINBOW_ROLL_ANGLE_${roll.id}`)}
             />
