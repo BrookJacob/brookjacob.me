@@ -24,7 +24,7 @@ import '../../styles/global.css';
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="icon" href="/favicon.ico" />
-    <HeadFonts />
+    <HeadFonts includeHandwriting />
     <title>Bio & Studio Practice — Jacob Brook</title>
     <meta 
       name="description" 
@@ -110,7 +110,7 @@ import '../../styles/global.css';
               </a>
 
               <ContactFormModal
-                client:load
+                client:visible
                 sourceSubdomain="bio"
                 triggerButtonText="Contact Studio"
                 triggerButtonClassName="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 border border-paper-border dark:border-carbon-border text-paper-muted dark:text-carbon-muted font-mono text-xs tracking-wider uppercase hover:border-paper-text dark:hover:border-carbon-text hover:text-paper-text dark:hover:text-carbon-text transition-colors cursor-pointer text-center"
@@ -167,7 +167,7 @@ import '../../styles/global.css';
           </section>
 
           <!-- Dynamic Shows & Exhibitions List -->
-          <ExhibitionsList client:load />
+          <ExhibitionsList client:visible />
 
           <!-- Studio Inquiries Callout -->
           <section class="mt-4 p-8 bg-paper-bg dark:bg-carbon-bg border border-paper-border dark:border-carbon-border flex flex-col sm:flex-row items-center justify-between gap-6">
@@ -181,7 +181,7 @@ import '../../styles/global.css';
             </div>
 
             <ContactFormModal
-              client:load
+              client:visible
               sourceSubdomain="bio"
               triggerButtonText="Get in Touch"
               triggerButtonClassName="px-5 py-2.5 border border-paper-text/70 dark:border-carbon-text/70 hover:bg-paper-text hover:text-paper-bg dark:hover:bg-carbon-text dark:hover:text-carbon-bg text-paper-text dark:text-carbon-text font-mono text-xs tracking-wider uppercase transition-colors whitespace-nowrap cursor-pointer shrink-0"

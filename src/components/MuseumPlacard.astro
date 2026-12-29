@@ -74,13 +74,13 @@ const specRows = [
 
   <!-- Exhibition Status / Provenance (only hydrated when print has exhibition records) -->
   {hasExhibitionHistory && placard.slug && (
-    <PrintExhibitionNotice client:load slug={placard.slug} />
+    <PrintExhibitionNotice client:idle slug={placard.slug} />
   )}
 
   <!-- Purchase Inquiry CTA -->
   <div class="mb-6">
     <ContactFormModal
-      client:load
+      client:idle
       sourceSubdomain="print"
       triggerButtonText="Reach Out to Purchase"
       printName={placard.title}
@@ -122,6 +122,6 @@ const specRows = [
 
   <!-- Studio & Process Photos Carousel -->
   {hasProcessImages && (
-    <ProcessPhotosCarousel client:load images={placard.processImages!} />
+    <ProcessPhotosCarousel client:visible images={placard.processImages!} />
   )}
 </aside>

@@ -1,16 +1,16 @@
 /**
  * @file src/components/PotentialPrintsAccordion.tsx
  * @description Radix UI Accordion Primitive Wrapper for the Upcoming Editions Voting Gallery.
- * 
- * Positions the Upcoming Editions Voting panel right near the page header in an expandable,
- * accessible Radix UI Accordion primitive. Keeps the main archive grid clean while providing
- * an interactive callout for visitors to expand and vote on upcoming print concepts.
+ *
+ * Lazily loads `PotentialPrintsGallery` (and its Firestore real-time voting hooks) only when
+ * a visitor expands the accordion, keeping initial `/prints` page loads lightweight.
  */
 
-import React from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
-import PotentialPrintsGallery from './PotentialPrintsGallery';
 import type { PotentialPrint } from '../lib/potentialPrints';
+
+const PotentialPrintsGallery = lazy(() => import('./PotentialPrintsGallery'));
 
 export interface PotentialPrintsAccordionProps {
   defaultOpen?: boolean;
@@ -21,13 +21,23 @@ export const PotentialPrintsAccordion: React.FC<PotentialPrintsAccordionProps> =
   defaultOpen = false,
   initialPrints,
 }) => {
+  const [value, setValue] = useState<string>(defaultOpen ? 'upcoming-prints' : '');
+  const [hasOpened, setHasOpened] = useState<boolean>(defaultOpen);
   const inProductionItem = initialPrints?.find((p) => p.inProduction === true);
+
+  const handleValueChange = (next: string) => {
+    setValue(next);
+    if (next === 'upcoming-prints') {
+      setHasOpened(true);
+    }
+  };
 
   return (
     <Accordion.Root
       type="single"
       collapsible
-      defaultValue={defaultOpen ? 'upcoming-prints' : undefined}
+      value={value}
+      onValueChange={handleValueChange}
       className="w-full mb-8"
     >
       <Accordion.Item
@@ -48,14 +58,14 @@ export const PotentialPrintsAccordion: React.FC<PotentialPrintsAccordionProps> =
                     <span className="text-paper-muted dark:text-carbon-muted hidden md:inline"> &mdash; Help select the next block</span>
                   </>
                 ) : (
-                  <span>Upcoming Print Concepts & Color Studies</span>
+                  <span>Upcoming Print Concepts &amp; Color Studies</span>
                 )}
               </p>
             </div>
 
             <div className="flex items-center gap-2 text-paper-muted dark:text-carbon-muted font-mono text-xs">
               <span className="hidden sm:inline-block group-data-[state=open]:hidden">
-                View Concepts & Vote &darr;
+                View Concepts &amp; Vote &darr;
               </span>
               <span className="hidden sm:inline-block group-data-[state=closed]:hidden">
                 Hide &uarr;
@@ -65,6 +75,7 @@ export const PotentialPrintsAccordion: React.FC<PotentialPrintsAccordionProps> =
                 fill="none"
                 viewBox="0 0 24 24"
                 stroke="currentColor"
+                aria-hidden="true"
               >
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
               </svg>
@@ -73,7 +84,17 @@ export const PotentialPrintsAccordion: React.FC<PotentialPrintsAccordionProps> =
         </Accordion.Header>
 
         <Accordion.Content className="px-5 pb-5 pt-3 border-t border-paper-border/60 dark:border-carbon-border/60 transition-all data-[state=open]:animate-accordion-down data-[state=closed]:animate-accordion-up">
-          <PotentialPrintsGallery initialPrints={initialPrints} />
+          {hasOpened && (
+            <Suspense
+              fallback={
+                <div className="py-8 text-center text-xs font-mono text-paper-muted dark:text-carbon-muted">
+                  Loading studio concepts…
+                </div>
+              }
+            >
+              <PotentialPrintsGallery initialPrints={initialPrints} />
+            </Suspense>
+          )}
         </Accordion.Content>
       </Accordion.Item>
     </Accordion.Root>
