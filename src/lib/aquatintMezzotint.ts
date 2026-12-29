@@ -795,11 +795,11 @@ export function renderIntaglioPreviewRgba(
       const p = row + x;
       const i = p * 4;
 
-      // Subtle cotton-rag fiber tooth (bfk rives grain)
+      // Cotton-rag fiber tooth (BFK Rives / Somerset mould-made paper grain)
       const tooth =
         paperTooth > 0.001
-          ? (valueNoise2D(x * 0.38, y * 0.38, 307) * 0.65 +
-              valueNoise2D(x * 0.14, y * 0.14, 409) * 0.35 -
+          ? (valueNoise2D(x * 0.42, y * 0.42, 307) * 0.62 +
+              valueNoise2D(x * 0.15, y * 0.15, 409) * 0.38 -
               0.5) *
             paperTooth
           : 0;
@@ -814,7 +814,7 @@ export function renderIntaglioPreviewRgba(
           const dBottom = y - innerY1;
           const distOutside = Math.max(dLeft, dRight, dTop, dBottom);
 
-          let shade = 1 + tooth * 0.08;
+          let shade = 1 + tooth * 0.28;
           if (distOutside <= bevelW) {
             const bevelT = 1 - distOutside / Math.max(1, bevelW);
             // Embossed top-left shadow / bottom-right catch-light around sunken plate edge
@@ -835,11 +835,13 @@ export function renderIntaglioPreviewRgba(
       if (plateTone > 0.001 || wipeStrength > 0.001) {
         const along = x * wCos + y * wSin;
         const across = -x * wSin + y * wCos;
-        // Elongated streaks along wipe direction, subtle hand-pressure variation across
+        // Elongated streaks along wipe direction, organic hand-pressure variation across
         const streak =
-          valueNoise2D(along * 0.025, across * 0.18, 521) * 0.65 +
-          valueNoise2D(along * 0.06, across * 0.35, 613) * 0.35;
-        const wipeFilm = plateTone * (0.55 + 0.9 * (1 - wipeStrength * 0.5 + wipeStrength * streak));
+          valueNoise2D(along * 0.018, across * 0.22, 521) * 0.62 +
+          valueNoise2D(along * 0.048, across * 0.44, 613) * 0.38;
+        const centeredStreak = (streak - 0.5) * 2;
+        const streakVeil = (0.085 + plateTone * 1.15) * wipeStrength * streak;
+        const wipeFilm = plateTone * (1 - 0.35 * wipeStrength) + streakVeil;
         // Subtle dark ink catch along the inner bevel edge of the copper plate
         let edgeCatch = 0;
         if (options.showPlatemark) {
@@ -848,18 +850,30 @@ export function renderIntaglioPreviewRgba(
             edgeCatch = (1 - distToEdge / 2.5) * 0.24 * (0.5 + plateTone * 2);
           }
         }
-        ret = clamp(ret + (1 - ret) * (wipeFilm + edgeCatch), 0, 1);
+        ret = clamp(
+          ret + (1 - ret) * Math.max(0, wipeFilm + edgeCatch) + centeredStreak * wipeStrength * 0.14 * ret,
+          0,
+          1
+        );
       }
 
-      // Cotton rag tooth slightly modulates midtone ink transfer
+      // Cotton rag tooth modulates ink transfer into dampened paper valleys
       if (tooth !== 0) {
-        ret = clamp(ret + tooth * 0.14 * (0.35 + ret * (1 - ret) * 2.2), 0, 1);
+        ret = clamp(ret + tooth * 0.36 * (0.28 + ret * (1 - ret) * 2.5), 0, 1);
       }
 
       const lutIdx = clamp(Math.round(ret * 255), 0, 255) * 3;
       let r = kmLut[lutIdx];
       let g = kmLut[lutIdx + 1];
       let b = kmLut[lutIdx + 2];
+
+      // Subtle dampened rag paper embossing relief visible across highlights and midtones
+      if (tooth !== 0) {
+        const paperRelief = 1 + tooth * 0.22 * (1 - ret * 0.65);
+        r = clamp(Math.round(r * paperRelief), 0, 255);
+        g = clamp(Math.round(g * paperRelief), 0, 255);
+        b = clamp(Math.round(b * paperRelief), 0, 255);
+      }
 
       // Inner recessed bevel shading right inside the platemark
       if (options.showPlatemark) {
