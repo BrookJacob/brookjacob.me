@@ -1,0 +1,84 @@
+---
+/**
+ * Block Transfer, Poster Tiling & Registration Jig Studio (/code/studios/block-transfer)
+ *
+ * Physical pre-press studio for slicing oversized relief blocks across home
+ * printer sheets with carving outlines, 100 mm calibration rulers, and
+ * Ternes-Burton / Japanese kento registration jig templates.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { BlockTransferStudio } from '../../../components/BlockTransferStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Block Transfer &amp; Poster Tiling Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Prepare exact-scale block transfer sheets: multi-sheet Letter/A4/Tabloid poster tiling PDFs, toner-saving carving outlines, 100 mm printer scale rulers, and Ternes-Burton or Japanese kento registration jigs."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="block-transfer" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Physical Block Prep &amp; Imposition
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Block Transfer, Tiling &amp; Registration Jig Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Slice large-format blocks or Quantization project passes across Letter, A4, or Tabloid sheets with toner-saving carving outlines, overlap trim crosshairs, a 100 mm calibration ruler, and printable kento or Ternes-Burton registration templates.
+        </p>
+      </header>
+
+      <BlockTransferStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Toner-Saving Carving Outlines
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Instead of smearing solid black toner across a block, trace exact label boundaries from a <code class="font-mono">linocut-project-v1</code> ZIP or extract clean Sobel edges with optional carve-away hatching and ghost-trace underlays.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Exact-Millimeter Poster Tiling PDF
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Auto-orients sheets to minimize page count, adds configurable tape-overlap zones and corner crosshairs, and prints a <strong>100 mm scale verification bar</strong> so you catch printer fit-to-page scaling before carving.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Kento &amp; Ternes-Burton Jigs
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Generate printable Japanese <em>kagi-kento</em> + <em>hikitsuke-kento</em> corner/side notches or 0.25&quot; Ternes-Burton pin placement templates at 1:1 scale directly on your transfer sheets or as standalone SVGs.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>
