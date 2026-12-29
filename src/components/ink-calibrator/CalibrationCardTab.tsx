@@ -207,8 +207,41 @@ export const CalibrationCardTab: FC<CalibrationCardTabProps> = ({
           </div>
 
           <SliderField label="Tint Steps per Ink" value={tintSteps} min={0} max={4} onChange={onTintStepsChange} valueDisplay={`${tintSteps}`} />
-          <SliderField label="Patch Size (mm)" value={patchSizeMm} min={12} max={36} onChange={onPatchSizeMmChange} valueDisplay={`${patchSizeMm} mm`} />
-          <SliderField label="Gap (mm)" value={gapMm} min={2} max={10} onChange={onGapMmChange} valueDisplay={`${gapMm} mm`} />
+          {(() => {
+            const minPatch = carveFriendly ? 18 : 12;
+            const fitCeiling = Math.min(36, Math.floor(layout.maxFitPatchMm));
+            const patchFitLocked = fitCeiling <= minPatch;
+            const effectiveMax = Math.max(minPatch, fitCeiling);
+            const displayVal = patchFitLocked
+              ? layout.effectivePatchMm
+              : Math.min(effectiveMax, Math.max(minPatch, patchSizeMm));
+            return (
+              <SliderField
+                label="Patch Size (mm)"
+                value={displayVal}
+                min={minPatch}
+                max={effectiveMax}
+                disabled={patchFitLocked}
+                onChange={onPatchSizeMmChange}
+                valueDisplay={`${layout.effectivePatchMm} mm`}
+                hint={
+                  patchFitLocked
+                    ? `Auto-fitted to ${layout.effectivePatchMm} mm to fit all patches on this sheet.`
+                    : layout.autoScaled
+                      ? `Capped at ${effectiveMax} mm for current paper & ink count.`
+                      : undefined
+                }
+              />
+            );
+          })()}
+          <SliderField
+            label="Gap (mm)"
+            value={carveFriendly ? Math.max(5, gapMm) : gapMm}
+            min={carveFriendly ? 5 : 2}
+            max={10}
+            onChange={onGapMmChange}
+            valueDisplay={`${carveFriendly ? Math.max(5, gapMm) : gapMm} mm`}
+          />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1">
             <label className="flex items-center gap-2 cursor-pointer">
