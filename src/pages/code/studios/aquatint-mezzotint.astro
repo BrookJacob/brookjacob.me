@@ -1,0 +1,84 @@
+---
+/**
+ * Aquatint & Mezzotint Studio Page (/code/studios/aquatint-mezzotint)
+ *
+ * Tonal intaglio printmaking studio simulating stepped rosin aquatint acid baths,
+ * rocked copper mezzotint burnishing, hybrid mixed-method etching, Kubelka-Munk
+ * spectral ink proofs, bevelled platemarks, and downloadable stop-out stencil kits.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { AquatintMezzotintStudio } from '../../../components/AquatintMezzotintStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Aquatint &amp; Mezzotint Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Simulate stepped rosin aquatint acid baths, multi-pass rocked copper mezzotint burnishing, tarlatan plate tone, bevelled platemarks, and export staged 1-bit stop-out stencil kits with etching schedules."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="aquatint-mezzotint" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Tonal Intaglio · Copper, Zinc &amp; Photogravure Tool
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Aquatint &amp; Mezzotint Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Translate continuous tone into stepped rosin aquatint acid-bath stages or dark-to-light rocked copper mezzotint — complete with 16-band Kubelka–Munk ink proofing, tarlatan wiping streaks, and downloadable stop-out mask kits.
+        </p>
+      </header>
+
+      <AquatintMezzotintStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Cellular Rosin Grain &amp; Acid Undercut
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Models melted rosin resist beads with a Worley cellular distance field, progressively undercutting droplet rims and coalescing deep bites into velvety intaglio blacks across 2–8 discrete acid baths.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Multi-Pass Mezzotint Rocker &amp; Burnishing
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Synthesizes 4-, 6-, or 8-axis serrated copper burr grounds and works from dark to light, smoothing burr peaks in midtones and highlights while preserving luminous micro-tooth transitions.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Stop-Out Stencil Kits &amp; Mordant Timers
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Generates bath timing schedules for Ferric Chloride, Edinburgh Etch, Nitric Acid, or Saline Sulfate alongside a one-click ZIP of 1-bit stop-out stencils and photogravure UV exposure films.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>
