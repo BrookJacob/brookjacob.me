@@ -121,6 +121,8 @@ export interface CalibrationCardLayout {
   /** Whether patch size had to shrink to fit the chosen paper */
   autoScaled: boolean;
   effectivePatchMm: number;
+  /** Maximum patch size in mm that fits on the selected paper with current inks & gap */
+  maxFitPatchMm: number;
   /** Serialized layout hash / fingerprint for matching scans back to card config */
   layoutSignature: string;
 }
@@ -178,8 +180,9 @@ export function predictPatchHex(
   }
 
   if (kind === 'tint') {
+    const tintW = Math.max(0.05, primary.tintStrength ?? 1.0);
     const mixed = mixKubelkaMunkKS([
-      { k: primary.kSpectrum, s: primary.sSpectrum, weight: inkRatio },
+      { k: primary.kSpectrum, s: primary.sSpectrum, weight: inkRatio * tintW },
       { k: extK, s: extS, weight: Math.max(0, 1 - inkRatio) },
     ]);
     const out = blendKubelkaMunkKS(paperSpec, mixed.k, mixed.s, 1.0);
@@ -425,6 +428,7 @@ export function buildCalibrationCardLayout(config: CalibrationCardConfig): Calib
     patches,
     autoScaled,
     effectivePatchMm: patchSize,
+    maxFitPatchMm: Math.floor(maxPatchFromFit * 10) / 10,
     layoutSignature: buildLayoutSignature(
       widthMm,
       heightMm,

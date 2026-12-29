@@ -80,6 +80,7 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(1);
   const activeReqIdRef = useRef<number | null>(null);
+  const lightingDebounceRef = useRef<number | null>(null);
   const rawCanvasRef = useRef<HTMLCanvasElement>(null);
   const warpedCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -143,6 +144,9 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
     };
     workerRef.current = worker;
     return () => {
+      if (lightingDebounceRef.current !== null) {
+        window.clearTimeout(lightingDebounceRef.current);
+      }
       worker.terminate();
       workerRef.current = null;
     };
@@ -609,7 +613,16 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
                   onChange={(v) => {
                     const ns = v / 100;
                     setWhiteStrength(ns);
-                    if (scan && detection?.corners) dispatchDetect(scan, detection.corners, patchOffsets, ns, grayStrength);
+                    if (!showCorrected) setShowCorrected(true);
+                    if (lightingDebounceRef.current !== null) {
+                      window.clearTimeout(lightingDebounceRef.current);
+                    }
+                    if (scan && detection?.corners) {
+                      const corners = detection.corners;
+                      lightingDebounceRef.current = window.setTimeout(() => {
+                        dispatchDetect(scan, corners, patchOffsets, ns, grayStrength);
+                      }, 140);
+                    }
                   }}
                   valueDisplay={`${Math.round(whiteStrength * 100)}%`}
                 />
@@ -622,7 +635,16 @@ export const ScanFitTab: FC<ScanFitTabProps> = ({
                   onChange={(v) => {
                     const ng = v / 100;
                     setGrayStrength(ng);
-                    if (scan && detection?.corners) dispatchDetect(scan, detection.corners, patchOffsets, whiteStrength, ng);
+                    if (!showCorrected) setShowCorrected(true);
+                    if (lightingDebounceRef.current !== null) {
+                      window.clearTimeout(lightingDebounceRef.current);
+                    }
+                    if (scan && detection?.corners) {
+                      const corners = detection.corners;
+                      lightingDebounceRef.current = window.setTimeout(() => {
+                        dispatchDetect(scan, corners, patchOffsets, whiteStrength, ng);
+                      }, 140);
+                    }
                   }}
                   valueDisplay={lighting.measuredGrayRgb ? `${Math.round(grayStrength * 100)}% (γ ${lighting.grayGamma.toFixed(2)})` : 'No gray ref'}
                 />
