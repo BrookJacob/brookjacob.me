@@ -21,34 +21,56 @@
 
 @layer base {
   :root {
-    --color-bg: #FBF9F5;
-    --color-text: #1C1B1A;
-    --color-muted: #6B6965;
-    --color-border: #E5E2DA;
-    --color-accent: #C85A32;
+    color-scheme: light dark;
+
+    --color-bg-light: #FBF9F5;
+    --color-bg-dark: #141413;
+    --color-text-light: #1C1B1A;
+    --color-text-dark: #E6E4DD;
+    --color-muted-light: #6B6965;
+    --color-muted-dark: #9E9C96;
+    --color-border-light: #E5E2DA;
+    --color-border-dark: #2A2927;
+    --color-accent-light: #C85A32;
+    --color-accent-dark: #E07A5F;
+
+    --color-bg: var(--color-bg-light);
+    --color-text: var(--color-text-light);
+    --color-muted: var(--color-muted-light);
+    --color-border: var(--color-border-light);
+    --color-accent: var(--color-accent-light);
+
     --font-serif: 'Newsreader', 'Newsreader Fallback', Charter, 'Bitstream Charter', 'Sitka Text', Cambria, Georgia, serif;
     --font-sans: 'Instrument Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
     --font-handwriting: 'Caveat', cursive, sans-serif;
     --in-oklab: ;
     --in-lab: ;
+
+    /* Fallback for browsers without light-dark() support */
+    @media (prefers-color-scheme: dark) {
+      --color-bg: var(--color-bg-dark);
+      --color-text: var(--color-text-dark);
+      --color-muted: var(--color-muted-dark);
+      --color-border: var(--color-border-dark);
+      --color-accent: var(--color-accent-dark);
+    }
+
+    @supports (color: light-dark(white, black)) {
+      --color-bg: light-dark(var(--color-bg-light), var(--color-bg-dark));
+      --color-text: light-dark(var(--color-text-light), var(--color-text-dark));
+      --color-muted: light-dark(var(--color-muted-light), var(--color-muted-dark));
+      --color-border: light-dark(var(--color-border-light), var(--color-border-dark));
+      --color-accent: light-dark(var(--color-accent-light), var(--color-accent-dark));
+    }
+
+    accent-color: var(--color-accent);
   }
 
   @supports (background: linear-gradient(in oklab, white, black)) {
     :root {
       --in-oklab: in oklab;
       --in-lab: in lab;
-    }
-  }
-
-  /* Automatically adapt to system dark mode preference */
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --color-bg: #141413;
-      --color-text: #E6E4DD;
-      --color-muted: #9E9C96;
-      --color-border: #2A2927;
-      --color-accent: #E07A5F;
     }
   }
 
@@ -66,7 +88,7 @@
     min-height: 100vh;
   }
 
-  /* Whisper-light tactile paper grain overlay */
+  /* Whisper-light tactile paper grain overlay using a static pre-rendered tile (avoids live SVG feTurbulence) */
   body::before {
     content: "";
     position: fixed;
@@ -75,8 +97,15 @@
     height: 100vh;
     pointer-events: none;
     z-index: 9999;
-    opacity: 0.038;
-    background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.8' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+    opacity: 0.032;
+    background-image: url("/images/paper-grain.png");
+    background-repeat: repeat;
+    background-size: 96px 96px;
+  }
+
+  /* Skip full-viewport grain compositing while an interactive fullscreen studio dialog is active */
+  body:has([role="dialog"][aria-modal="true"])::before {
+    display: none;
   }
 
   h1,
@@ -86,6 +115,18 @@
   .font-serif-editorial {
     font-family: var(--font-serif);
     letter-spacing: -0.015em;
+  }
+
+  /* Native modal <dialog> scroll containment & backdrop */
+  dialog:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(4px);
   }
 }
 
