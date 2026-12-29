@@ -323,17 +323,18 @@ export const useImageSource = ({
     // Runs once per initial source / draft key; loaders read latest values via refs.
   }, [initialImageSrc, draftStorageKey]);
 
-  // Re-draw loaded image when maxDimension setting changes (debounced for slider drags)
+  // Re-draw loaded or preset image when maxDimension setting changes (debounced for slider drags)
   useEffect(() => {
-    const img = loadedImageRef.current;
-    if (!img) return;
+    if (!hasRenderedSourceRef.current) return;
+    const raw = getRawSource();
+    if (!raw) return;
 
     const timer = window.setTimeout(() => {
-      drawLoadedImageToCanvas(img, maxDimension, transformsRef.current, true);
+      renderRawToCanvas(raw, maxDimension, transformsRef.current, true);
     }, 200);
 
     return () => window.clearTimeout(timer);
-  }, [maxDimension, drawLoadedImageToCanvas]);
+  }, [maxDimension, getRawSource, renderRawToCanvas]);
 
   // Re-draw immediately when non-destructive transforms change
   useEffect(() => {
