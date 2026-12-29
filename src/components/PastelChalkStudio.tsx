@@ -443,11 +443,32 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result, isProcessing, error: workerError } = usePastelChalkWorker(
+  const { result: rawResult, isProcessing, error: workerError } = usePastelChalkWorker(
     sourceCanvasRef,
     image.imageVersion,
     params
   );
+
+  // Overlay live physical sheet dimensions without re-running the stroke worker
+  const result = useMemo(() => {
+    if (!rawResult || rawResult.width === 0) return rawResult;
+    const physicalWidthMm = Math.round(Math.max(20, params.drawingWidthIn * 25.4) * 10) / 10;
+    const physicalHeightMm = Math.round(physicalWidthMm * (rawResult.height / rawResult.width) * 10) / 10;
+    if (
+      rawResult.preflight.physicalWidthMm === physicalWidthMm &&
+      rawResult.preflight.physicalHeightMm === physicalHeightMm
+    ) {
+      return rawResult;
+    }
+    return {
+      ...rawResult,
+      preflight: {
+        ...rawResult.preflight,
+        physicalWidthMm,
+        physicalHeightMm,
+      },
+    };
+  }, [rawResult, params.drawingWidthIn]);
 
   useEffect(() => {
     if (workerError) ws.notify(workerError, 'error');
@@ -460,9 +481,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     canvas.height = result.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const rgba = renderPastelViewRgba(result, viewMode, params.paperHex);
+    const rgba = renderPastelViewRgba(result, viewMode, params.paperHex, {
+      toothStrength: params.toothStrength,
+      impastoRelief: params.impastoRelief,
+    });
     ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), result.width, result.height), 0, 0);
-  }, [result, viewMode, params.paperHex]);
+  }, [result, viewMode, params.paperHex, params.toothStrength, params.impastoRelief]);
 
   const handleApplyRecipe = useCallback(
     (recipe: StudioRecipeItem<Partial<PastelChalkParams>>) => {
@@ -483,8 +507,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     c.height = result.height;
     const ctx = c.getContext('2d');
     if (!ctx) return null;
+    const rgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
+      toothStrength: params.toothStrength,
+      impastoRelief: params.impastoRelief,
+    });
     ctx.putImageData(
-      new ImageData(new Uint8ClampedArray(result.compositeRgba), result.width, result.height),
+      new ImageData(new Uint8ClampedArray(rgba), result.width, result.height),
       0,
       0
     );
@@ -498,7 +526,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     mCtx.scale(-1, 1);
     mCtx.drawImage(c, 0, 0);
     return m;
-  }, [result, isMirrored]);
+  }, [result, isMirrored, params.paperHex, params.toothStrength, params.impastoRelief]);
 
   const handleDownloadProofPng = useCallback(async () => {
     const canvas = renderCompositeCanvas();
@@ -1140,6 +1168,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   max={30}
                   step={0.5}
                   valueDisplay={`${params.drawingWidthIn.toFixed(1)} in (${Math.round(params.drawingWidthIn * 25.4)} mm)`}
+                  hint="Sets physical mm dimensions for preflight & transfer PDF exports."
                   onChange={(v) => updateParams({ drawingWidthIn: v }, 'drawingWidthIn')}
                 />
               </StudioSection>

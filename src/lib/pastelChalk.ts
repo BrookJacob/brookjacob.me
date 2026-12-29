@@ -233,10 +233,14 @@ export interface PastelChalkResult {
   medium: PastelMedium;
   /** Final composite RGBA pixels (length = width * height * 4). */
   compositeRgba: Uint8ClampedArray;
+  /** Layered pigment RGB buffer (length = width * height * 3) before paper compositing for instant fast-tier repaints. */
+  pigmentRgb: Uint8ClampedArray;
   /** Procedural paper substrate heightmap in [0, 1]. */
   paperHeight: Float32Array;
   /** Combined impasto / pigment deposit thickness map in [0, 1]. */
   depositMap: Float32Array;
+  /** 3D waxy impasto ridge heightmap for fast raking-light re-shading. */
+  impastoHeight: Float32Array;
   /** Local contour tangent angle in [0, PI] for flow diagnostics. */
   flowAngle: Float32Array;
   /** Nearest extracted pastel stick index per pixel (0..sticks.length-1). */
@@ -691,8 +695,10 @@ export function generatePastelChalk(
       height: 0,
       medium: params.medium,
       compositeRgba: new Uint8ClampedArray(0),
+      pigmentRgb: new Uint8ClampedArray(0),
       paperHeight: new Float32Array(0),
       depositMap: new Float32Array(0),
+      impastoHeight: new Float32Array(0),
       flowAngle: new Float32Array(0),
       stickMap: new Uint8Array(0),
       sticks: [],
@@ -997,13 +1003,6 @@ export function generatePastelChalk(
 
       const [pr, pg, pb] = getPigmentAt(p, passIdx, passIdx * 101 + idx);
 
-      // Skip laying down pigment identical to bare toned paper during soft-pastel under-pass so real paper breathes
-      if (!isOil && passIdx === 0) {
-        const paperDiff =
-          Math.abs(pr - paperRgb.r) + Math.abs(pg - paperRgb.g) + Math.abs(pb - paperRgb.b);
-        if (paperDiff < 38 && pressure < 0.88) continue;
-      }
-
       // Slight organic hand jitter in stroke angle and length
       const jitterAng = (hash01(gx, gy, params.seed + passIdx * 53 + 19) - 0.5) * 0.16;
       const ca = Math.cos(jitterAng);
@@ -1034,29 +1033,13 @@ export function generatePastelChalk(
     }
   }
 
-  // Composite accumulated pastel pigment over the toned paper substrate via depositMap
-  const canvasR = new Float32Array(n);
-  const canvasG = new Float32Array(n);
-  const canvasB = new Float32Array(n);
-  for (let p = 0; p < n; p++) {
-    const dep = depositMap[p];
-    const invD = 1 - dep;
-    canvasR[p] = paperR[p] * invD + pigmentR[p] * dep;
-    canvasG[p] = paperG[p] * invD + pigmentG[p] * dep;
-    canvasB[p] = paperB[p] * invD + pigmentB[p] * dep;
-  }
-
-  // Medium-specific finishing pass:
-  //   - Soft pastel: directional finger / chamois smudging along contour tangent + dry surface tooth relief
-  //   - Oil pastel: raking studio light shading over 3D waxy impasto ridges + underlying paper/canvas weave
-  const outRgba = new Uint8ClampedArray(n * 4);
+  // Soft pastel chamois smudging operates on the pigment layer itself so paper color & relief
+  // can be re-composited instantaneously on the main thread without re-stamping strokes.
+  const finalPigmentRgb = new Uint8ClampedArray(n * 3);
 
   if (!isOil && params.smudgeAmount > 0.01) {
     const smudge = clamp(params.smudgeAmount, 0, 1);
     const smudgeDist = 1.5 + smudge * 4.5;
-    const smR = new Float32Array(n);
-    const smG = new Float32Array(n);
-    const smB = new Float32Array(n);
 
     for (let y = 0; y < safeH; y++) {
       const row = y * safeW;
@@ -1065,10 +1048,9 @@ export function generatePastelChalk(
         const dx = tx[p] * smudgeDist;
         const dy = ty[p] * smudgeDist;
 
-        // 5-tap directional kernel along local stroke tangent
-        let accR = canvasR[p] * 0.36;
-        let accG = canvasG[p] * 0.36;
-        let accB = canvasB[p] * 0.36;
+        let accR = pigmentR[p] * 0.36;
+        let accG = pigmentG[p] * 0.36;
+        let accB = pigmentB[p] * 0.36;
         let wSum = 0.36;
 
         const taps: Array<[number, number]> = [
@@ -1081,78 +1063,47 @@ export function generatePastelChalk(
           const sx = clamp(Math.round(x + dx * taps[t][0]), 0, safeW - 1);
           const sy = clamp(Math.round(y + dy * taps[t][0]), 0, safeH - 1);
           const sp = sy * safeW + sx;
-          // Edge-preserving smudge: avoid smearing across strong contrast boundaries
+          if (depositMap[sp] < 0.03) continue;
           const colorDiff =
-            Math.abs(canvasR[sp] - canvasR[p]) +
-            Math.abs(canvasG[sp] - canvasG[p]) +
-            Math.abs(canvasB[sp] - canvasB[p]);
+            Math.abs(pigmentR[sp] - pigmentR[p]) +
+            Math.abs(pigmentG[sp] - pigmentG[p]) +
+            Math.abs(pigmentB[sp] - pigmentB[p]);
           const edgeKeep = colorDiff < 140 ? 1 : 0.22;
           const wt = taps[t][1] * edgeKeep;
-          accR += canvasR[sp] * wt;
-          accG += canvasG[sp] * wt;
-          accB += canvasB[sp] * wt;
+          accR += pigmentR[sp] * wt;
+          accG += pigmentG[sp] * wt;
+          accB += pigmentB[sp] * wt;
           wSum += wt;
         }
 
-        // Chamois smudging blends along contours while preserving toned paper valleys at high toothStrength
         const blend = smudge * 0.78 * (0.35 + 0.65 * depositMap[p]);
         const invB = 1 - blend;
-        smR[p] = canvasR[p] * invB + (accR / wSum) * blend;
-        smG[p] = canvasG[p] * invB + (accG / wSum) * blend;
-        smB[p] = canvasB[p] * invB + (accB / wSum) * blend;
-      }
-    }
-
-    for (let p = 0, i = 0; p < n; p++, i += 4) {
-      // Tactile powdery tooth relief keeps laid ribs / grit / rag texture crisp after smudging
-      const dust = (paperHeight[p] - 0.5) * 28 * toothStrength * (0.45 + 0.55 * depositMap[p]);
-      outRgba[i] = clamp(Math.round(smR[p] + dust), 0, 255);
-      outRgba[i + 1] = clamp(Math.round(smG[p] + dust), 0, 255);
-      outRgba[i + 2] = clamp(Math.round(smB[p] + dust), 0, 255);
-      outRgba[i + 3] = 255;
-    }
-  } else if (isOil) {
-    const relief = clamp(params.impastoRelief, 0, 1);
-    for (let y = 0; y < safeH; y++) {
-      const row = y * safeW;
-      const yPrev = Math.max(0, y - 1) * safeW;
-      const yNext = Math.min(safeH - 1, y + 1) * safeW;
-      for (let x = 0; x < safeW; x++) {
-        const p = row + x;
-        const i = p * 4;
-        const xPrev = Math.max(0, x - 1);
-        const xNext = Math.min(safeW - 1, x + 1);
-
-        let shade = (paperHeight[p] - 0.5) * 20 * toothStrength;
-        if (relief > 0.01 || toothStrength > 0.01) {
-          // Combined impasto wax height + underlying paper/canvas tooth relief
-          const paperReliefW = 0.55 * toothStrength;
-          const hL = impastoHeight[row + xPrev] * relief + paperHeight[row + xPrev] * paperReliefW;
-          const hR = impastoHeight[row + xNext] * relief + paperHeight[row + xNext] * paperReliefW;
-          const hU = impastoHeight[yPrev + x] * relief + paperHeight[yPrev + x] * paperReliefW;
-          const hD = impastoHeight[yNext + x] * relief + paperHeight[yNext + x] * paperReliefW;
-          const dhx = hR - hL;
-          const dhy = hD - hU;
-          // Raking studio light from upper-left (-0.7, -0.7)
-          const directional = -(dhx * 0.72 + dhy * 0.72);
-          shade += directional * 36;
-        }
-
-        outRgba[i] = clamp(Math.round(canvasR[p] + shade * 1.02), 0, 255);
-        outRgba[i + 1] = clamp(Math.round(canvasG[p] + shade), 0, 255);
-        outRgba[i + 2] = clamp(Math.round(canvasB[p] + shade * 0.94), 0, 255);
-        outRgba[i + 3] = 255;
+        const j = p * 3;
+        finalPigmentRgb[j] = clamp(Math.round(pigmentR[p] * invB + (accR / wSum) * blend), 0, 255);
+        finalPigmentRgb[j + 1] = clamp(Math.round(pigmentG[p] * invB + (accG / wSum) * blend), 0, 255);
+        finalPigmentRgb[j + 2] = clamp(Math.round(pigmentB[p] * invB + (accB / wSum) * blend), 0, 255);
       }
     }
   } else {
-    for (let p = 0, i = 0; p < n; p++, i += 4) {
-      const dust = (paperHeight[p] - 0.5) * 28 * toothStrength * (0.45 + 0.55 * depositMap[p]);
-      outRgba[i] = clamp(Math.round(canvasR[p] + dust), 0, 255);
-      outRgba[i + 1] = clamp(Math.round(canvasG[p] + dust), 0, 255);
-      outRgba[i + 2] = clamp(Math.round(canvasB[p] + dust), 0, 255);
-      outRgba[i + 3] = 255;
+    for (let p = 0, j = 0; p < n; p++, j += 3) {
+      finalPigmentRgb[j] = clamp(Math.round(pigmentR[p]), 0, 255);
+      finalPigmentRgb[j + 1] = clamp(Math.round(pigmentG[p]), 0, 255);
+      finalPigmentRgb[j + 2] = clamp(Math.round(pigmentB[p]), 0, 255);
     }
   }
+
+  const outRgba = compositePastelSurface(
+    finalPigmentRgb,
+    paperHeight,
+    depositMap,
+    impastoHeight,
+    safeW,
+    safeH,
+    params.medium,
+    params.paperHex,
+    toothStrength,
+    params.impastoRelief
+  );
 
   // Compute pigment coverage & paper show-through metrics
   let sumDeposit = 0;
@@ -1186,8 +1137,10 @@ export function generatePastelChalk(
     height: safeH,
     medium: params.medium,
     compositeRgba: outRgba,
+    pigmentRgb: finalPigmentRgb,
     paperHeight,
     depositMap,
+    impastoHeight,
     flowAngle,
     stickMap,
     sticks,
@@ -1206,18 +1159,111 @@ export function generatePastelChalk(
   };
 }
 
+/** Fast surface compositing pass: blends accumulated pigment over toned paper + raking-light / tooth relief. */
+export function compositePastelSurface(
+  pigmentRgb: Uint8ClampedArray,
+  paperHeight: Float32Array,
+  depositMap: Float32Array,
+  impastoHeight: Float32Array,
+  width: number,
+  height: number,
+  medium: PastelMedium,
+  paperHex: string,
+  toothStrengthRaw: number,
+  impastoReliefRaw: number
+): Uint8ClampedArray {
+  const n = width * height;
+  const out = new Uint8ClampedArray(n * 4);
+  if (n === 0) return out;
+
+  const paperRgb = hexToRgb(paperHex);
+  const toothStrength = clamp(toothStrengthRaw, 0, 1);
+  const isOil = medium === 'oil-pastel';
+
+  if (isOil) {
+    const relief = clamp(impastoReliefRaw, 0, 1);
+    const paperReliefW = 0.55 * toothStrength;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const yPrev = Math.max(0, y - 1) * width;
+      const yNext = Math.min(height - 1, y + 1) * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        const i = p * 4;
+        const j = p * 3;
+        const ph = paperHeight[p];
+        const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+        const dep = depositMap[p];
+        const invD = 1 - dep;
+        const baseR = clamp(paperRgb.r * paperShade, 0, 255) * invD + pigmentRgb[j] * dep;
+        const baseG = clamp(paperRgb.g * paperShade, 0, 255) * invD + pigmentRgb[j + 1] * dep;
+        const baseB = clamp(paperRgb.b * paperShade, 0, 255) * invD + pigmentRgb[j + 2] * dep;
+
+        let shade = (ph - 0.5) * 20 * toothStrength;
+        if (relief > 0.01 || toothStrength > 0.01) {
+          const xPrev = Math.max(0, x - 1);
+          const xNext = Math.min(width - 1, x + 1);
+          const hL = impastoHeight[row + xPrev] * relief + paperHeight[row + xPrev] * paperReliefW;
+          const hR = impastoHeight[row + xNext] * relief + paperHeight[row + xNext] * paperReliefW;
+          const hU = impastoHeight[yPrev + x] * relief + paperHeight[yPrev + x] * paperReliefW;
+          const hD = impastoHeight[yNext + x] * relief + paperHeight[yNext + x] * paperReliefW;
+          const directional = -((hR - hL) * 0.72 + (hD - hU) * 0.72);
+          shade += directional * 36;
+        }
+
+        out[i] = clamp(Math.round(baseR + shade * 1.02), 0, 255);
+        out[i + 1] = clamp(Math.round(baseG + shade), 0, 255);
+        out[i + 2] = clamp(Math.round(baseB + shade * 0.94), 0, 255);
+        out[i + 3] = 255;
+      }
+    }
+    return out;
+  }
+
+  for (let p = 0, i = 0, j = 0; p < n; p++, i += 4, j += 3) {
+    const ph = paperHeight[p];
+    const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+    const dep = depositMap[p];
+    const invD = 1 - dep;
+    const baseR = clamp(paperRgb.r * paperShade, 0, 255) * invD + pigmentRgb[j] * dep;
+    const baseG = clamp(paperRgb.g * paperShade, 0, 255) * invD + pigmentRgb[j + 1] * dep;
+    const baseB = clamp(paperRgb.b * paperShade, 0, 255) * invD + pigmentRgb[j + 2] * dep;
+    const dust = (ph - 0.5) * 28 * toothStrength * (0.45 + 0.55 * dep);
+    out[i] = clamp(Math.round(baseR + dust), 0, 255);
+    out[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
+    out[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
+    out[i + 3] = 255;
+  }
+  return out;
+}
+
 /** Render the active diagnostic or proof view to an RGBA pixel buffer. */
 export function renderPastelViewRgba(
   result: PastelChalkResult,
   viewMode: PastelViewMode,
-  paperHex: string
+  paperHex: string,
+  finishOpts?: { toothStrength: number; impastoRelief: number }
 ): Uint8ClampedArray {
-  const { width, height, compositeRgba, paperHeight, depositMap, flowAngle, stickMap, sticks } =
+  const { width, height, compositeRgba, pigmentRgb, paperHeight, depositMap, impastoHeight, flowAngle, stickMap, sticks } =
     result;
   const n = width * height;
   if (n === 0) return new Uint8ClampedArray(0);
 
   if (viewMode === 'composite') {
+    if (finishOpts && pigmentRgb.length === n * 3 && impastoHeight.length === n) {
+      return compositePastelSurface(
+        pigmentRgb,
+        paperHeight,
+        depositMap,
+        impastoHeight,
+        width,
+        height,
+        result.medium,
+        paperHex,
+        finishOpts.toothStrength,
+        finishOpts.impastoRelief
+      );
+    }
     return compositeRgba;
   }
 

@@ -24,8 +24,10 @@ self.onmessage = (event: MessageEvent<PastelWorkerRequest>) => {
     const result = generatePastelChalk(pixels, width, height, params);
     const transfers: Transferable[] = [
       result.compositeRgba.buffer,
+      result.pigmentRgb.buffer,
       result.paperHeight.buffer,
       result.depositMap.buffer,
+      result.impastoHeight.buffer,
       result.flowAngle.buffer,
       result.stickMap.buffer,
     ];
