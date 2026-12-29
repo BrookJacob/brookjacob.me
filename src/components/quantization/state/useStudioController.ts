@@ -5,8 +5,14 @@
  * source, quantization worker, pixel edits, analysis, I/O, and UI chrome) into
  * one grouped object that StudioProvider exposes via context.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { GlobalColorAdjustments } from '../../../lib/color';
+import {
+  DEFAULT_IMAGE_TRANSFORMS,
+  isDefaultImageTransforms,
+  summarizeImageTransforms,
+  type ImageTransforms,
+} from '../../../lib/imageTransforms';
 import { countEditedPixels } from '../../../lib/labels';
 import type { InsightActionId } from '../../../lib/insights';
 import {
@@ -20,8 +26,15 @@ import {
 import type { StartingRecipe } from '../../../lib/recipes';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useQuantizationWorker } from '../../../hooks/useQuantizationWorker';
+import { loadDraft, useDraftAutoSave } from '../../studios/shared/useDraftPersistence';
 import { DEFAULT_STUDIO_SETTINGS, studioSettingsReducer } from '../studioSettings';
 import { useStudioHistory } from '../useStudioHistory';
+import {
+  QUANTIZATION_DRAFT_KEY,
+  QUANTIZATION_PHOTO_DRAFT_KEY,
+  validateQuantizationDraft,
+  type QuantizationStudioDraft,
+} from './quantizationDraft';
 import { sampleCanvasAtCoord } from './studioFileUtils';
 import { useImageSource } from './useImageSource';
 import { useUnifiedHistory } from './useUnifiedHistory';
@@ -54,6 +67,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     canRedo,
     dispatchSettings,
     updateSnapshot,
+    replaceSnapshot,
     undo,
     redo,
     clearFuture: clearStudioFuture,
@@ -88,6 +102,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('adjust');
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [isExportOpen, setIsExportOpen] = useState<boolean>(false);
+  const [isImageEditorOpen, setIsImageEditorOpen] = useState<boolean>(false);
+  const [imageTransforms, setImageTransforms] = useState<ImageTransforms>(DEFAULT_IMAGE_TRANSFORMS);
   const [isZoomToolActive, setIsZoomToolActive] = useState<boolean>(false);
   const [viewportZoom, setViewportZoom] = useState<number>(1);
   const [currentStep, setCurrentStep] = useState<number>(DEFAULT_STUDIO_SETTINGS.paletteSize);
@@ -104,6 +120,65 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [remapToast, setRemapToast] = useState<string | null>(null);
   const [hiddenInkIds, setHiddenInkIds] = useState<Set<string>>(() => new Set());
   const [soloInkId, setSoloInkId] = useState<string | null>(null);
+  const [draftHydrated, setDraftHydrated] = useState<boolean>(false);
+
+  const prevPaletteSizeRef = useRef<number>(settings.paletteSize);
+  const rollSeqRef = useRef<number>(1);
+
+  // Restore saved localStorage draft client-side only (prevents SSR hydration mismatch).
+  // Runs before `useImageSource`'s async IndexedDB photo restore so `settings.maxDimension`
+  // is already hydrated before the restored photo draws to the source canvas.
+  useEffect(() => {
+    if (!initialImageSrc) {
+      const saved = loadDraft(QUANTIZATION_DRAFT_KEY, validateQuantizationDraft);
+      if (saved) {
+        prevPaletteSizeRef.current = saved.snapshot.settings.paletteSize;
+        for (const roll of saved.snapshot.rainbowRolls) {
+          const m = /^roll-(\d+)$/.exec(roll.id);
+          if (m) {
+            rollSeqRef.current = Math.max(rollSeqRef.current, Number(m[1]) + 1);
+          }
+        }
+        replaceSnapshot(saved.snapshot);
+        setImageTransforms(saved.imageTransforms);
+        setStudioModeState(saved.studioMode);
+        setInspectorTab(saved.inspectorTab);
+        setCanvasViewMode(saved.canvasViewMode);
+        setSplitCompareBase(saved.splitCompareBase);
+        setCurrentStep(saved.currentStep);
+        setShowChangedOverlay(saved.showChangedOverlay);
+        setShowEditedOverlay(saved.showEditedOverlay);
+      }
+    }
+    setDraftHydrated(true);
+  }, [initialImageSrc, replaceSnapshot]);
+
+  const draftPayload = useMemo<QuantizationStudioDraft>(
+    () => ({
+      snapshot: historyState,
+      imageTransforms,
+      studioMode,
+      inspectorTab,
+      canvasViewMode,
+      splitCompareBase,
+      currentStep,
+      showChangedOverlay,
+      showEditedOverlay,
+    }),
+    [
+      historyState,
+      imageTransforms,
+      studioMode,
+      inspectorTab,
+      canvasViewMode,
+      splitCompareBase,
+      currentStep,
+      showChangedOverlay,
+      showEditedOverlay,
+    ]
+  );
+
+  useDraftAutoSave(QUANTIZATION_DRAFT_KEY, draftPayload, draftHydrated && !initialImageSrc);
 
   const announce = useCallback((msg: string) => {
     setLiveAnnouncement(msg);
@@ -123,12 +198,41 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   // Source image
   // ---------------------------------------------------------------------------
   const setIsProcessingRef = useRef<(value: boolean) => void>(() => {});
+  const handleSourceReplaced = useCallback(() => {
+    setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+  }, []);
+
   const image = useImageSource({
     initialImageSrc,
+    draftStorageKey: initialImageSrc ? undefined : QUANTIZATION_PHOTO_DRAFT_KEY,
     originalCanvasRef,
     maxDimension: settings.maxDimension,
+    transforms: imageTransforms,
+    onSourceReplaced: handleSourceReplaced,
     setIsProcessingRef,
   });
+
+  const handleApplyImageTransforms = useCallback(
+    (next: ImageTransforms) => {
+      setImageTransforms(next);
+      viewportApiRef.current?.resetZoom();
+      const summary = summarizeImageTransforms(next);
+      announce(summary ? `Applied image edits: ${summary}` : 'Restored original uncropped image');
+    },
+    [announce]
+  );
+
+  const handleResetImageTransforms = useCallback(() => {
+    if (isDefaultImageTransforms(imageTransforms)) return;
+    setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    viewportApiRef.current?.resetZoom();
+    announce('Reset image crop and edits');
+  }, [announce, imageTransforms]);
+
+  const imageTransformsSummary = useMemo(
+    () => summarizeImageTransforms(imageTransforms),
+    [imageTransforms]
+  );
 
   // ---------------------------------------------------------------------------
   // Ink overrides + global adjustments (snapshot updaters)
@@ -225,7 +329,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   setIsProcessingRef.current = worker.setIsProcessing;
 
   const { clusterAssignmentsRef, editLayerRef } = worker;
-  const rollSeqRef = useRef<number>(1);
 
   const handleCreateRainbowRoll = useCallback(
     (selectedInkIds: string[]): string | null => {
@@ -553,7 +656,6 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   }, []);
 
   // Sync visible pass count whenever paletteSize changes (including Undo/Redo)
-  const prevPaletteSizeRef = useRef<number>(settings.paletteSize);
   useEffect(() => {
     if (prevPaletteSizeRef.current !== settings.paletteSize) {
       prevPaletteSizeRef.current = settings.paletteSize;
@@ -727,7 +829,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const inkCount = worker.inks.length;
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (isExportOpen || e.defaultPrevented) return;
+      if (isExportOpen || isImageEditorOpen || e.defaultPrevented) return;
 
       const target = e.target as HTMLElement | null;
       const inMenuOrListbox = Boolean(
@@ -822,6 +924,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     isEyedropperActive,
     isExportOpen,
     isFullscreen,
+    isImageEditorOpen,
     selectRailTool,
     setActiveInkIndex,
     setBrushSize,
@@ -924,6 +1027,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       toggleFullscreen,
       isExportOpen,
       setIsExportOpen,
+      isImageEditorOpen,
+      setIsImageEditorOpen,
       activeRailTool,
       selectRailTool,
       editingStripInkId,
@@ -936,7 +1041,13 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       setRemapToast,
       handleInsightAction,
     },
-    image,
+    image: {
+      ...image,
+      transforms: imageTransforms,
+      transformsSummary: imageTransformsSummary,
+      applyTransforms: handleApplyImageTransforms,
+      resetTransforms: handleResetImageTransforms,
+    },
     worker,
     paint,
     analysis,

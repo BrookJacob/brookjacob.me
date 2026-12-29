@@ -12,6 +12,7 @@ import { useStudio } from '../state/useStudio';
 import { buildCarvingScriptText } from '../state/studioFileUtils';
 import { IconCheck, IconClose, IconCopy, IconExport, IconUpload } from '../../studios/shared/StudioIcons';
 import { GooglePhotosExportButton } from '../../studios/shared/GooglePhotosExportButton';
+import { StudioTransferTileTab } from '../../studios/shared/StudioTransferTileTab';
 
 const TAB_TRIGGER_CLS =
   'min-h-[36px] px-3 py-2 text-xs font-semibold border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';
@@ -33,6 +34,8 @@ export const ExportDialog: FC = () => {
   const modeLabel =
     settings.overprintMode === 'opaque'
       ? 'Opaque'
+      : settings.overprintMode === 'spectral-km'
+      ? `Spectral K-M ${settings.inkOpacity}%`
       : `${settings.overprintMode === 'multiply' ? 'Multiply' : 'Blend'} ${settings.inkOpacity}%`;
 
   return (
@@ -72,6 +75,9 @@ export const ExportDialog: FC = () => {
               </Tabs.Trigger>
               <Tabs.Trigger value="project" className={TAB_TRIGGER_CLS}>
                 Project (.zip)
+              </Tabs.Trigger>
+              <Tabs.Trigger value="transfer" className={TAB_TRIGGER_CLS}>
+                Transfer &amp; Tile
               </Tabs.Trigger>
               <Tabs.Trigger value="script" className={TAB_TRIGGER_CLS}>
                 Carving script
@@ -238,17 +244,98 @@ export const ExportDialog: FC = () => {
                 </li>
               </ul>
 
-              <button
-                type="button"
-                disabled={!hasOutput || isProcessing || io.bundleExporting}
-                onClick={() => void io.handleExportProjectBundle()}
-                className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-              >
-                <IconExport className="w-4 h-4" />
-                <span>
-                  {io.bundleExporting ? 'Building ZIP bundle…' : 'Download Project Bundle (.zip)'}
-                </span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={!hasOutput || isProcessing || io.bundleExporting}
+                  onClick={() => void io.handleExportProjectBundle()}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <IconExport className="w-4 h-4" />
+                  <span>
+                    {io.bundleExporting ? 'Building ZIP…' : 'Project Bundle (.zip)'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasOutput || isProcessing}
+                  onClick={() => io.handleDownloadPassOutlineSvg(203.2)}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 cursor-pointer"
+                >
+                  <IconExport className="w-4 h-4" />
+                  <span>Pass {passes.currentStep} Outline SVG</span>
+                </button>
+              </div>
+
+              <div className="pt-3 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-2">
+                <p className="text-[11px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
+                  Direct Send to Studio (Zero Re-Upload)
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    disabled={!hasOutput || isProcessing || io.bundleExporting}
+                    onClick={() => void io.handleSendToStudio('proof-comparator')}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    &rarr; Ink &amp; Proof (Proof)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasOutput || isProcessing || io.bundleExporting}
+                    onClick={() => void io.handleSendToStudio('ink-calibrator')}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    &rarr; Ink &amp; Proof (Batch)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!hasOutput || isProcessing || io.bundleExporting}
+                    onClick={() => void io.handleSendToStudio('engraving-hatching')}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    &rarr; Engraving Studio
+                  </button>
+                </div>
+              </div>
+            </Tabs.Content>
+
+            {/* 3b. Embedded Transfer & Poster Tiling PDF */}
+            <Tabs.Content value="transfer" className="p-5 space-y-4 overflow-y-auto focus:outline-none">
+              <StudioTransferTileTab
+                disabled={!hasOutput || isProcessing}
+                sourceWidth={imageSize.width}
+                sourceHeight={imageSize.height}
+                defaultWidthIn={10}
+                defaultMirrored={isMirrored || true}
+                defaultRenderMode="carving-outlines"
+                hasLabelMap
+                resolveSource={() => {
+                  const orig = refs.originalCanvasRef.current;
+                  const finalLabels = worker.getFinalLabels();
+                  if (!orig || !finalLabels || imageSize.width === 0 || imageSize.height === 0) {
+                    return null;
+                  }
+                  const tmp = document.createElement('canvas');
+                  tmp.width = imageSize.width;
+                  tmp.height = imageSize.height;
+                  const ctx = tmp.getContext('2d', { willReadFrequently: true });
+                  if (!ctx) return null;
+                  ctx.drawImage(orig, 0, 0, imageSize.width, imageSize.height);
+                  const rgba = new Uint8ClampedArray(
+                    ctx.getImageData(0, 0, imageSize.width, imageSize.height).data
+                  );
+                  return {
+                    title: `${image.selectedPresetLabel} (Pass ${passes.currentStep})`,
+                    width: imageSize.width,
+                    height: imageSize.height,
+                    rgba,
+                    labels: finalLabels,
+                    activePassIndex: Math.max(0, passes.currentStep - 1),
+                  };
+                }}
+                onOpenFullStudio={() => io.handleSendToStudio('block-transfer')}
+              />
             </Tabs.Content>
 
             {/* 4. Carving script */}

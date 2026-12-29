@@ -3,7 +3,7 @@
  *
  * One-time, dismissible 3-step quick-start card anchored over the canvas
  * corner (Pick image → Choose inks → Scrub passes). Dismissal is persisted in
- * localStorage; Simple/Pro mode itself is never persisted.
+ * localStorage.
  */
 import { useEffect, useState, type FC } from 'react';
 import { IconClose } from '../../studios/shared/StudioIcons';
