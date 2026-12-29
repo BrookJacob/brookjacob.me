@@ -129,3 +129,86 @@ export function parseProjectManifest(jsonText: string): LinocutProjectManifest {
   }
   return parsed as unknown as LinocutProjectManifest;
 }
+
+export interface DecodedProjectZipBundle {
+  manifest: LinocutProjectManifest;
+  width: number;
+  height: number;
+  referenceRgba?: Uint8ClampedArray;
+  labels?: Uint8Array;
+}
+
+async function decodePngBytesBrowser(
+  bytes: Uint8Array,
+  targetW?: number,
+  targetH?: number
+): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const bmp = await createImageBitmap(new Blob([copy], { type: 'image/png' }));
+  const width = targetW ?? bmp.width;
+  const height = targetH ?? bmp.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) {
+    bmp.close();
+    throw new Error('Canvas 2D context unavailable.');
+  }
+  ctx.drawImage(bmp, 0, 0, width, height);
+  bmp.close();
+  return { rgba: new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data), width, height };
+}
+
+/**
+ * Shared browser decoder for Quantization Studio `linocut-project-v1` ZIP archives.
+ * Extracts & validates `project.json`, optionally downsamples `reference.png` and `labels.png`
+ * to `maxDimension`, and returns unified typed buffers for Block Transfer, Proof Comparator,
+ * and Ink Calibrator.
+ */
+export async function decodeProjectZipBundle(
+  zipBytes: Uint8Array,
+  options: { maxDimension?: number; requireLabels?: boolean; requireReference?: boolean } = {}
+): Promise<DecodedProjectZipBundle> {
+  const entries = readStoreZipArchive(zipBytes);
+  const manifestBytes = entries.get('project.json');
+  if (!manifestBytes) {
+    throw new Error('ZIP archive is missing project.json manifest.');
+  }
+  const manifest = parseProjectManifest(new TextDecoder('utf-8').decode(manifestBytes));
+  const maxDim = options.maxDimension ?? 1400;
+  const scale =
+    Math.max(manifest.width, manifest.height) > maxDim
+      ? maxDim / Math.max(manifest.width, manifest.height)
+      : 1;
+  const width = Math.max(16, Math.round(manifest.width * scale));
+  const height = Math.max(16, Math.round(manifest.height * scale));
+
+  const refBytes = entries.get('reference.png') ?? entries.get('final-simulated.png');
+  const labelsBytes = entries.get('labels.png');
+  if (options.requireReference && !refBytes) {
+    throw new Error('ZIP archive is missing reference.png.');
+  }
+  if (options.requireLabels && !labelsBytes) {
+    throw new Error('ZIP archive is missing labels.png.');
+  }
+
+  let referenceRgba: Uint8ClampedArray | undefined;
+  if (refBytes) {
+    referenceRgba = (await decodePngBytesBrowser(refBytes, width, height)).rgba;
+  }
+
+  let labels: Uint8Array | undefined;
+  if (labelsBytes) {
+    const decoded = await decodePngBytesBrowser(labelsBytes, width, height);
+    labels = new Uint8Array(width * height);
+    const maxPass = manifest.passes.length - 1;
+    for (let p = 0, i = 0; p < labels.length; p++, i += 4) {
+      const v = decoded.rgba[i];
+      labels[p] = v === 255 ? 255 : Math.min(maxPass, v);
+    }
+  }
+
+  return { manifest, width, height, referenceRgba, labels };
+}
