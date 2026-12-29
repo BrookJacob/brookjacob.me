@@ -66,6 +66,7 @@ export const CarveTab: FC = () => {
     return { ridge, batch, passIdx };
   }, [
     getFinalLabels,
+    worker.revision,
     imageSize.width,
     imageSize.height,
     swatches,
