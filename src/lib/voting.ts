@@ -1,11 +1,9 @@
 /**
  * @file src/lib/voting.ts
  * @description Action handler and real-time listeners for Anonymous Print Community Voting System.
+ *
+ * Dynamically loads Firebase Auth, Functions, and Firestore only when voting or subscribing.
  */
-
-import { httpsCallable } from 'firebase/functions';
-import { doc, onSnapshot } from 'firebase/firestore';
-import { ensureAnonymousAuth, getFirebaseFirestore, getFirebaseFunctions } from './firebaseClient';
 
 /**
  * Payload sent to `castVote` Cloud Function.
@@ -54,11 +52,16 @@ export async function voteOnPrint(
   votingGroup?: string
 ): Promise<VoteActionResult> {
   try {
+    const [{ httpsCallable }, { ensureAnonymousAuth, getFirebaseFunctions }] = await Promise.all([
+      import('firebase/functions'),
+      import('./firebaseClient'),
+    ]);
+
     // 1. Ensure client is anonymously authenticated
     await ensureAnonymousAuth();
 
     // 2. Obtain callable function reference
-    const functions = getFirebaseFunctions();
+    const functions = await getFirebaseFunctions();
     const castVoteCallable = httpsCallable<CastVoteRequestPayload, CastVoteResponsePayload>(functions, 'castVote');
 
     // 3. Call Cloud Function
@@ -138,23 +141,48 @@ export function subscribeToPrintVoteCount(
   hygraphId: string,
   callback: (voteCount: number) => void
 ): () => void {
-  const db = getFirebaseFirestore();
-  const docRef = doc(db, 'potential_prints', hygraphId);
+  let disposed = false;
+  let unsubscribeSnapshot: (() => void) | null = null;
 
-  const unsubscribe = onSnapshot(
-    docRef,
-    (snapshot: any) => {
-      if (snapshot.exists()) {
-        const data = snapshot.data();
-        callback(data.voteCount ?? 0);
-      } else {
-        callback(0);
+  void (async () => {
+    try {
+      const [{ doc, onSnapshot }, { getFirebaseFirestore }] = await Promise.all([
+        import('firebase/firestore'),
+        import('./firebaseClient'),
+      ]);
+      if (disposed) return;
+
+      const db = await getFirebaseFirestore();
+      if (disposed) return;
+
+      const docRef = doc(db, 'potential_prints', hygraphId);
+      unsubscribeSnapshot = onSnapshot(
+        docRef,
+        (snapshot) => {
+          if (disposed) return;
+          if (snapshot.exists()) {
+            const data = snapshot.data();
+            callback(data.voteCount ?? 0);
+          } else {
+            callback(0);
+          }
+        },
+        (error) => {
+          console.warn(`[voting] Firestore realtime subscription error for print ${hygraphId}:`, error);
+        }
+      );
+    } catch (error) {
+      if (!disposed) {
+        console.warn(`[voting] Failed to initialize Firestore subscription for print ${hygraphId}:`, error);
       }
-    },
-    (error: any) => {
-      console.warn(`[voting] Firestore realtime subscription error for print ${hygraphId}:`, error);
     }
-  );
+  })();
 
-  return unsubscribe;
+  return () => {
+    disposed = true;
+    if (unsubscribeSnapshot) {
+      unsubscribeSnapshot();
+      unsubscribeSnapshot = null;
+    }
+  };
 }

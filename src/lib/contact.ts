@@ -1,10 +1,10 @@
 /**
  * @file src/lib/contact.ts
  * @description Frontend Action Handler for Multi-Subdomain Contact Form Submissions.
+ *
+ * Dynamically imports Firebase Functions on submit so visitors who never open or submit
+ * the contact form never download the Firebase SDK.
  */
-
-import { httpsCallable } from 'firebase/functions';
-import { getFirebaseFunctions } from './firebaseClient';
 
 /**
  * Payload structure sent to `submitContactForm` Cloud Function.
@@ -57,8 +57,12 @@ export async function submitContactMessage(
   options?: { printName?: string; printUrl?: string }
 ): Promise<ContactActionResult> {
   try {
-    // 1. Obtain callable function reference
-    const functions = getFirebaseFunctions();
+    // 1. Lazily load Firebase Functions and obtain callable reference
+    const [{ httpsCallable }, { getFirebaseFunctions }] = await Promise.all([
+      import('firebase/functions'),
+      import('./firebaseClient'),
+    ]);
+    const functions = await getFirebaseFunctions();
     const submitFormCallable = httpsCallable<ContactFormRequestPayload, ContactFormResponsePayload>(
       functions,
       'submitContactForm'
