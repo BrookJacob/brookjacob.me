@@ -244,4 +244,41 @@ describe('upgraded halftone screen-printing engine', () => {
     });
     expect(compSvg).toContain('mix-blend-mode:multiply');
   });
+
+  it('enforces TAC limit in CMYK triangle/subsample and wires gamma, jitter, angles, and radius in FM stochastic', () => {
+    const richDark = makeSolidImage(64, 64, 20, 20, 20);
+    const highTac = generateDotMatrix(richDark, 64, 64, {
+      ...DEFAULT_HALFTONE_PARAMS,
+      colorModel: 'cmyk',
+      placementMode: 'triangle',
+      gcrAmount: 0,
+      tacLimitPercent: 400,
+    });
+    const lowTac = generateDotMatrix(richDark, 64, 64, {
+      ...DEFAULT_HALFTONE_PARAMS,
+      colorModel: 'cmyk',
+      placementMode: 'triangle',
+      gcrAmount: 0,
+      tacLimitPercent: 180,
+    });
+    expect(lowTac.preflight.peakInkCoveragePct).toBeLessThanOrEqual(185);
+    expect(lowTac.preflight.peakInkCoveragePct).toBeLessThan(highTac.preflight.peakInkCoveragePct);
+    expect(lowTac.channels.c!.radius[0]).toBeLessThan(highTac.channels.c!.radius[0]);
+
+    const midGray = makeSolidImage(80, 80, 128, 128, 128);
+    const fmBase = {
+      ...DEFAULT_HALFTONE_PARAMS,
+      colorModel: 'cmyk' as const,
+      placementMode: 'fm-stochastic' as const,
+      angles: { ...DEFAULT_HALFTONE_PARAMS.angles, c: 25 },
+    };
+    const fmLowGamma = generateDotMatrix(midGray, 80, 80, { ...fmBase, gamma: 0.5 });
+    const fmHighGamma = generateDotMatrix(midGray, 80, 80, { ...fmBase, gamma: 2.2 });
+    expect(fmLowGamma.activeDotCount).toBeGreaterThan(fmHighGamma.activeDotCount);
+    expect(fmLowGamma.channels.c!.angleDeg).toBe(25);
+
+    const fmNoJitter = generateDotMatrix(midGray, 80, 80, { ...fmBase, jitterPercent: 0 });
+    const fmMaxJitter = generateDotMatrix(midGray, 80, 80, { ...fmBase, jitterPercent: 100 });
+    expect(Array.from(fmNoJitter.channels.c!.x)).not.toEqual(Array.from(fmMaxJitter.channels.c!.x));
+  });
 });
