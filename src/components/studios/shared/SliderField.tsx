@@ -1,4 +1,4 @@
-import { useId, type FC, type ReactNode } from 'react';
+import { useId, useState, type FC, type ReactNode } from 'react';
 import * as Slider from '@radix-ui/react-slider';
 
 export interface SliderFieldProps {
@@ -33,6 +33,16 @@ export const SliderField: FC<SliderFieldProps> = ({
 }) => {
   const labelId = useId();
   const numberId = useId();
+  const [draft, setDraft] = useState<string | null>(null);
+
+  const commitDraft = (raw: string) => {
+    const parsed = parseFloat(raw);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.min(max, Math.max(min, parsed));
+      if (clamped !== value) onChange(clamped);
+    }
+    setDraft(null);
+  };
 
   return (
     <div className={`min-w-0 flex flex-col gap-1.5 ${disabled ? 'opacity-50' : ''}`}>
@@ -57,12 +67,25 @@ export const SliderField: FC<SliderFieldProps> = ({
               min={min}
               max={max}
               step={step}
-              value={value}
+              value={draft ?? value}
               disabled={disabled}
+              onFocus={() => setDraft(String(value))}
               onChange={(e) => {
-                const parsed = parseFloat(e.target.value);
-                if (!Number.isNaN(parsed)) {
-                  onChange(Math.min(max, Math.max(min, parsed)));
+                const raw = e.target.value;
+                setDraft(raw);
+                const parsed = parseFloat(raw);
+                if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+                  onChange(parsed);
+                }
+              }}
+              onBlur={(e) => commitDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  commitDraft(e.currentTarget.value);
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  setDraft(null);
+                  e.currentTarget.blur();
                 }
               }}
               aria-label={label}
