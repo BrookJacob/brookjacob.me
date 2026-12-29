@@ -269,3 +269,40 @@ export const IconExternalLink: FC<IconProps> = ({ className }) => (
     <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
   </svg>
 );
+
+export const IconCrop: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M6 2v14a2 2 0 0 0 2 2h14" />
+    <path d="M18 22V8a2 2 0 0 0-2-2H2" />
+  </svg>
+);
+
+export const IconRotateCcw: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+    <path d="M3 3v5h5" />
+  </svg>
+);
+
+export const IconRotateCw: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M21 12a9 9 0 1 1-3-6.7L21 8" />
+    <path d="M21 3v5h-5" />
+  </svg>
+);
+
+export const IconFlipHorizontal: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 3v18" strokeDasharray="2.5 2.5" />
+    <path d="m8 7-5 5 5 5V7Z" />
+    <path d="m16 7 5 5-5 5V7Z" />
+  </svg>
+);
+
+export const IconFlipVertical: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M3 12h18" strokeDasharray="2.5 2.5" />
+    <path d="m7 8 5-5 5 5H7Z" />
+    <path d="m7 16 5 5 5-5H7Z" />
+  </svg>
+);
