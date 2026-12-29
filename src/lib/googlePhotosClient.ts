@@ -2,15 +2,11 @@
  * @file src/lib/googlePhotosClient.ts
  * @description Client SDK for owner-only Google Photos Picker API import and Library API export
  * via Firebase Cloud Functions v2.
+ *
+ * Dynamically imports Firebase submodules on demand so public visitors never download them.
  */
 
-import { httpsCallable } from 'firebase/functions';
-import {
-  getFirebaseAppCheckToken,
-  getFirebaseAuth,
-  getFirebaseFunctions,
-  getFunctionEndpointUrl,
-} from './firebaseClient';
+import { getFunctionEndpointUrl } from './firebaseClient';
 
 export const GOOGLE_PHOTOS_DEFAULT_ALBUM = 'BrookJacob Studios';
 const TOKEN_STORAGE_KEY = 'brookjacob:gphotos-token-v1';
@@ -183,14 +179,19 @@ export function clearCachedGooglePhotosToken(): void {
 }
 
 async function callPickerFunction<T>(payload: Record<string, unknown>): Promise<T> {
-  const functions = getFirebaseFunctions();
+  const [{ httpsCallable }, { getFirebaseFunctions }] = await Promise.all([
+    import('firebase/functions'),
+    import('./firebaseClient'),
+  ]);
+  const functions = await getFirebaseFunctions();
   const callable = httpsCallable<Record<string, unknown>, T>(functions, 'googlePhotosPicker');
   const result = await callable(payload);
   return result.data;
 }
 
 async function getOwnerAuthHeaders(googleAccessToken: string): Promise<Record<string, string>> {
-  const auth = getFirebaseAuth();
+  const { getFirebaseAppCheckToken, getFirebaseAuth } = await import('./firebaseClient');
+  const auth = await getFirebaseAuth();
   const user = auth.currentUser;
   if (!user || user.isAnonymous) {
     throw new Error('Please sign in with your owner Google account first.');

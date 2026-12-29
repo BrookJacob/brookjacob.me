@@ -8,12 +8,6 @@
  */
 
 import { useEffect, useSyncExternalStore } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import {
-  getFirebaseAuth,
-  signInOwnerWithGooglePhotos,
-  signOutOwner,
-} from '../lib/firebaseClient';
 import {
   clearCachedGooglePhotosToken,
   getCachedGooglePhotosToken,
@@ -46,6 +40,7 @@ const DEFAULT_STATE: GooglePhotosOwnerState = {
 let state: GooglePhotosOwnerState = { ...DEFAULT_STATE };
 const listeners = new Set<() => void>();
 let initialized = false;
+let authSubscriptionStarted = false;
 let verifyInFlight: Promise<boolean> | null = null;
 
 function emit() {
@@ -125,7 +120,9 @@ async function runOwnerVerification(email: string | null): Promise<boolean> {
       const message =
         err instanceof Error ? err.message : 'This account is not authorized for Google Photos.';
       clearCachedGooglePhotosToken();
-      await signOutOwner().catch(() => {});
+      await import('../lib/firebaseClient')
+        .then((m) => m.signOutOwner())
+        .catch(() => {});
       setState({
         isSignedIn: false,
         isVerifiedOwner: false,
@@ -141,6 +138,50 @@ async function runOwnerVerification(email: string | null): Promise<boolean> {
   return verifyInFlight;
 }
 
+/**
+ * Lazily subscribes to Firebase Auth state only once owner mode has been unlocked
+ * (`?owner=1`, persisted owner flag, keyboard shortcut, or explicit sign-in).
+ * Keeps public studio visitors at 0 KB of Firebase Auth JS.
+ */
+function ensureAuthSubscription() {
+  if (authSubscriptionStarted || typeof window === 'undefined') return;
+  authSubscriptionStarted = true;
+
+  void (async () => {
+    try {
+      const [{ onAuthStateChanged }, { getFirebaseAuth }] = await Promise.all([
+        import('firebase/auth'),
+        import('../lib/firebaseClient'),
+      ]);
+      const auth = await getFirebaseAuth();
+      onAuthStateChanged(auth, (user) => {
+        if (user && !user.isAnonymous && user.email) {
+          writeStoredOwnerUiFlag(true);
+          setState({
+            isOwnerUiVisible: true,
+            isSignedIn: true,
+            userEmail: user.email,
+            hasActiveToken: Boolean(getCachedGooglePhotosToken()),
+          });
+          if (!state.isVerifiedOwner) {
+            void runOwnerVerification(user.email);
+          }
+        } else {
+          clearCachedGooglePhotosToken();
+          setState({
+            isSignedIn: false,
+            isVerifiedOwner: false,
+            userEmail: null,
+            hasActiveToken: false,
+          });
+        }
+      });
+    } catch {
+      // Firebase client unavailable during SSR or misconfigured env
+    }
+  })();
+}
+
 function ensureInitialized() {
   if (initialized || typeof window === 'undefined') return;
   initialized = true;
@@ -151,6 +192,7 @@ function ensureInitialized() {
       isOwnerUiVisible: true,
       hasActiveToken: Boolean(getCachedGooglePhotosToken()),
     });
+    ensureAuthSubscription();
   }
 
   // Secret keyboard shortcut: Ctrl+Shift+Alt+P (or Cmd+Shift+Opt+P on macOS)
@@ -172,39 +214,13 @@ function ensureInitialized() {
           error: null,
           hasActiveToken: Boolean(getCachedGooglePhotosToken()),
         });
+        if (next) {
+          ensureAuthSubscription();
+        }
       }
     },
     true
   );
-
-  // Subscribe to Firebase Auth state (only reveals/verifies for non-anonymous Google users)
-  try {
-    const auth = getFirebaseAuth();
-    onAuthStateChanged(auth, (user) => {
-      if (user && !user.isAnonymous && user.email) {
-        writeStoredOwnerUiFlag(true);
-        setState({
-          isOwnerUiVisible: true,
-          isSignedIn: true,
-          userEmail: user.email,
-          hasActiveToken: Boolean(getCachedGooglePhotosToken()),
-        });
-        if (!state.isVerifiedOwner) {
-          void runOwnerVerification(user.email);
-        }
-      } else {
-        clearCachedGooglePhotosToken();
-        setState({
-          isSignedIn: false,
-          isVerifiedOwner: false,
-          userEmail: null,
-          hasActiveToken: false,
-        });
-      }
-    });
-  } catch {
-    // Firebase client unavailable during SSR or misconfigured env
-  }
 }
 
 /**
@@ -213,8 +229,10 @@ function ensureInitialized() {
  */
 export async function connectOwnerGooglePhotos(forceConsent = false): Promise<string> {
   ensureInitialized();
+  ensureAuthSubscription();
   setState({ isBusy: true, error: null });
   try {
+    const { signInOwnerWithGooglePhotos } = await import('../lib/firebaseClient');
     const { user, googleAccessToken } = await signInOwnerWithGooglePhotos(forceConsent);
     setCachedGooglePhotosToken(googleAccessToken);
     const verified = await runOwnerVerification(user.email);
@@ -255,7 +273,11 @@ export async function disconnectOwnerGooglePhotos(hideUi = true): Promise<void> 
   if (hideUi) {
     writeStoredOwnerUiFlag(false);
   }
-  await signOutOwner().catch(() => {});
+  if (authSubscriptionStarted) {
+    await import('../lib/firebaseClient')
+      .then((m) => m.signOutOwner())
+      .catch(() => {});
+  }
   setState({
     isOwnerUiVisible: hideUi ? false : state.isOwnerUiVisible,
     isSignedIn: false,
