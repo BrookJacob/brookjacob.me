@@ -226,5 +226,24 @@ describe('pastelChalk engine', () => {
       vibrancy: 1.6,
     });
     expect(meanRgbDiff(mutedVib.compositeRgba, vividVib.compositeRgba)).toBeGreaterThan(8);
+
+    // Fast-tier compositing re-renders toned paper & oil impasto relief without re-running stroke synthesis
+    const oilRes = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'oil-pastel',
+      toothStrength: 0.7,
+      impastoRelief: 0,
+      paperHex: '#f1ece1',
+    });
+    const fastDarkPaper = renderPastelViewRgba(oilRes, 'composite', '#2a2e34', {
+      toothStrength: 0.7,
+      impastoRelief: 0,
+    });
+    const fastHighRelief = renderPastelViewRgba(oilRes, 'composite', '#f1ece1', {
+      toothStrength: 0.7,
+      impastoRelief: 1.0,
+    });
+    expect(meanRgbDiff(oilRes.compositeRgba, fastDarkPaper)).toBeGreaterThan(8);
+    expect(meanRgbDiff(oilRes.compositeRgba, fastHighRelief)).toBeGreaterThan(4);
   });
 });
