@@ -65,6 +65,11 @@ export function useEngravingHatchingWorker(
     focusY: params.focusY,
     spiralMode: params.spiralMode,
     flowSmoothRadius: params.flowSmoothRadius,
+    voronoiIterations: params.voronoiIterations,
+    guillocheStyle: params.guillocheStyle,
+    guillocheStrands: params.guillocheStrands,
+    guillocheLobes: params.guillocheLobes,
+    guillochePhaseMod: params.guillochePhaseMod,
     printWidthIn: params.printWidthIn,
     medium: params.medium,
   });
