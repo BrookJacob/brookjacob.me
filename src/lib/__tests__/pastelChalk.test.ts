@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { rgbToLab } from '../colorMath';
 import {
   DEFAULT_PASTEL_PARAMS,
   NEOCOLOR_II_30_SET,
+  applyWetBrushSimulation,
   buildPaperHeightmap,
   buildPastelRecipeNotes,
   generatePastelChalk,
   renderPastelViewRgba,
+  resolvePhysicalStrokeMetrics,
   type PastelMedium,
   type PastelPaperType,
   type PastelViewMode,
@@ -30,9 +33,9 @@ function makeColorTestImage(width: number, height: number): Uint8ClampedArray {
 }
 
 describe('pastelChalk engine', () => {
-  const media: PastelMedium[] = ['soft-pastel', 'oil-pastel'];
+  const media: PastelMedium[] = ['soft-pastel', 'neocolor-ii', 'oil-pastel'];
   const paperTypes: PastelPaperType[] = ['laid', 'sanded', 'cold-press', 'canvas'];
-  const viewModes: PastelViewMode[] = ['composite', 'paper-tooth', 'stroke-flow', 'stick-map'];
+  const viewModes: PastelViewMode[] = ['composite', 'wet-wash', 'paper-tooth', 'stroke-flow', 'stick-map'];
 
   it.each(media)('synthesizes strokes, sticks, and all views for "%s"', (medium) => {
     const w = 96;
@@ -41,6 +44,7 @@ describe('pastelChalk engine', () => {
     const res = generatePastelChalk(rgba, w, h, {
       ...DEFAULT_PASTEL_PARAMS,
       medium,
+      physicalScaleLock: false,
       stickCount: 12,
       strokeWidth: 6,
       strokeLength: 18,
@@ -209,10 +213,14 @@ describe('pastelChalk engine', () => {
 
     const crispChalk = generatePastelChalk(rgba, w, h, {
       ...DEFAULT_PASTEL_PARAMS,
+      medium: 'soft-pastel',
+      waterWash: 0,
       chalkiness: 0,
     });
     const dustyChalk = generatePastelChalk(rgba, w, h, {
       ...DEFAULT_PASTEL_PARAMS,
+      medium: 'soft-pastel',
+      waterWash: 0,
       chalkiness: 1.0,
     });
     expect(meanRgbDiff(crispChalk.compositeRgba, dustyChalk.compositeRgba)).toBeGreaterThan(5);
@@ -266,10 +274,12 @@ describe('pastelChalk engine', () => {
         medium,
         stickCount: 1,
         disabledStickCodes: NEOCOLOR_II_30_SET.filter((s) => s.code !== '140').map((s) => s.code),
+        physicalScaleLock: false,
         toothStrength: 0,
         pressure: 1.0,
         smudgeAmount: 0,
         impastoRelief: 0,
+        waterWash: 0,
         chalkiness: 1.0,
         vibrancy: 1.6,
       };
@@ -320,10 +330,13 @@ describe('pastelChalk engine', () => {
 
     const res = generatePastelChalk(rgba, w, h, {
       ...DEFAULT_PASTEL_PARAMS,
+      medium: 'soft-pastel',
+      physicalScaleLock: false,
       stickCount: 30,
       vibrancy: 1.0,
       chalkiness: 0,
       smudgeAmount: 0,
+      waterWash: 0,
       toothStrength: 0,
       pressure: 1.0,
       trueStickColor: true,
@@ -353,5 +366,149 @@ describe('pastelChalk engine', () => {
       if (diff > 5) shiftedPixels++;
     }
     expect(shiftedPixels).toBeGreaterThan(20);
+  });
+
+  it('dissolves dry pigment into wet wash, pools into paper valleys, and darkens drying edges', () => {
+    const w = 64;
+    const h = 64;
+    const n = w * h;
+    // Alternating vertical valley/peak ridges so pooling into valleys is directly measurable
+    const paperHeight = new Float32Array(n);
+    const dryPigmentRgb = new Uint8ClampedArray(n * 3);
+    const dryDeposit = new Float32Array(n).fill(0.9);
+    const wetPigmentRgb = new Uint8ClampedArray(n * 3);
+    const wetDeposit = new Float32Array(n);
+    const waterMap = new Float32Array(n);
+    const wetEdgeRing = new Float32Array(n);
+    const impastoHeight = new Float32Array(n).fill(0.6);
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        paperHeight[p] = x % 4 < 2 ? 0.15 : 0.85; // valleys vs peaks
+        dryPigmentRgb[p * 3] = 36;
+        dryPigmentRgb[p * 3 + 1] = 73;
+        dryPigmentRgb[p * 3 + 2] = 154;
+        // Circular wet puddle in center of canvas
+        const dist = Math.hypot(x - 32, y - 32);
+        if (dist < 18) {
+          waterMap[p] = 0.85;
+        }
+      }
+    }
+
+    applyWetBrushSimulation({
+      width: w,
+      height: h,
+      paperHeight,
+      dryPigmentRgb,
+      dryDeposit,
+      wetPigmentRgb,
+      wetDeposit,
+      waterMap,
+      wetEdgeRing,
+      impastoHeight,
+      medium: 'neocolor-ii',
+      waterLoad: 0.85,
+    });
+
+    // Interior valley vs peak wet pigment density
+    let valleySum = 0;
+    let valleyCount = 0;
+    let peakSum = 0;
+    let peakCount = 0;
+    let edgeRingMax = 0;
+    let centerDryMean = 0;
+    let centerCount = 0;
+
+    for (let y = 18; y <= 46; y++) {
+      for (let x = 18; x <= 46; x++) {
+        const p = y * w + x;
+        const dist = Math.hypot(x - 32, y - 32);
+        if (dist < 12) {
+          centerDryMean += dryDeposit[p];
+          centerCount++;
+          if (paperHeight[p] < 0.3) {
+            valleySum += wetDeposit[p];
+            valleyCount++;
+          } else {
+            peakSum += wetDeposit[p];
+            peakCount++;
+          }
+        }
+        if (dist >= 14 && dist <= 20) {
+          if (wetEdgeRing[p] > edgeRingMax) edgeRingMax = wetEdgeRing[p];
+        }
+      }
+    }
+
+    // Dry pigment dissolved into wet buffer
+    expect(centerDryMean / centerCount).toBeLessThan(0.4);
+    // Dissolved pigment pooled significantly deeper in valleys than on peaks
+    expect(valleySum / valleyCount).toBeGreaterThan((peakSum / peakCount) * 1.15);
+    // Drying boundary produces measurable backrun edge darkening
+    expect(edgeRingMax).toBeGreaterThan(0.2);
+  });
+
+  it('scales stroke width and paper grain physically from drawingWidthIn when physicalScaleLock is on', () => {
+    const smallMetrics = resolvePhysicalStrokeMetrics(640, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      stickTipWidthMm: 8.65,
+      drawingWidthIn: 8,
+    });
+    const largeMetrics = resolvePhysicalStrokeMetrics(640, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      stickTipWidthMm: 8.65,
+      drawingWidthIn: 16,
+    });
+
+    // At 8" wide, an 8.65mm stick spans ~2x as many working pixels as at 16" wide
+    expect(smallMetrics.effectiveStrokeWidthPx).toBeCloseTo(largeMetrics.effectiveStrokeWidthPx * 2, 1);
+    expect(smallMetrics.effectivePaperScale).toBeGreaterThan(largeMetrics.effectivePaperScale * 1.5);
+  });
+
+  it('uses calibrated dry and wet swatch profiles for CIELAB matching and rendering', () => {
+    const w = 48;
+    const h = 48;
+    const customDry: [number, number, number] = [44, 132, 118];
+    const customWet: [number, number, number] = [20, 96, 84];
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = customDry[0];
+      rgba[i + 1] = customDry[1];
+      rgba[i + 2] = customDry[2];
+      rgba[i + 3] = 255;
+    }
+
+    const res = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii',
+      physicalScaleLock: false,
+      stickCount: 1,
+      disabledStickCodes: NEOCOLOR_II_30_SET.filter((s) => s.code !== '171').map((s) => s.code),
+      toothStrength: 0,
+      pressure: 1.0,
+      smudgeAmount: 0,
+      waterWash: 0,
+      trueStickColor: true,
+      calibratedPalette: {
+        '171': {
+          code: '171',
+          dryHex: '#2c8476',
+          dryRgb: customDry,
+          dryLab: rgbToLab(customDry[0], customDry[1], customDry[2]),
+          wetHex: '#146054',
+          wetRgb: customWet,
+          wetLab: rgbToLab(customWet[0], customWet[1], customWet[2]),
+        },
+      },
+    });
+
+    expect(res.sticks.length).toBe(1);
+    expect(res.sticks[0].isCalibrated).toBe(true);
+    expect(res.sticks[0].r).toBe(customDry[0]);
+    expect(res.sticks[0].wetR).toBe(customWet[0]);
   });
 });
