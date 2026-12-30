@@ -74,6 +74,7 @@ export function usePastelChalkWorker(
     smudgeAmount: params.smudgeAmount,
     chalkiness: params.chalkiness,
     vibrancy: params.vibrancy,
+    trueStickColor: params.trueStickColor,
     stickCount: params.stickCount,
     disabledStickCodes: params.disabledStickCodes,
     seed: params.seed,

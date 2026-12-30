@@ -6,7 +6,7 @@
  * Emulates dry chalk catching Ingres laid & sanded paper tooth with directional
  * chamois smudging, plus thick buttery oil-pastel impasto with raking-light relief.
  */
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type FC } from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
@@ -289,6 +289,7 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
     merged.paperType = 'laid';
   }
   const validCodes = new Set(NEOCOLOR_II_30_SET.map((s) => s.code));
+  merged.trueStickColor = Boolean(merged.trueStickColor);
   merged.stickCount = Math.min(30, Math.max(4, Math.round(Number(merged.stickCount) || 30)));
   merged.disabledStickCodes = Array.isArray(merged.disabledStickCodes)
     ? merged.disabledStickCodes.filter((c): c is string => typeof c === 'string' && validCodes.has(c))
@@ -329,6 +330,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const [viewMode, setViewMode] = useState<PastelViewMode>('composite');
   const [exportDpi, setExportDpi] = useState<number>(300);
   const [draftHydrated, setDraftHydrated] = useState(false);
+  const trueStickColorId = useId();
 
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -1179,7 +1181,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 badge={`${result?.sticks.length ?? params.stickCount}/30`}
               >
                 <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
-                  Strictly matched in CIELAB to the{' '}
+                  {params.trueStickColor ? 'Strictly matched' : 'Matched'} in CIELAB to the{' '}
                   <a
                     href="https://www.carandache.com/us/en/pastels-box-of-30-neocolor-ii-pastels-p-10601.htm"
                     target="_blank"
@@ -1190,6 +1192,24 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   </a>
                   . Click any stick in the tin to toggle it on or off.
                 </p>
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <label htmlFor={trueStickColorId} className="font-medium cursor-pointer">
+                      True Stick Color
+                    </label>
+                    <StudioHelpTip
+                      label="Exact Neocolor II Hex Rendering"
+                      body="Renders strokes at the exact listed Neocolor II hex values without vibrancy, chalkiness, or oil-mode pigment shifts. Sliders still guide which sticks are matched."
+                    />
+                  </div>
+                  <input
+                    id={trueStickColorId}
+                    type="checkbox"
+                    checked={params.trueStickColor}
+                    onChange={(e) => updateParams({ trueStickColor: e.target.checked })}
+                    className="accent-paper-accent cursor-pointer"
+                  />
+                </div>
                 <SliderField
                   label="Max Sticks Pulled"
                   helpSlot={
