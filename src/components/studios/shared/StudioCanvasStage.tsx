@@ -4,8 +4,9 @@
  * Composes StudioViewHeader + CanvasViewport + Source/Output canvases +
  * SplitCompareOverlay + loading spinner + bottom status HUD slot.
  */
-import type { FC, MutableRefObject, ReactNode, RefObject } from 'react';
-import { CanvasViewport } from './CanvasViewport';
+import type { FC, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
+import { CanvasViewport, type CanvasViewportProps } from './CanvasViewport';
+import type { ImageCoord } from '../../../lib/viewport';
 import type { CanvasViewportHandle } from './types';
 import { SplitCompareOverlay } from './SplitCompareStage';
 import { StudioViewHeader, type BoilerplateCompareMode } from './StudioViewHeader';
@@ -41,6 +42,14 @@ export interface StudioCanvasStageProps {
   onSplitChange: (pct: number) => void;
   /** Optional bottom HUD overlay rendered inside the canvas viewport wrapper. */
   statusSlot?: ReactNode;
+  /** Optional interactive pointer-tool routing (e.g. manual brush / smudge / wet tools). */
+  isToolInteractive?: boolean;
+  toolCursorClass?: string;
+  brushCursor?: CanvasViewportProps['brushCursor'];
+  onToolPointerDown?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onToolPointerMove?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onToolPointerUp?: (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => void;
+  onToolPointerCancel?: (e: ReactPointerEvent<HTMLDivElement>) => void;
 }
 
 export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
@@ -72,6 +81,13 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   onZoomChange,
   onSplitChange,
   statusSlot,
+  isToolInteractive = false,
+  toolCursorClass,
+  brushCursor,
+  onToolPointerDown,
+  onToolPointerMove,
+  onToolPointerUp,
+  onToolPointerCancel,
 }) => {
   const canSplit = allowSplit && hasOutput;
   const isSourceVisible = compareMode === 'source' || (compareMode === 'split' && canSplit);
@@ -109,13 +125,19 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
           imageWidth={imageWidth}
           imageHeight={imageHeight}
           isMirrored={applyVisualMirror ? isMirrored : false}
-          isToolInteractive={false}
+          isToolInteractive={isToolInteractive}
           isZoomToolActive={activeRailTool === 'zoom'}
           fitToStage
           hideHeader
           pixelatedZoom={isPixelatedZoom}
           pixelatedThreshold={pixelatedThreshold}
           apiRef={viewportApiRef}
+          toolCursorClass={toolCursorClass}
+          brushCursor={brushCursor}
+          onToolPointerDown={onToolPointerDown}
+          onToolPointerMove={onToolPointerMove}
+          onToolPointerUp={onToolPointerUp}
+          onToolPointerCancel={onToolPointerCancel}
           onZoomChange={onZoomChange}
         >
           <div ref={innerStageRef} className="relative w-full h-full flex items-center justify-center">
