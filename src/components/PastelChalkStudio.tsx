@@ -1423,7 +1423,13 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           isToolInteractive={isInteractiveTouchTool}
-          toolCursorClass={ws.activeRailTool === 'eyedropper' ? 'cursor-crosshair' : 'cursor-none'}
+          toolCursorClass={
+            ws.activeRailTool === 'eyedropper'
+              ? 'cursor-crosshair'
+              : brushCursor?.visible
+                ? 'cursor-none'
+                : undefined
+          }
           brushCursor={brushCursor}
           onToolPointerDown={handleToolPointerDown}
           onToolPointerMove={handleToolPointerMove}
