@@ -246,4 +246,112 @@ describe('pastelChalk engine', () => {
     expect(meanRgbDiff(oilRes.compositeRgba, fastDarkPaper)).toBeGreaterThan(8);
     expect(meanRgbDiff(oilRes.compositeRgba, fastHighRelief)).toBeGreaterThan(4);
   });
+
+  it('renders exact listed stick hex values when trueStickColor is enabled across soft and oil modes', () => {
+    const w = 48;
+    const h = 48;
+    // Solid Ultramarine (#24499A -> 36, 73, 154) image
+    const ultramarine = NEOCOLOR_II_30_SET.find((s) => s.code === '140')!;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = ultramarine.r;
+      rgba[i + 1] = ultramarine.g;
+      rgba[i + 2] = ultramarine.b;
+      rgba[i + 3] = 255;
+    }
+
+    for (const medium of media) {
+      const baseParams = {
+        ...DEFAULT_PASTEL_PARAMS,
+        medium,
+        stickCount: 1,
+        disabledStickCodes: NEOCOLOR_II_30_SET.filter((s) => s.code !== '140').map((s) => s.code),
+        toothStrength: 0,
+        pressure: 1.0,
+        smudgeAmount: 0,
+        impastoRelief: 0,
+        chalkiness: 1.0,
+        vibrancy: 1.6,
+      };
+
+      const tuned = generatePastelChalk(rgba, w, h, { ...baseParams, trueStickColor: false });
+      const trueHex = generatePastelChalk(rgba, w, h, { ...baseParams, trueStickColor: true });
+
+      // Check covered pixels (depositMap > 0.9)
+      let tunedMaxErr = 0;
+      let trueMaxErr = 0;
+      let checked = 0;
+      for (let p = 0; p < w * h; p++) {
+        if (trueHex.depositMap[p] < 0.95) continue;
+        checked++;
+        const j = p * 3;
+        tunedMaxErr = Math.max(
+          tunedMaxErr,
+          Math.abs(tuned.pigmentRgb[j] - ultramarine.r),
+          Math.abs(tuned.pigmentRgb[j + 1] - ultramarine.g),
+          Math.abs(tuned.pigmentRgb[j + 2] - ultramarine.b)
+        );
+        trueMaxErr = Math.max(
+          trueMaxErr,
+          Math.abs(trueHex.pigmentRgb[j] - ultramarine.r),
+          Math.abs(trueHex.pigmentRgb[j + 1] - ultramarine.g),
+          Math.abs(trueHex.pigmentRgb[j + 2] - ultramarine.b)
+        );
+      }
+
+      expect(checked).toBeGreaterThan(w * h * 0.5);
+      expect(tunedMaxErr).toBeGreaterThan(15);
+      expect(trueMaxErr).toBe(0);
+    }
+  });
+
+  it('preserves second-choice mixing sticks during compaction and drops unused darkest sticks', () => {
+    const w = 64;
+    const h = 64;
+    // Midpoint between 010 Yellow (#FFE000) and 030 Orange (#F68127): RGB(251, 177, 20)
+    // Every pixel maps to one primary stick and a distinct 2nd-choice stick (with 0 primary pixels).
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < rgba.length; i += 4) {
+      rgba[i] = 251;
+      rgba[i + 1] = 177;
+      rgba[i + 2] = 20;
+      rgba[i + 3] = 255;
+    }
+
+    const res = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      stickCount: 30,
+      vibrancy: 1.0,
+      chalkiness: 0,
+      smudgeAmount: 0,
+      toothStrength: 0,
+      pressure: 1.0,
+      trueStickColor: true,
+    });
+
+    // Should retain both the 1st-choice and 2nd-choice mixing stick (2 sticks total),
+    // and NOT falsely keep unused darkest stick 009 Black.
+    expect(res.sticks.length).toBe(2);
+    expect(res.sticks.some((s) => s.code === '009')).toBe(false);
+    for (const st of res.sticks) {
+      expect(st.coveragePct).toBeGreaterThan(0);
+    }
+    const totalPct = res.sticks.reduce((acc, s) => acc + s.coveragePct, 0);
+    expect(totalPct).toBeGreaterThan(98);
+    expect(totalPct).toBeLessThan(102);
+
+    // Verify broken-color layering actually deposited pigment from the second stick (not all identical to stickMap[0])
+    const primaryStick = res.sticks[res.stickMap[0]];
+    let shiftedPixels = 0;
+    for (let p = 0; p < w * h; p++) {
+      if (res.depositMap[p] < 0.5) continue;
+      const j = p * 3;
+      const diff =
+        Math.abs(res.pigmentRgb[j] - primaryStick.r) +
+        Math.abs(res.pigmentRgb[j + 1] - primaryStick.g) +
+        Math.abs(res.pigmentRgb[j + 2] - primaryStick.b);
+      if (diff > 5) shiftedPixels++;
+    }
+    expect(shiftedPixels).toBeGreaterThan(20);
+  });
 });
