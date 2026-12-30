@@ -59,8 +59,8 @@ export function usePastelChalkWorker(
     };
   }, []);
 
-  // Only re-run stroke synthesis when stroke/palette/substrate geometry changes.
-  // Toned paper hex, oil impasto relief, and physical sheet width update instantaneously on the main thread.
+  // Only re-run stroke synthesis when stroke/palette/substrate/wet-wash geometry changes.
+  // Toned paper hex, oil impasto relief, and physical sheet width (when unlocked) update instantaneously on the main thread.
   const strokeKey = JSON.stringify({
     medium: params.medium,
     paperType: params.paperType,
@@ -68,15 +68,21 @@ export function usePastelChalkWorker(
     toothStrength: params.toothStrength,
     strokeWidth: params.strokeWidth,
     strokeLength: params.strokeLength,
+    physicalScaleLock: params.physicalScaleLock,
+    stickTipWidthMm: params.stickTipWidthMm,
+    drawingWidthIn: params.physicalScaleLock ? params.drawingWidthIn : null,
     pressure: params.pressure,
     contourFollow: params.contourFollow,
     strokeAngleDeg: params.strokeAngleDeg,
     smudgeAmount: params.smudgeAmount,
     chalkiness: params.chalkiness,
+    waterWash: params.waterWash,
+    waterLoad: params.waterLoad,
     vibrancy: params.vibrancy,
     trueStickColor: params.trueStickColor,
     stickCount: params.stickCount,
     disabledStickCodes: params.disabledStickCodes,
+    calibratedPalette: params.calibratedPalette ?? null,
     seed: params.seed,
   });
 

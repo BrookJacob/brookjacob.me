@@ -2,27 +2,91 @@
  * Pastel & Chalk Studio DSP Engine
  *
  * Pure TypeScript module (zero DOM dependencies) emulating physical pastel
- * drawing grounded strictly in the Caran d'Ache Neocolor II Box of 30 (7500.330):
- *   1. Soft / Chalk Pastel: dry pigment catching raised paper tooth (scumbling),
+ * drawing grounded in the Caran d'Ache Neocolor II Box of 30 (7500.330):
+ *   1. Neocolor II Water-Soluble Wax (native): creamy, velvety wax laydown
+ *      sitting between chalk pastel and oil pastel, with high water solubility
+ *      for wet-brush washes, capillary valley pooling, and drying edge darkening.
+ *   2. Soft / Chalk Pastel: dry pigment catching raised paper tooth (scumbling),
  *      toned substrate peek-through in valleys, matte chalk lift, and directional
  *      finger/chamois smudging along contour tangents.
- *   2. Oil Pastel: opaque buttery directional impasto strokes with internal wax
+ *   3. Oil Pastel: opaque buttery directional impasto strokes with internal wax
  *      striations, chroma richness, subtle sgraffito drag, and raking-light
- *      impasto ridge shading.
- *   3. Procedural Paper Substrates: Ingres Laid (ribs + chain lines), Sanded
- *      Pastel Board (mineral grit), Cold-Press Cotton Rag, and Woven Canvas.
- *   4. Caran d'Ache Neocolor II Box of 30 Palette Engine: exact CIELAB matching
- *      and optimal subset selection from the 30 official Neocolor II wax pastels,
- *      with optical two-stick broken-color layering for intermediate hues.
+ *      impasto ridge shading (wax-resistant to water).
+ *   4. Procedural Paper Substrates & Physical Stick Sizing: Ingres Laid, Sanded
+ *      Pastel Board, Cold-Press Cotton Rag, and Woven Canvas scaled to physical
+ *      sheet dimensions (`drawingWidthIn`) and real Ø 8.65 mm stick width.
+ *   5. Caran d'Ache Neocolor II Palette Engine: CIELAB matching (with optional
+ *      scanned Dry & Wet swatch calibration profiles), optimal subset selection,
+ *      and two-stick optical broken-color layering.
  */
 import { hexToRgb, rgbToLab } from './colorMath';
 import { boxBlurFloat } from './dspUtils';
+import {
+  NEOCOLOR_II_30_SET,
+  NEOCOLOR_II_BY_CODE,
+  NEOCOLOR_II_DIAMETER_MM,
+  NEOCOLOR_II_LENGTH_MM,
+  NEOCOLOR_II_SET_REFS,
+  NEOCOLOR_II_10_CODES,
+  NEOCOLOR_II_15_CODES,
+  analyzeNeocolorShopping,
+  describeLightfastness,
+  formatLightfastnessStars,
+  getDisabledCodesForSetSize,
+  getNonArchivalStickCodes,
+  type NeocolorLightfastness,
+  type NeocolorSetCoverage,
+  type NeocolorSetSize,
+  type NeocolorShoppingReport,
+  type NeocolorStickDefinition,
+} from './neocolorCatalog';
 
-export type PastelMedium = 'soft-pastel' | 'oil-pastel';
+export {
+  NEOCOLOR_II_30_SET,
+  NEOCOLOR_II_BY_CODE,
+  NEOCOLOR_II_DIAMETER_MM,
+  NEOCOLOR_II_LENGTH_MM,
+  NEOCOLOR_II_SET_REFS,
+  NEOCOLOR_II_10_CODES,
+  NEOCOLOR_II_15_CODES,
+  analyzeNeocolorShopping,
+  describeLightfastness,
+  formatLightfastnessStars,
+  getDisabledCodesForSetSize,
+  getNonArchivalStickCodes,
+  type NeocolorLightfastness,
+  type NeocolorSetCoverage,
+  type NeocolorSetSize,
+  type NeocolorShoppingReport,
+  type NeocolorStickDefinition,
+};
+
+export type PastelMedium = 'soft-pastel' | 'neocolor-ii' | 'oil-pastel';
 
 export type PastelPaperType = 'laid' | 'sanded' | 'cold-press' | 'canvas';
 
-export type PastelViewMode = 'composite' | 'paper-tooth' | 'stroke-flow' | 'stick-map';
+export type PastelViewMode = 'composite' | 'wet-wash' | 'paper-tooth' | 'stroke-flow' | 'stick-map';
+
+export type StickGripMode = 'tip' | 'flat' | 'broad';
+
+export const STICK_GRIP_WIDTH_MM: Record<StickGripMode, number> = {
+  tip: 3.4,
+  flat: NEOCOLOR_II_DIAMETER_MM, // 8.65 mm
+  broad: 16.0,
+};
+
+/** Scanned/measured Dry & Wet swatch calibration entry for a single Neocolor II stick. */
+export interface CalibratedStickSwatch {
+  code: string;
+  dryHex: string;
+  dryRgb: readonly [number, number, number];
+  dryLab: readonly [number, number, number];
+  wetHex?: string;
+  wetRgb?: readonly [number, number, number];
+  wetLab?: readonly [number, number, number];
+  dryStdDev?: number;
+  wetStdDev?: number;
+}
 
 export interface PastelPaperPreset {
   id: string;
@@ -52,7 +116,7 @@ export const PASTEL_PAPER_PRESETS: ReadonlyArray<PastelPaperPreset> = [
     label: 'UArt Sanded Ochre',
     paperType: 'sanded',
     paperHex: '#d8c5a3',
-    notes: 'Fine mineral-grit sanded board holding heavy multi-layer soft pastel pigment.',
+    notes: 'Fine mineral-grit sanded board holding heavy multi-layer pastel pigment.',
   },
   {
     id: 'deep-slate',
@@ -67,6 +131,13 @@ export const PASTEL_PAPER_PRESETS: ReadonlyArray<PastelPaperPreset> = [
     paperType: 'cold-press',
     paperHex: '#b87654',
     notes: 'Warm earth-toned cotton rag for vibrant landscape skies and flesh undertones.',
+  },
+  {
+    id: 'cold-press-white',
+    label: '300gsm Cold-Press Rag',
+    paperType: 'cold-press',
+    paperHex: '#f5f1e8',
+    notes: 'Bright 100% cotton watercolor rag ideal for Neocolor II wet-brush washes and pooling.',
   },
   {
     id: 'linen-canvas',
@@ -84,66 +155,6 @@ export const PAPER_TYPE_OPTIONS: ReadonlyArray<{ id: PastelPaperType; label: str
   { id: 'canvas', label: 'Woven Canvas' },
 ];
 
-export interface NeocolorStickDefinition {
-  /** Official 3-digit Caran d'Ache Neocolor II color code (Box of 30, Ref. 7500.330). */
-  code: string;
-  name: string;
-  hex: string;
-  r: number;
-  g: number;
-  b: number;
-  lab: readonly [number, number, number];
-}
-
-const RAW_NEOCOLOR_II_30: ReadonlyArray<readonly [string, string, string]> = [
-  ['001', 'White', '#FFFFFF'],
-  ['003', 'Light Grey', '#D3D3D3'],
-  ['005', 'Grey', '#808080'],
-  ['009', 'Black', '#222222'],
-  ['010', 'Yellow', '#FFE000'],
-  ['030', 'Orange', '#F68127'],
-  ['035', 'Ochre', '#DA9544'],
-  ['049', 'Raw Umber', '#6F4A2E'],
-  ['051', 'Salmon', '#F49983'],
-  ['059', 'Brown', '#6E473B'],
-  ['060', 'Vermilion', '#EB4027'],
-  ['065', 'Russet', '#9E472A'],
-  ['070', 'Scarlet', '#E2242A'],
-  ['080', 'Carmine', '#CC264D'],
-  ['081', 'Pink', '#E87A90'],
-  ['090', 'Purple', '#7B3F93'],
-  ['110', 'Lilac', '#B388CE'],
-  ['120', 'Violet', '#433E9B'],
-  ['131', 'Periwinkle Blue', '#7B88C3'],
-  ['140', 'Ultramarine', '#24499A'],
-  ['159', 'Prussian Blue', '#18355E'],
-  ['160', 'Cobalt Blue', '#1E72B9'],
-  ['161', 'Light Blue', '#59B9EA'],
-  ['171', 'Turquoise Blue', '#0097A9'],
-  ['180', 'Malachite Green', '#00855A'],
-  ['210', 'Emerald Green', '#00965E'],
-  ['230', 'Yellow Green', '#8CC63F'],
-  ['240', 'Lemon Yellow', '#FFED00'],
-  ['245', 'Light Olive', '#A4B66B'],
-  ['249', 'Olive', '#6F743E'],
-];
-
-/** Official 30-color Caran d'Ache Neocolor II Assortment Tin (Ref. 7500.330). */
-export const NEOCOLOR_II_30_SET: ReadonlyArray<NeocolorStickDefinition> = RAW_NEOCOLOR_II_30.map(
-  ([code, name, hex]) => {
-    const { r, g, b } = hexToRgb(hex);
-    return {
-      code,
-      name,
-      hex,
-      r,
-      g,
-      b,
-      lab: rgbToLab(r, g, b),
-    };
-  }
-);
-
 export interface PastelStickSwatch {
   index: number;
   /** Official 3-digit Caran d'Ache Neocolor II code (e.g. '140'). */
@@ -154,6 +165,14 @@ export interface PastelStickSwatch {
   r: number;
   g: number;
   b: number;
+  /** Calibrated or wet-activated RGB used when pigment dissolves in water. */
+  wetR: number;
+  wetG: number;
+  wetB: number;
+  /** True when RGB/Lab came from a user-scanned swatch calibration profile. */
+  isCalibrated: boolean;
+  lightfastness: NeocolorLightfastness;
+  minSetSize: NeocolorSetSize;
   coveragePct: number;
 }
 
@@ -165,51 +184,65 @@ export interface PastelChalkParams {
   paperScale: number;
   /** How strongly paper tooth breaks up strokes and reveals substrate (0..1). */
   toothStrength: number;
-  /** Average pastel stick stroke width in working pixels (3..18). */
+  /** Manual stroke width in working pixels (3..18) when physicalScaleLock is false. */
   strokeWidth: number;
-  /** Average pastel stick stroke length in working pixels (8..44). */
+  /** Manual stroke length in working pixels (8..44) when physicalScaleLock is false. */
   strokeLength: number;
+  /** When true, derive stroke width, stroke length, and paper grain pitch from drawingWidthIn & stickTipWidthMm. */
+  physicalScaleLock: boolean;
+  /** Physical contact width of the stick tip in millimeters (2.5..18; Ø 8.65 mm is full Neocolor II stick). */
+  stickTipWidthMm: number;
   /** Hand pressure: lower = airy dry scumble showing paper, higher = full packed coverage (0.2..1.0). */
   pressure: number;
   /** Contour-following alignment vs. uniform diagonal hatch angle (0..1). */
   contourFollow: number;
   /** Base diagonal hatching angle in degrees when contourFollow < 1 (0..180). */
   strokeAngleDeg: number;
-  /** Soft pastel: directional finger/chamois smudge blending (0..1). */
+  /** Soft pastel / Neocolor II: directional finger/chamois smudge blending (0..1). */
   smudgeAmount: number;
   /** Soft pastel: matte calcium-carbonate chalk lift (0..1). */
   chalkiness: number;
-  /** Oil pastel: raking-light 3D impasto ridge relief (0..1). */
+  /** Oil pastel / Neocolor II: raking-light 3D impasto ridge relief (0..1). */
   impastoRelief: number;
+  /** Global wet-brush wash intensity (0 = fully dry, 1 = heavy wash dissolution across canvas). */
+  waterWash: number;
+  /** Water load for wet-brush dissolution: controls capillary valley flow distance & edge darkening (0.1..1.0). */
+  waterLoad: number;
   /** Oil pastel / pigment vibrancy boost (0.6..1.6). */
   vibrancy: number;
-  /** When true, render strokes using exact listed Neocolor II hex values without vibrancy, chalkiness, or oil-mode pigment tinting. */
+  /** When true, render strokes using exact listed (or calibrated) Neocolor II hex values without medium/vibrancy/chalkiness tinting. */
   trueStickColor: boolean;
   /** Maximum number of sticks pulled from the Caran d'Ache Neocolor II Box of 30 (4..30). */
   stickCount: number;
   /** Optional list of Neocolor II 3-digit codes excluded from the tin (e.g. ['009']). */
   disabledStickCodes: string[];
+  /** Optional active scanned swatch calibration profile entries keyed by 3-digit Neocolor II code. */
+  calibratedPalette?: Record<string, CalibratedStickSwatch>;
   /** Deterministic stroke & grain seed. */
   seed: number;
-  /** Physical drawing width in inches (4..30) for transfer/print sizing. */
+  /** Physical drawing width in inches (4..30) for physical stick sizing and transfer/print output. */
   drawingWidthIn: number;
 }
 
 export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
-  medium: 'soft-pastel',
-  paperType: 'laid',
-  paperHex: '#e7dbc6',
+  medium: 'neocolor-ii',
+  paperType: 'cold-press',
+  paperHex: '#f5f1e8',
   paperScale: 1.0,
-  toothStrength: 0.68,
+  toothStrength: 0.62,
   strokeWidth: 7,
   strokeLength: 22,
-  pressure: 0.72,
-  contourFollow: 0.78,
+  physicalScaleLock: true,
+  stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+  pressure: 0.76,
+  contourFollow: 0.8,
   strokeAngleDeg: 38,
-  smudgeAmount: 0.35,
-  chalkiness: 0.32,
-  impastoRelief: 0.58,
-  vibrancy: 1.12,
+  smudgeAmount: 0.22,
+  chalkiness: 0.28,
+  impastoRelief: 0.42,
+  waterWash: 0.28,
+  waterLoad: 0.55,
+  vibrancy: 1.08,
   trueStickColor: false,
   stickCount: 30,
   disabledStickCodes: [],
@@ -217,15 +250,93 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   drawingWidthIn: 11,
 };
 
+export interface PhysicalStrokeMetrics {
+  pxPerMm: number;
+  effectiveStrokeWidthPx: number;
+  effectiveStrokeLengthPx: number;
+  effectivePaperScale: number;
+  stickWidthMm: number;
+  minResolvableDetailMm: number;
+}
+
+/** Physical substrate tooth pitch in mm for realistic scale derivation across drawingWidthIn. */
+const PAPER_TOOTH_PITCH_MM: Record<PastelPaperType, number> = {
+  laid: 1.35, // Classic Ingres laid horizontal rib spacing
+  sanded: 0.55, // UArt 400–500 grit mineral grain
+  'cold-press': 1.85, // 300gsm cotton rag dimples
+  canvas: 1.1, // Primed medium linen weave thread spacing
+};
+
+/** Reference pixel pitch at paperScale=1.0 for each substrate generator. */
+const PAPER_REFERENCE_PITCH_PX: Record<PastelPaperType, number> = {
+  laid: 2.2,
+  sanded: 1.4,
+  'cold-press': 3.6,
+  canvas: 2.0,
+};
+
+/**
+ * Derive working-pixel stroke width, stroke length, and paper grain scale from physical
+ * sheet width (`drawingWidthIn`) and real stick tip width (`stickTipWidthMm`) when
+ * `physicalScaleLock` is enabled.
+ */
+export function resolvePhysicalStrokeMetrics(
+  widthPx: number,
+  params: Pick<
+    PastelChalkParams,
+    'drawingWidthIn' | 'physicalScaleLock' | 'stickTipWidthMm' | 'strokeWidth' | 'strokeLength' | 'paperType' | 'paperScale'
+  >
+): PhysicalStrokeMetrics {
+  const safeW = Math.max(1, widthPx);
+  const physWidthMm = Math.max(20, params.drawingWidthIn * 25.4);
+  const pxPerMm = safeW / physWidthMm;
+
+  if (!params.physicalScaleLock) {
+    const sw = clamp(params.strokeWidth, 2, 48);
+    const sl = clamp(params.strokeLength, 6, 120);
+    const derivedStickMm = Math.round((sw / pxPerMm) * 10) / 10;
+    return {
+      pxPerMm,
+      effectiveStrokeWidthPx: sw,
+      effectiveStrokeLengthPx: sl,
+      effectivePaperScale: clamp(params.paperScale, 0.45, 3.0),
+      stickWidthMm: derivedStickMm,
+      minResolvableDetailMm: Math.round(derivedStickMm * 0.65 * 10) / 10,
+    };
+  }
+
+  const stickWidthMm = clamp(params.stickTipWidthMm, 2.0, 22.0);
+  const effectiveStrokeWidthPx = clamp(stickWidthMm * pxPerMm, 1.8, 56);
+  const effectiveStrokeLengthPx = clamp(stickWidthMm * 3.1 * pxPerMm, 6, 140);
+
+  const pitchMm = PAPER_TOOTH_PITCH_MM[params.paperType];
+  const refPitchPx = PAPER_REFERENCE_PITCH_PX[params.paperType];
+  const physicalGrainScale = clamp((pitchMm * pxPerMm) / refPitchPx, 0.45, 2.5);
+  const effectivePaperScale = clamp(physicalGrainScale * params.paperScale, 0.25, 3.6);
+
+  return {
+    pxPerMm,
+    effectiveStrokeWidthPx,
+    effectiveStrokeLengthPx,
+    effectivePaperScale,
+    stickWidthMm,
+    minResolvableDetailMm: Math.round(stickWidthMm * 0.65 * 10) / 10,
+  };
+}
+
 export interface PastelPreflight {
   medium: PastelMedium;
   paperType: PastelPaperType;
   physicalWidthMm: number;
   physicalHeightMm: number;
+  effectiveStrokeWidthPx: number;
+  stickWidthMm: number;
   pigmentCoveragePct: number;
+  wetWashCoveragePct: number;
   paperShowThroughPct: number;
   strokeCount: number;
   stickCount: number;
+  fugitiveStickCount: number;
   status: 'safe' | 'caution';
   warnings: string[];
 }
@@ -236,11 +347,23 @@ export interface PastelChalkResult {
   medium: PastelMedium;
   /** Final composite RGBA pixels (length = width * height * 4). */
   compositeRgba: Uint8ClampedArray;
-  /** Layered pigment RGB buffer (length = width * height * 3) before paper compositing for instant fast-tier repaints. */
+  /** Combined pre-paper pigment RGB buffer (length = width * height * 3) for backwards compatibility. */
   pigmentRgb: Uint8ClampedArray;
+  /** Dry pastel pigment RGB buffer (length = width * height * 3). */
+  dryPigmentRgb: Uint8ClampedArray;
+  /** Dry pastel pigment deposit thickness map in [0, 1]. */
+  dryDeposit: Float32Array;
+  /** Dissolved wet-wash pigment RGB buffer (length = width * height * 3). */
+  wetPigmentRgb: Uint8ClampedArray;
+  /** Dissolved wet-wash pigment density in [0, 1.35] (pools in paper valleys). */
+  wetDeposit: Float32Array;
+  /** Applied water load map in [0, 1] marking wetted zones. */
+  waterMap: Float32Array;
+  /** Drying backrun / coffee-ring edge darkening intensity in [0, 1]. */
+  wetEdgeRing: Float32Array;
   /** Procedural paper substrate heightmap in [0, 1]. */
   paperHeight: Float32Array;
-  /** Combined impasto / pigment deposit thickness map in [0, 1]. */
+  /** Combined dry + wet deposit thickness map in [0, 1]. */
   depositMap: Float32Array;
   /** 3D waxy impasto ridge heightmap for fast raking-light re-shading. */
   impastoHeight: Float32Array;
@@ -296,7 +419,7 @@ export function buildPaperHeightmap(
 ): Float32Array {
   const n = width * height;
   const out = new Float32Array(n);
-  const s = clamp(scale, 0.5, 2.5);
+  const s = clamp(scale, 0.25, 3.6);
   const invS = 1 / s;
 
   for (let y = 0; y < height; y++) {
@@ -342,8 +465,19 @@ export function buildPaperHeightmap(
   return out;
 }
 
-/** Adjust pigment color vibrancy and soft-pastel matte chalkiness (in RGB 0..255). */
-function tunePigmentRgb(
+/** Derive default wet-activated pigment RGB when no scanned wet calibration swatch is present. */
+export function deriveWetActivatedRgb(r: number, g: number, b: number): [number, number, number] {
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  // Water-soluble wax binder deepens and boosts chroma slightly when wetted on rag paper
+  const sat = 1.14;
+  const nr = (lum + (r - lum) * sat) * 0.93;
+  const ng = (lum + (g - lum) * sat) * 0.93;
+  const nb = (lum + (b - lum) * sat) * 0.93;
+  return [clamp(Math.round(nr), 0, 255), clamp(Math.round(ng), 0, 255), clamp(Math.round(nb), 0, 255)];
+}
+
+/** Adjust pigment color vibrancy and medium-specific tonal response (in RGB 0..255). */
+export function tunePigmentRgb(
   r: number,
   g: number,
   b: number,
@@ -352,7 +486,8 @@ function tunePigmentRgb(
   chalkiness: number
 ): [number, number, number] {
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  const vib = clamp(vibrancy, 0.5, 1.7) * (medium === 'oil-pastel' ? 1.1 : 1.0);
+  const vibMult = medium === 'oil-pastel' ? 1.1 : medium === 'neocolor-ii' ? 1.04 : 1.0;
+  const vib = clamp(vibrancy, 0.5, 1.7) * vibMult;
   let nr = lum + (r - lum) * vib;
   let ng = lum + (g - lum) * vib;
   let nb = lum + (b - lum) * vib;
@@ -365,6 +500,13 @@ function tunePigmentRgb(
     nr = nr * matte + lift + (lum - nr) * (ch * 0.12);
     ng = ng * matte + lift + (lum - ng) * (ch * 0.12);
     nb = nb * matte + lift + (lum - nb) * (ch * 0.12);
+  } else if (medium === 'neocolor-ii') {
+    // Velvety water-soluble wax: minimal chalk lift (satin finish), clean pigment clarity
+    const ch = clamp(chalkiness, 0, 1) * 0.22;
+    const lift = ch * 10;
+    nr = nr * (1 - ch * 0.06) + lift;
+    ng = ng * (1 - ch * 0.06) + lift;
+    nb = nb * (1 - ch * 0.06) + lift;
   } else {
     // Oil pastel wax binder deepens shadows slightly with subtle S-curve richness
     nr = (nr - 128) * 1.05 + 126;
@@ -375,13 +517,90 @@ function tunePigmentRgb(
   return [clamp(nr, 0, 255), clamp(ng, 0, 255), clamp(nb, 0, 255)];
 }
 
+/** Solubility of each medium when exposed to water brush or global wash. */
+export function getMediumSolubility(medium: PastelMedium): number {
+  if (medium === 'neocolor-ii') return 0.88;
+  if (medium === 'soft-pastel') return 0.52;
+  return 0.08; // oil-pastel wax resists water
+}
+
+interface ResolvedStickEntry {
+  code: string;
+  name: string;
+  hex: string;
+  r: number;
+  g: number;
+  b: number;
+  wetR: number;
+  wetG: number;
+  wetB: number;
+  lab: readonly [number, number, number];
+  isCalibrated: boolean;
+  lightfastness: NeocolorLightfastness;
+  minSetSize: NeocolorSetSize;
+}
+
+/** Resolve stick RGB/Lab using optional scanned dry & wet swatch calibration profile. */
+export function resolveStickCatalogEntry(
+  def: NeocolorStickDefinition,
+  calibratedPalette?: Record<string, CalibratedStickSwatch>,
+  waterWash = 0
+): ResolvedStickEntry {
+  const cal = calibratedPalette?.[def.code];
+  if (!cal) {
+    const [wetR, wetG, wetB] = deriveWetActivatedRgb(def.r, def.g, def.b);
+    return {
+      code: def.code,
+      name: def.name,
+      hex: def.hex,
+      r: def.r,
+      g: def.g,
+      b: def.b,
+      wetR,
+      wetG,
+      wetB,
+      lab: def.lab,
+      isCalibrated: false,
+      lightfastness: def.lightfastness,
+      minSetSize: def.minSetSize,
+    };
+  }
+
+  const [dryR, dryG, dryB] = cal.dryRgb;
+  const [wetR, wetG, wetB] = cal.wetRgb ?? deriveWetActivatedRgb(dryR, dryG, dryB);
+  const wetMix = clamp(waterWash, 0, 1);
+  // Blend matching Lab toward wet calibrated swatch when global water wash is high
+  const matchLab: readonly [number, number, number] =
+    cal.wetLab && wetMix > 0.05
+      ? [
+          cal.dryLab[0] * (1 - wetMix) + cal.wetLab[0] * wetMix,
+          cal.dryLab[1] * (1 - wetMix) + cal.wetLab[1] * wetMix,
+          cal.dryLab[2] * (1 - wetMix) + cal.wetLab[2] * wetMix,
+        ]
+      : cal.dryLab;
+
+  return {
+    code: def.code,
+    name: def.name,
+    hex: cal.dryHex,
+    r: dryR,
+    g: dryG,
+    b: dryB,
+    wetR,
+    wetG,
+    wetB,
+    lab: matchLab,
+    isCalibrated: true,
+    lightfastness: def.lightfastness,
+    minSetSize: def.minSetSize,
+  };
+}
+
 /**
- * Match every pixel strictly to the Caran d'Ache Neocolor II Box of 30 (Ref. 7500.330)
- * in perceptual CIELAB space. When `stickCount < eligible.length`, uses greedy CIELAB
- * perceptual error reduction (k-medoids) to pull the optimal real sticks from the tin.
- *
- * Also computes each pixel's 2nd-nearest stick and optical mix ratio so intermediate
- * hues can be layered optically using two real Neocolor II sticks (broken-color scumbling).
+ * Match every pixel to the Caran d'Ache Neocolor II Box of 30 (Ref. 7500.330)
+ * in perceptual CIELAB space (honoring any active scanned swatch calibration).
+ * When `stickCount < eligible.length`, uses greedy CIELAB perceptual error
+ * reduction (k-medoids) to pull the optimal real sticks from the tin.
  */
 function matchNeocolorStickBox(
   rgba: Uint8ClampedArray | Uint8Array,
@@ -391,7 +610,9 @@ function matchNeocolorStickBox(
   disabledStickCodes: ReadonlyArray<string>,
   medium: PastelMedium,
   vibrancy: number,
-  chalkiness: number
+  chalkiness: number,
+  waterWash: number,
+  calibratedPalette?: Record<string, CalibratedStickSwatch>
 ): {
   sticks: PastelStickSwatch[];
   stickMap: Uint8Array;
@@ -401,9 +622,14 @@ function matchNeocolorStickBox(
 } {
   const n = width * height;
   const disabledSet = new Set(disabledStickCodes);
-  let eligible = NEOCOLOR_II_30_SET.filter((st) => !disabledSet.has(st.code));
+  const effectiveWash = medium === 'oil-pastel' ? 0 : waterWash;
+  let eligible = NEOCOLOR_II_30_SET.filter((st) => !disabledSet.has(st.code)).map((st) =>
+    resolveStickCatalogEntry(st, calibratedPalette, effectiveWash)
+  );
   if (eligible.length === 0) {
-    eligible = [...NEOCOLOR_II_30_SET];
+    eligible = NEOCOLOR_II_30_SET.map((st) =>
+      resolveStickCatalogEntry(st, calibratedPalette, effectiveWash)
+    );
   }
   const maxSticks = clamp(Math.round(stickCount), 1, eligible.length);
 
@@ -424,7 +650,7 @@ function matchNeocolorStickBox(
   }
 
   // Optimal greedy CIELAB subset selection when pulling fewer than all eligible sticks
-  let activeDefs: NeocolorStickDefinition[] = eligible;
+  let activeDefs: ResolvedStickEntry[] = eligible;
   if (maxSticks < eligible.length) {
     const stride = Math.max(1, Math.floor(n / 1800));
     const sampleCount = Math.ceil(n / stride);
@@ -574,6 +800,12 @@ function matchNeocolorStickBox(
       r: def.r,
       g: def.g,
       b: def.b,
+      wetR: def.wetR,
+      wetG: def.wetG,
+      wetB: def.wetB,
+      isCalibrated: def.isCalibrated,
+      lightfastness: def.lightfastness,
+      minSetSize: def.minSetSize,
       coveragePct: n > 0 ? Math.round((weightedUsage[c] / n) * 1000) / 10 : 0,
     });
   }
@@ -691,7 +923,359 @@ function computeStrokeFlowField(
   return { tx, ty, gradMag, flowAngle };
 }
 
-/** Main DSP entry point: synthesize Soft/Chalk Pastel or Oil Pastel artwork and stick palette. */
+export interface WetBrushSimInput {
+  width: number;
+  height: number;
+  paperHeight: Float32Array;
+  dryPigmentRgb: Uint8ClampedArray;
+  dryDeposit: Float32Array;
+  wetPigmentRgb: Uint8ClampedArray;
+  wetDeposit: Float32Array;
+  waterMap: Float32Array;
+  wetEdgeRing: Float32Array;
+  impastoHeight: Float32Array;
+  medium: PastelMedium;
+  waterLoad: number;
+  /** Optional bounding box [x0..x1] × [y0..y1] (inclusive) for fast local manual wet brush updates. */
+  bounds?: { x0: number; y0: number; x1: number; y1: number };
+  /** Optional per-pixel freshly applied water impulse (defaults to `waterMap`). */
+  impulseWater?: Float32Array;
+  /** Optional per-pixel target wet RGB (from calibrated wet swatches). */
+  wetColorHintRgb?: Uint8ClampedArray;
+}
+
+/**
+ * Physical wet-brush dissolution, valley-seeking capillary flow, and drying backrun edge darkening.
+ * Operates in-place over `bounds` (or the entire canvas) so both global washes and interactive
+ * manual Wet Brush strokes share identical pigment physics.
+ */
+export function applyWetBrushSimulation(input: WetBrushSimInput): void {
+  const {
+    width,
+    height,
+    paperHeight,
+    dryPigmentRgb,
+    dryDeposit,
+    wetPigmentRgb,
+    wetDeposit,
+    waterMap,
+    wetEdgeRing,
+    impastoHeight,
+    medium,
+    bounds,
+    impulseWater,
+    wetColorHintRgb,
+  } = input;
+
+  if (width <= 0 || height <= 0) return;
+
+  const waterLoad = clamp(input.waterLoad, 0.05, 1.0);
+  const solubility = getMediumSolubility(medium);
+
+  const x0 = clamp(Math.floor(bounds?.x0 ?? 0), 0, width - 1);
+  const y0 = clamp(Math.floor(bounds?.y0 ?? 0), 0, height - 1);
+  const x1 = clamp(Math.ceil(bounds?.x1 ?? width - 1), x0, width - 1);
+  const y1 = clamp(Math.ceil(bounds?.y1 ?? height - 1), y0, height - 1);
+  const bw = x1 - x0 + 1;
+  const bh = y1 - y0 + 1;
+  const bn = bw * bh;
+
+  // Step 1: Dissolve dry pigment into the wet wash buffer where water is present
+  let anyWet = false;
+  for (let y = y0; y <= y1; y++) {
+    const row = y * width;
+    for (let x = x0; x <= x1; x++) {
+      const p = row + x;
+      const wApplied = impulseWater ? impulseWater[p] : waterMap[p];
+      if (wApplied <= 0.004) {
+        if (waterMap[p] > 0.015 && wetDeposit[p] > 0.005) anyWet = true;
+        continue;
+      }
+      anyWet = true;
+      const dDep = dryDeposit[p];
+      if (dDep > 0.004) {
+        const dissolveFrac = clamp(wApplied * solubility * (0.42 + 0.58 * waterLoad), 0, 0.92);
+        const lifted = dDep * dissolveFrac;
+        dryDeposit[p] = Math.max(0, dDep - lifted);
+        impastoHeight[p] *= 1 - dissolveFrac * 0.78;
+
+        const j = p * 3;
+        let wr: number;
+        let wg: number;
+        let wb: number;
+        if (wetColorHintRgb && wetColorHintRgb.length === width * height * 3) {
+          wr = wetColorHintRgb[j];
+          wg = wetColorHintRgb[j + 1];
+          wb = wetColorHintRgb[j + 2];
+        } else {
+          const [ar, ag, ab] = deriveWetActivatedRgb(
+            dryPigmentRgb[j],
+            dryPigmentRgb[j + 1],
+            dryPigmentRgb[j + 2]
+          );
+          wr = ar;
+          wg = ag;
+          wb = ab;
+        }
+
+        const prevW = wetDeposit[p];
+        const nextW = prevW + lifted;
+        if (nextW > 1e-5) {
+          const t = lifted / nextW;
+          wetPigmentRgb[j] = clamp(Math.round(wetPigmentRgb[j] * (1 - t) + wr * t), 0, 255);
+          wetPigmentRgb[j + 1] = clamp(Math.round(wetPigmentRgb[j + 1] * (1 - t) + wg * t), 0, 255);
+          wetPigmentRgb[j + 2] = clamp(Math.round(wetPigmentRgb[j + 2] * (1 - t) + wb * t), 0, 255);
+        }
+        wetDeposit[p] = clamp(nextW, 0, 1.35);
+      }
+    }
+  }
+
+  if (!anyWet) return;
+
+  // Step 2: Iterative valley-seeking capillary flow & pigment pooling in local scratch buffers
+  const locMass = new Float32Array(bn);
+  const locR = new Float32Array(bn);
+  const locG = new Float32Array(bn);
+  const locB = new Float32Array(bn);
+  const locWater = new Float32Array(bn);
+
+  const nextMass = new Float32Array(bn);
+  const nextR = new Float32Array(bn);
+  const nextG = new Float32Array(bn);
+  const nextB = new Float32Array(bn);
+  const nextWater = new Float32Array(bn);
+
+  for (let ly = 0; ly < bh; ly++) {
+    const gy = y0 + ly;
+    for (let lx = 0; lx < bw; lx++) {
+      const gx = x0 + lx;
+      const gp = gy * width + gx;
+      const lp = ly * bw + lx;
+      const m = wetDeposit[gp];
+      locMass[lp] = m;
+      locWater[lp] = waterMap[gp];
+      const gj = gp * 3;
+      locR[lp] = wetPigmentRgb[gj] * m;
+      locG[lp] = wetPigmentRgb[gj + 1] * m;
+      locB[lp] = wetPigmentRgb[gj + 2] * m;
+    }
+  }
+
+  const iters = Math.round(3 + waterLoad * 7);
+  const flowBaseRate = 0.2 + waterLoad * 0.34;
+  const valleyGain = 3.4 + waterLoad * 1.6;
+  const capillaryBleed = 0.14 * waterLoad;
+
+  for (let iter = 0; iter < iters; iter++) {
+    nextMass.fill(0);
+    nextR.fill(0);
+    nextG.fill(0);
+    nextB.fill(0);
+    nextWater.fill(0);
+
+    for (let ly = 0; ly < bh; ly++) {
+      const gy = y0 + ly;
+      const lRow = ly * bw;
+      const gRow = gy * width;
+
+      for (let lx = 0; lx < bw; lx++) {
+        const lp = lRow + lx;
+        const m = locMass[lp];
+        const w = locWater[lp];
+
+        if (w <= 0.012) {
+          nextMass[lp] += m;
+          nextR[lp] += locR[lp];
+          nextG[lp] += locG[lp];
+          nextB[lp] += locB[lp];
+          nextWater[lp] += w;
+          continue;
+        }
+
+        const ph = paperHeight[gRow + x0 + lx];
+        // Gather 4-neighbor valley-biased weights
+        let wL = 0;
+        let wR = 0;
+        let wU = 0;
+        let wD = 0;
+
+        if (lx > 0) {
+          const nbW = locWater[lp - 1];
+          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+          if (damp > 0) {
+            const dh = ph - paperHeight[gRow + x0 + lx - 1];
+            wL = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+          }
+        }
+        if (lx + 1 < bw) {
+          const nbW = locWater[lp + 1];
+          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+          if (damp > 0) {
+            const dh = ph - paperHeight[gRow + x0 + lx + 1];
+            wR = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+          }
+        }
+        if (ly > 0) {
+          const nbW = locWater[lp - bw];
+          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+          if (damp > 0) {
+            const dh = ph - paperHeight[gRow - width + x0 + lx];
+            wU = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+          }
+        }
+        if (ly + 1 < bh) {
+          const nbW = locWater[lp + bw];
+          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+          if (damp > 0) {
+            const dh = ph - paperHeight[gRow + width + x0 + lx];
+            wD = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+          }
+        }
+
+        const sumW = wL + wR + wU + wD;
+        if (sumW <= 1e-6) {
+          nextMass[lp] += m;
+          nextR[lp] += locR[lp];
+          nextG[lp] += locG[lp];
+          nextB[lp] += locB[lp];
+          nextWater[lp] += w;
+          continue;
+        }
+
+        // Peaks drain faster than deep valleys so pigment settles in paper grooves
+        const valleyRetention = 0.58 + 0.42 * ph;
+        const outFrac = clamp(flowBaseRate * w * valleyRetention, 0, 0.62);
+        const keepFrac = 1 - outFrac;
+
+        nextMass[lp] += m * keepFrac;
+        nextR[lp] += locR[lp] * keepFrac;
+        nextG[lp] += locG[lp] * keepFrac;
+        nextB[lp] += locB[lp] * keepFrac;
+
+        const waterOutFrac = outFrac * 0.35;
+        nextWater[lp] += w * (1 - waterOutFrac);
+
+        const invSum = 1 / sumW;
+        const send = (nbIdx: number, weight: number) => {
+          if (weight <= 0) return;
+          const share = weight * invSum;
+          const f = outFrac * share;
+          nextMass[nbIdx] += m * f;
+          nextR[nbIdx] += locR[lp] * f;
+          nextG[nbIdx] += locG[lp] * f;
+          nextB[nbIdx] += locB[lp] * f;
+          nextWater[nbIdx] += w * waterOutFrac * share;
+        };
+
+        send(lp - 1, wL);
+        send(lp + 1, wR);
+        send(lp - bw, wU);
+        send(lp + bw, wD);
+      }
+    }
+
+    locMass.set(nextMass);
+    locR.set(nextR);
+    locG.set(nextG);
+    locB.set(nextB);
+    locWater.set(nextWater);
+  }
+
+  // Write settled wash back to full buffers + Step 3: Compute drying edge darkening (backrun blooms)
+  for (let ly = 0; ly < bh; ly++) {
+    const gy = y0 + ly;
+    const lRow = ly * bw;
+    const gRow = gy * width;
+    for (let lx = 0; lx < bw; lx++) {
+      const lp = lRow + lx;
+      const gp = gRow + x0 + lx;
+      const m = clamp(locMass[lp], 0, 1.35);
+      wetDeposit[gp] = m;
+      waterMap[gp] = clamp(locWater[lp], 0, 1);
+      if (m > 1e-4) {
+        const gj = gp * 3;
+        wetPigmentRgb[gj] = clamp(Math.round(locR[lp] / m), 0, 255);
+        wetPigmentRgb[gj + 1] = clamp(Math.round(locG[lp] / m), 0, 255);
+        wetPigmentRgb[gj + 2] = clamp(Math.round(locB[lp] / m), 0, 255);
+      }
+    }
+  }
+
+  for (let ly = 0; ly < bh; ly++) {
+    const gy = y0 + ly;
+    const gRow = gy * width;
+    for (let lx = 0; lx < bw; lx++) {
+      const gx = x0 + lx;
+      const gp = gRow + gx;
+      const w = waterMap[gp];
+      const m = wetDeposit[gp];
+      if (w <= 0.02 || m <= 0.015) {
+        wetEdgeRing[gp] *= 0.85;
+        continue;
+      }
+
+      const wL = gx > 0 ? waterMap[gp - 1] : w;
+      const wR = gx + 1 < width ? waterMap[gp + 1] : w;
+      const wU = gy > 0 ? waterMap[gp - width] : w;
+      const wD = gy + 1 < height ? waterMap[gp + width] : w;
+
+      const minNbW = Math.min(wL, wR, wU, wD);
+      const meanNbW = (wL + wR + wU + wD) * 0.25;
+      // Strong backrun ring where wet pool borders dry paper; subtle bloom along puddle density steps
+      const boundaryDrop = Math.max(0, w - minNbW) * 1.45 + Math.max(0, w - meanNbW) * 0.8;
+
+      const mL = gx > 0 ? wetDeposit[gp - 1] : m;
+      const mR = gx + 1 < width ? wetDeposit[gp + 1] : m;
+      const mU = gy > 0 ? wetDeposit[gp - width] : m;
+      const mD = gy + 1 < height ? wetDeposit[gp + width] : m;
+      const poolGrad =
+        (Math.abs(m - mL) + Math.abs(m - mR) + Math.abs(m - mU) + Math.abs(m - mD)) * 0.35;
+
+      const edgeVal = clamp(
+        (boundaryDrop * 1.15 + poolGrad * 0.55) * (0.45 + 0.75 * waterLoad) * clamp(m * 1.5, 0, 1),
+        0,
+        1
+      );
+      wetEdgeRing[gp] = Math.max(wetEdgeRing[gp] * 0.65, edgeVal);
+    }
+  }
+}
+
+/** Combine dry and wet pigment buffers into a single preview RGB + combined deposit map. */
+export function syncCombinedPigmentBuffers(
+  dryPigmentRgb: Uint8ClampedArray,
+  dryDeposit: Float32Array,
+  wetPigmentRgb: Uint8ClampedArray,
+  wetDeposit: Float32Array,
+  outPigmentRgb: Uint8ClampedArray,
+  outDepositMap: Float32Array
+): void {
+  const n = dryDeposit.length;
+  for (let p = 0, j = 0; p < n; p++, j += 3) {
+    const dDep = clamp(dryDeposit[p], 0, 1);
+    const wDep = clamp(wetDeposit[p], 0, 1);
+    const total = clamp(dDep + wDep * (1 - dDep), 0, 1);
+    outDepositMap[p] = total;
+    if (wDep <= 0.001) {
+      outPigmentRgb[j] = dryPigmentRgb[j];
+      outPigmentRgb[j + 1] = dryPigmentRgb[j + 1];
+      outPigmentRgb[j + 2] = dryPigmentRgb[j + 2];
+    } else if (dDep <= 0.001) {
+      outPigmentRgb[j] = wetPigmentRgb[j];
+      outPigmentRgb[j + 1] = wetPigmentRgb[j + 1];
+      outPigmentRgb[j + 2] = wetPigmentRgb[j + 2];
+    } else {
+      const wVis = wDep * (1 - dDep);
+      const invSum = 1 / Math.max(1e-5, dDep + wVis);
+      outPigmentRgb[j] = clamp(Math.round((dryPigmentRgb[j] * dDep + wetPigmentRgb[j] * wVis) * invSum), 0, 255);
+      outPigmentRgb[j + 1] = clamp(Math.round((dryPigmentRgb[j + 1] * dDep + wetPigmentRgb[j + 1] * wVis) * invSum), 0, 255);
+      outPigmentRgb[j + 2] = clamp(Math.round((dryPigmentRgb[j + 2] * dDep + wetPigmentRgb[j + 2] * wVis) * invSum), 0, 255);
+    }
+  }
+}
+
+/** Main DSP entry point: synthesize Neocolor II, Soft/Chalk Pastel, or Oil Pastel artwork. */
 export function generatePastelChalk(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -709,6 +1293,12 @@ export function generatePastelChalk(
       medium: params.medium,
       compositeRgba: new Uint8ClampedArray(0),
       pigmentRgb: new Uint8ClampedArray(0),
+      dryPigmentRgb: new Uint8ClampedArray(0),
+      dryDeposit: new Float32Array(0),
+      wetPigmentRgb: new Uint8ClampedArray(0),
+      wetDeposit: new Float32Array(0),
+      waterMap: new Float32Array(0),
+      wetEdgeRing: new Float32Array(0),
       paperHeight: new Float32Array(0),
       depositMap: new Float32Array(0),
       impastoHeight: new Float32Array(0),
@@ -720,23 +1310,32 @@ export function generatePastelChalk(
         paperType: params.paperType,
         physicalWidthMm: Math.round(params.drawingWidthIn * 254) / 10,
         physicalHeightMm: Math.round(params.drawingWidthIn * 254) / 10,
+        effectiveStrokeWidthPx: params.strokeWidth,
+        stickWidthMm: params.stickTipWidthMm,
         pigmentCoveragePct: 0,
+        wetWashCoveragePct: 0,
         paperShowThroughPct: 100,
         strokeCount: 0,
         stickCount: 0,
+        fugitiveStickCount: 0,
         status: 'safe',
         warnings: [],
       },
     };
   }
 
+  const physMetrics = resolvePhysicalStrokeMetrics(safeW, params);
+
   const paperHeight = buildPaperHeightmap(
     safeW,
     safeH,
     params.paperType,
-    params.paperScale,
+    physMetrics.effectivePaperScale,
     params.seed
   );
+
+  const effectiveWaterWash =
+    params.medium === 'oil-pastel' ? 0 : clamp(params.waterWash ?? 0, 0, 1);
 
   const { sticks, stickMap, secondStickMap, secondStickProb, tunedRgb } = matchNeocolorStickBox(
     rgba,
@@ -746,7 +1345,9 @@ export function generatePastelChalk(
     params.disabledStickCodes ?? [],
     params.medium,
     params.vibrancy,
-    params.chalkiness
+    params.chalkiness,
+    effectiveWaterWash,
+    params.calibratedPalette
   );
 
   const { tx, ty, gradMag, flowAngle } = computeStrokeFlowField(
@@ -757,64 +1358,72 @@ export function generatePastelChalk(
     params.strokeAngleDeg
   );
 
-  // Initialize shaded toned pastel paper + separate pigment accumulation layer so
-  // paper tooth valleys physically resist pigment fill across overlapping strokes.
+  // Separate dry pigment accumulation layer + wet wash buffers
   const paperRgb = hexToRgb(params.paperHex);
-  const paperR = new Float32Array(n);
-  const paperG = new Float32Array(n);
-  const paperB = new Float32Array(n);
-  const pigmentR = new Float32Array(n);
-  const pigmentG = new Float32Array(n);
-  const pigmentB = new Float32Array(n);
-  const depositMap = new Float32Array(n);
+  const dryPigmentR = new Float32Array(n);
+  const dryPigmentG = new Float32Array(n);
+  const dryPigmentB = new Float32Array(n);
+  const dryDeposit = new Float32Array(n);
   const impastoHeight = new Float32Array(n);
   const toothCap = new Float32Array(n);
 
   const isOil = params.medium === 'oil-pastel';
-  const baseWidth = clamp(params.strokeWidth, 3, 18);
-  const baseLength = clamp(params.strokeLength, 8, 44);
+  const isNeocolor = params.medium === 'neocolor-ii';
+  const baseWidth = physMetrics.effectiveStrokeWidthPx;
+  const baseLength = physMetrics.effectiveStrokeLengthPx;
   const pressure = clamp(params.pressure, 0.2, 1.0);
   const toothStrength = clamp(params.toothStrength, 0, 1);
 
-  // Valley threshold: light pressure + high tooth lets toned paper valleys breathe cleanly
+  // Valley threshold: soft chalk skips valleys most, Neocolor II wax sits in between, oil fills deepest
   const valleyCut = isOil
     ? toothStrength * (0.54 - 0.34 * pressure)
-    : toothStrength * (0.76 - 0.42 * pressure);
+    : isNeocolor
+      ? toothStrength * (0.64 - 0.38 * pressure)
+      : toothStrength * (0.76 - 0.42 * pressure);
 
   for (let p = 0; p < n; p++) {
     const ph = paperHeight[p];
     const shade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
-    const pr0 = clamp(paperRgb.r * shade, 0, 255);
-    const pg0 = clamp(paperRgb.g * shade, 0, 255);
-    const pb0 = clamp(paperRgb.b * shade, 0, 255);
-    paperR[p] = pr0;
-    paperG[p] = pg0;
-    paperB[p] = pb0;
-    pigmentR[p] = pr0;
-    pigmentG[p] = pg0;
-    pigmentB[p] = pb0;
+    dryPigmentR[p] = clamp(paperRgb.r * shade, 0, 255);
+    dryPigmentG[p] = clamp(paperRgb.g * shade, 0, 255);
+    dryPigmentB[p] = clamp(paperRgb.b * shade, 0, 255);
 
     if (toothStrength <= 0.001) {
       toothCap[p] = 1.0;
     } else {
       const accept = smoothstep(valleyCut - 0.14, valleyCut + 0.24, ph);
-      // Higher toothStrength enforces deeper paper-valley resistance; higher pressure packs deeper into valleys
-      const valleyResistance = toothStrength * (1 - (isOil ? 0.35 : 0.18) * pressure * pressure);
+      const packFactor = isOil ? 0.35 : isNeocolor ? 0.27 : 0.18;
+      const valleyResistance = toothStrength * (1 - packFactor * pressure * pressure);
       toothCap[p] = clamp(1 - valleyResistance * (1 - accept), 0, 1);
     }
   }
 
-  // Pre-compute rendered pigment RGB for each active Neocolor II stick.
-  // When trueStickColor is enabled, deposit exact listed hex RGB without medium/vibrancy/chalkiness tinting.
+  // Pre-compute rendered dry & wet pigment RGB for each active Neocolor II stick.
+  // When trueStickColor is enabled, deposit exact listed (or calibrated) hex RGB without tinting.
   const stickRenderRgb: Array<[number, number, number]> = params.trueStickColor
     ? sticks.map((st) => [st.r, st.g, st.b])
     : sticks.map((st) =>
         tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
       );
 
-  // Resolve pigment strictly from the Caran d'Ache Neocolor II Box of 30 sticks.
-  // When a source hue sits between two real sticks, underpainting & scumble strokes
-  // optically layer the 2nd-nearest Neocolor II stick beneath the 1st-nearest stick.
+  const stickWetRenderRgb: Array<[number, number, number]> = params.trueStickColor
+    ? sticks.map((st) => [st.wetR, st.wetG, st.wetB])
+    : sticks.map((st) =>
+        tunePigmentRgb(st.wetR, st.wetG, st.wetB, params.medium, params.vibrancy, params.chalkiness * 0.4)
+      );
+
+  // Build per-pixel wet color hint buffer for wash dissolution (uses calibrated wet swatches when available)
+  const wetColorHintRgb = new Uint8ClampedArray(n * 3);
+  for (let p = 0, j = 0; p < n; p++, j += 3) {
+    const wRgb = stickWetRenderRgb[stickMap[p]] ?? stickWetRenderRgb[0];
+    if (wRgb) {
+      wetColorHintRgb[j] = clamp(Math.round(wRgb[0]), 0, 255);
+      wetColorHintRgb[j + 1] = clamp(Math.round(wRgb[1]), 0, 255);
+      wetColorHintRgb[j + 2] = clamp(Math.round(wRgb[2]), 0, 255);
+    }
+  }
+
+  // Resolve pigment from the Caran d'Ache Neocolor II Box of 30 sticks with two-stick optical layering.
   const getPigmentAt = (
     p: number,
     passIdx: number,
@@ -824,7 +1433,6 @@ export function generatePastelChalk(
     let useSecond = false;
     if (prob2 > 0.01) {
       const roll = hash01(p, jitterSeed, 211);
-      // Favor 2nd stick slightly more on under-painting pass (pass 0) for authentic optical layering
       const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
       useSecond = roll < threshold;
     }
@@ -863,42 +1471,39 @@ export function generatePastelChalk(
     const phaseA = hash01(strokeId, params.seed, 307) * Math.PI * 2;
     const phaseB = hash01(strokeId, params.seed, 313) * Math.PI * 2;
 
-    // Soft pastel threshold: pigment catches raised paper peaks; high pressure packs into valleys
     const dryCutoff = isOil
       ? (1 - strokePressure * 0.78) * toothStrength * 0.56
-      : (1 - strokePressure * 0.72) * toothStrength * 0.86;
+      : isNeocolor
+        ? (1 - strokePressure * 0.75) * toothStrength * 0.70
+        : (1 - strokePressure * 0.72) * toothStrength * 0.86;
 
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
       const row = y * safeW;
       for (let x = x0; x <= x1; x++) {
         const dx = x - cx;
-        // Local stroke coordinates: u along stroke [-1..1], v across stick width [-1..1]
         const u = (dx * dirX + dy * dirY) * invHalfLen;
         const v = (dx * perpX + dy * perpY) * invHalfW;
         const absU = Math.abs(u);
         const absV = Math.abs(v);
         if (absU > 1.02 || absV > 1.02) continue;
 
-        // Rounded chisel / pastel stick capsule footprint
         const corner = Math.max(0, absU - 0.62) / 0.38;
         const tipFade = 1 - corner * corner;
         if (tipFade <= 0.01) continue;
 
-        const edgeFade = smoothstep(1.02, isOil ? 0.72 : 0.55, absV);
+        const edgeFade = smoothstep(1.02, isOil ? 0.72 : isNeocolor ? 0.64 : 0.55, absV);
         const p = row + x;
         const cap = toothCap[p];
         if (cap <= 0.015) continue;
         const ph = paperHeight[p];
 
-        // Internal bristle / wax striation grooves running along stroke length
         const striation =
           0.5 +
           0.32 * Math.sin(v * 9.5 + phaseA + u * 0.8) +
           0.18 * Math.cos(v * 19.0 + phaseB);
 
         if (isOil) {
-          // Oil pastel: thick opaque buttery deposit with waxy ridge build-up and slight sgraffito skip on valleys
           const toothMask = smoothstep(dryCutoff - 0.14, dryCutoff + 0.22, ph + (1 - absU) * 0.08);
           const waxCoverage = clamp(
             edgeFade * tipFade * (1 - toothStrength * (1 - toothMask)) * (0.68 + 0.32 * striation) * (0.55 + 0.45 * strokePressure),
@@ -907,21 +1512,40 @@ export function generatePastelChalk(
           );
           if (waxCoverage <= 0.02) continue;
 
-          // Blend stroke into pigment layer (fresh strokes cover underlying pigment thickly)
-          const prevDep = depositMap[p];
+          const prevDep = dryDeposit[p];
           const colorBlend = prevDep < 0.02 ? 1.0 : waxCoverage;
           const invC = 1 - colorBlend;
-          pigmentR[p] = pigmentR[p] * invC + pr * colorBlend;
-          pigmentG[p] = pigmentG[p] * invC + pg * colorBlend;
-          pigmentB[p] = pigmentB[p] * invC + pb * colorBlend;
+          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
+          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
+          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
 
-          // Deposit approaches per-pixel tooth ceiling without burying deep paper valleys
-          depositMap[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
+          dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
 
-          // Build 3D impasto height: thicker along stick edges (wax bead) and internal striations
           const edgeBead = 0.55 + 0.45 * smoothstep(0.45, 0.9, absV) * (1 - smoothstep(0.9, 1.02, absV));
           const ridge = waxCoverage * (0.55 + 0.45 * striation) * edgeBead * cap;
           impastoHeight[p] = Math.min(1.6, impastoHeight[p] * 0.72 + ridge * 0.85);
+        } else if (isNeocolor) {
+          // Neocolor II water-soluble wax: creamy, dense satin laydown with subtle wax tooth catch
+          const tailDepletion = 1 - Math.max(0, u) * 0.16;
+          const waxGrain = ph * 0.84 + striation * 0.16;
+          const toothCatch = smoothstep(dryCutoff - 0.13, dryCutoff + 0.22, waxGrain * tailDepletion);
+          const coverage = clamp(
+            edgeFade * tipFade * (1 - toothStrength * (1 - toothCatch)) * (0.76 + 0.24 * striation) * (0.52 + 0.48 * strokePressure),
+            0,
+            0.94
+          );
+          if (coverage <= 0.02) continue;
+
+          const prevDep = dryDeposit[p];
+          const colorBlend = prevDep < 0.02 ? 1.0 : coverage;
+          const invC = 1 - colorBlend;
+          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
+          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
+          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+
+          dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * coverage * 0.76);
+          const ridge = coverage * (0.65 + 0.35 * striation) * cap;
+          impastoHeight[p] = Math.min(1.1, impastoHeight[p] * 0.78 + ridge * 0.45);
         } else {
           // Soft / chalk pastel: dry pigment catches raised paper peaks, skipping deep valleys
           const tailDepletion = 1 - Math.max(0, u) * 0.28;
@@ -938,24 +1562,20 @@ export function generatePastelChalk(
           );
           if (dryOpacity <= 0.02) continue;
 
-          const prevDep = depositMap[p];
+          const prevDep = dryDeposit[p];
           const colorBlend = prevDep < 0.02 ? 1.0 : dryOpacity;
           const invC = 1 - colorBlend;
-          pigmentR[p] = pigmentR[p] * invC + pr * colorBlend;
-          pigmentG[p] = pigmentG[p] * invC + pg * colorBlend;
-          pigmentB[p] = pigmentB[p] * invC + pb * colorBlend;
+          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
+          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
+          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
 
-          depositMap[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
+          dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
           impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35 * cap);
         }
       }
     }
   };
 
-  // Multi-pass painter's algorithm:
-  //   Pass 0: Broad underpainting / side-of-stick block-in (lightly scumbled across paper tooth)
-  //   Pass 1: Main directional contour strokes
-  //   Pass 2: Crisp detail & luminous highlight accents along strong edges / bright passages
   const passes: Array<{
     stepMult: number;
     widthMult: number;
@@ -967,7 +1587,7 @@ export function generatePastelChalk(
       stepMult: 1.05,
       widthMult: 1.45,
       lenMult: 1.3,
-      pressureMult: isOil ? 0.78 : 0.62,
+      pressureMult: isOil ? 0.78 : isNeocolor ? 0.72 : 0.62,
       detailOnly: false,
     },
     {
@@ -981,21 +1601,19 @@ export function generatePastelChalk(
       stepMult: 0.55,
       widthMult: 0.58,
       lenMult: 0.68,
-      pressureMult: isOil ? 1.15 : 1.08,
+      pressureMult: isOil ? 1.15 : isNeocolor ? 1.1 : 1.08,
       detailOnly: true,
     },
   ];
 
-  // Collect stroke descriptors per pass and shuffle deterministically so overlapping strokes look organic (not scanline-ordered!)
   for (let passIdx = 0; passIdx < passes.length; passIdx++) {
     const pass = passes[passIdx];
-    const stepX = Math.max(2.5, baseWidth * pass.stepMult);
-    const stepY = Math.max(2.5, baseWidth * pass.stepMult);
+    const stepX = Math.max(2.2, baseWidth * pass.stepMult);
+    const stepY = Math.max(2.2, baseWidth * pass.stepMult);
     const cols = Math.ceil(safeW / stepX);
     const rows = Math.ceil(safeH / stepY);
     const totalCells = cols * rows;
 
-    // Deterministic pseudo-random permutation via prime coprime stepping (O(1) memory shuffle!)
     const primeStep = 7919;
     let perm = (params.seed * 31 + passIdx * 997) % Math.max(1, totalCells);
 
@@ -1011,14 +1629,12 @@ export function generatePastelChalk(
       const p = (cy | 0) * safeW + (cx | 0);
 
       if (pass.detailOnly) {
-        // Only place fine accent strokes near edges or bright chalk highlights
         const lum = (0.2126 * tunedRgb[p * 3] + 0.7152 * tunedRgb[p * 3 + 1] + 0.0722 * tunedRgb[p * 3 + 2]) / 255;
         if (gradMag[p] < 0.22 && lum < 0.74) continue;
       }
 
       const [pr, pg, pb] = getPigmentAt(p, passIdx, passIdx * 101 + idx);
 
-      // Slight organic hand jitter in stroke angle and length
       const jitterAng = (hash01(gx, gy, params.seed + passIdx * 53 + 19) - 0.5) * 0.16;
       const ca = Math.cos(jitterAng);
       const sa = Math.sin(jitterAng);
@@ -1027,8 +1643,8 @@ export function generatePastelChalk(
 
       const lenVar = 0.75 + hash01(gx, gy, params.seed + passIdx * 61 + 23) * 0.5;
       const wVar = 0.82 + hash01(gx, gy, params.seed + passIdx * 67 + 29) * 0.36;
-      const halfLen = Math.max(2, baseLength * pass.lenMult * lenVar * 0.5);
-      const halfW = Math.max(1.2, baseWidth * pass.widthMult * wVar * 0.5);
+      const halfLen = Math.max(1.8, baseLength * pass.lenMult * lenVar * 0.5);
+      const halfW = Math.max(1.0, baseWidth * pass.widthMult * wVar * 0.5);
       const effPressure = clamp(pressure * pass.pressureMult, 0.15, 1.0);
 
       stampPastelStroke(
@@ -1048,12 +1664,11 @@ export function generatePastelChalk(
     }
   }
 
-  // Soft pastel chamois smudging operates on the pigment layer itself so paper color & relief
-  // can be re-composited instantaneously on the main thread without re-stamping strokes.
-  const finalPigmentRgb = new Uint8ClampedArray(n * 3);
+  // Dry pigment chamois smudging (soft-pastel & Neocolor II dry blending)
+  const dryPigmentRgb = new Uint8ClampedArray(n * 3);
 
   if (!isOil && params.smudgeAmount > 0.01) {
-    const smudge = clamp(params.smudgeAmount, 0, 1);
+    const smudge = clamp(params.smudgeAmount, 0, 1) * (isNeocolor ? 0.65 : 1.0);
     const smudgeDist = 1.5 + smudge * 4.5;
 
     for (let y = 0; y < safeH; y++) {
@@ -1063,9 +1678,9 @@ export function generatePastelChalk(
         const dx = tx[p] * smudgeDist;
         const dy = ty[p] * smudgeDist;
 
-        let accR = pigmentR[p] * 0.36;
-        let accG = pigmentG[p] * 0.36;
-        let accB = pigmentB[p] * 0.36;
+        let accR = dryPigmentR[p] * 0.36;
+        let accG = dryPigmentG[p] * 0.36;
+        let accB = dryPigmentB[p] * 0.36;
         let wSum = 0.36;
 
         const taps: Array<[number, number]> = [
@@ -1078,63 +1693,123 @@ export function generatePastelChalk(
           const sx = clamp(Math.round(x + dx * taps[t][0]), 0, safeW - 1);
           const sy = clamp(Math.round(y + dy * taps[t][0]), 0, safeH - 1);
           const sp = sy * safeW + sx;
-          if (depositMap[sp] < 0.03) continue;
+          if (dryDeposit[sp] < 0.03) continue;
           const colorDiff =
-            Math.abs(pigmentR[sp] - pigmentR[p]) +
-            Math.abs(pigmentG[sp] - pigmentG[p]) +
-            Math.abs(pigmentB[sp] - pigmentB[p]);
+            Math.abs(dryPigmentR[sp] - dryPigmentR[p]) +
+            Math.abs(dryPigmentG[sp] - dryPigmentG[p]) +
+            Math.abs(dryPigmentB[sp] - dryPigmentB[p]);
           const edgeKeep = colorDiff < 140 ? 1 : 0.22;
           const wt = taps[t][1] * edgeKeep;
-          accR += pigmentR[sp] * wt;
-          accG += pigmentG[sp] * wt;
-          accB += pigmentB[sp] * wt;
+          accR += dryPigmentR[sp] * wt;
+          accG += dryPigmentG[sp] * wt;
+          accB += dryPigmentB[sp] * wt;
           wSum += wt;
         }
 
-        const blend = smudge * 0.78 * (0.35 + 0.65 * depositMap[p]);
+        const blend = smudge * 0.78 * (0.35 + 0.65 * dryDeposit[p]);
         const invB = 1 - blend;
         const j = p * 3;
-        finalPigmentRgb[j] = clamp(Math.round(pigmentR[p] * invB + (accR / wSum) * blend), 0, 255);
-        finalPigmentRgb[j + 1] = clamp(Math.round(pigmentG[p] * invB + (accG / wSum) * blend), 0, 255);
-        finalPigmentRgb[j + 2] = clamp(Math.round(pigmentB[p] * invB + (accB / wSum) * blend), 0, 255);
+        dryPigmentRgb[j] = clamp(Math.round(dryPigmentR[p] * invB + (accR / wSum) * blend), 0, 255);
+        dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentG[p] * invB + (accG / wSum) * blend), 0, 255);
+        dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentB[p] * invB + (accB / wSum) * blend), 0, 255);
       }
     }
   } else {
     for (let p = 0, j = 0; p < n; p++, j += 3) {
-      finalPigmentRgb[j] = clamp(Math.round(pigmentR[p]), 0, 255);
-      finalPigmentRgb[j + 1] = clamp(Math.round(pigmentG[p]), 0, 255);
-      finalPigmentRgb[j + 2] = clamp(Math.round(pigmentB[p]), 0, 255);
+      dryPigmentRgb[j] = clamp(Math.round(dryPigmentR[p]), 0, 255);
+      dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentG[p]), 0, 255);
+      dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentB[p]), 0, 255);
     }
   }
 
+  // Wet / dissolved wash buffers (separate from dry pigment so manual wet-brush painting & global washes layer naturally)
+  const wetPigmentRgb = new Uint8ClampedArray(n * 3);
+  const wetDeposit = new Float32Array(n);
+  const waterMap = new Float32Array(n);
+  const wetEdgeRing = new Float32Array(n);
+
+  if (effectiveWaterWash > 0.01) {
+    // Organic brush-wash field modulated by low-frequency noise so global wash has authentic hand-brushed puddles & edges
+    const noiseScale = 0.022 / Math.max(0.5, physMetrics.effectivePaperScale * 0.65);
+    for (let y = 0; y < safeH; y++) {
+      const row = y * safeW;
+      for (let x = 0; x < safeW; x++) {
+        const p = row + x;
+        const brushVar =
+          valueNoise2D(x * noiseScale, y * noiseScale, params.seed + 503) * 0.65 +
+          valueNoise2D(x * noiseScale * 2.3, y * noiseScale * 2.3, params.seed + 521) * 0.35;
+        // At low waterWash, selectively wets broad puddles leaving dry highlights; at high waterWash, wets across the sheet
+        const thresh = (1 - effectiveWaterWash) * 0.68;
+        const localW = smoothstep(thresh - 0.14, thresh + 0.22, brushVar) * clamp(effectiveWaterWash * 1.15, 0, 1);
+        waterMap[p] = localW;
+      }
+    }
+
+    applyWetBrushSimulation({
+      width: safeW,
+      height: safeH,
+      paperHeight,
+      dryPigmentRgb,
+      dryDeposit,
+      wetPigmentRgb,
+      wetDeposit,
+      waterMap,
+      wetEdgeRing,
+      impastoHeight,
+      medium: params.medium,
+      waterLoad: params.waterLoad ?? 0.55,
+      wetColorHintRgb,
+    });
+  }
+
+  const combinedPigmentRgb = new Uint8ClampedArray(n * 3);
+  const depositMap = new Float32Array(n);
+  syncCombinedPigmentBuffers(
+    dryPigmentRgb,
+    dryDeposit,
+    wetPigmentRgb,
+    wetDeposit,
+    combinedPigmentRgb,
+    depositMap
+  );
+
   const outRgba = compositePastelSurface(
-    finalPigmentRgb,
+    dryPigmentRgb,
     paperHeight,
-    depositMap,
+    dryDeposit,
     impastoHeight,
     safeW,
     safeH,
     params.medium,
     params.paperHex,
     toothStrength,
-    params.impastoRelief
+    params.impastoRelief,
+    {
+      wetPigmentRgb,
+      wetDeposit,
+      wetEdgeRing,
+    }
   );
 
-  // Compute pigment coverage & paper show-through metrics
+  // Compute pigment coverage, wet wash coverage & paper show-through metrics
   let sumDeposit = 0;
   let barePaperPixels = 0;
+  let wetPixels = 0;
   for (let p = 0; p < n; p++) {
     sumDeposit += depositMap[p];
     if (depositMap[p] < 0.35) barePaperPixels++;
+    if (wetDeposit[p] > 0.08) wetPixels++;
   }
   const pigmentCoveragePct = Math.round((sumDeposit / n) * 1000) / 10;
+  const wetWashCoveragePct = Math.round((wetPixels / n) * 1000) / 10;
   const paperShowThroughPct = Math.round((barePaperPixels / n) * 1000) / 10;
   const physicalWidthMm = Math.round(Math.max(20, params.drawingWidthIn * 25.4) * 10) / 10;
   const physicalHeightMm = Math.round(physicalWidthMm * (safeH / safeW) * 10) / 10;
 
+  const fugitiveSticks = sticks.filter((s) => s.lightfastness === 1);
   const warnings: string[] = [];
   let status: PastelPreflight['status'] = 'safe';
-  if (!isOil && pressure > 0.92 && toothStrength > 0.25) {
+  if (params.medium === 'soft-pastel' && pressure > 0.92 && toothStrength > 0.25) {
     warnings.push(
       'Very heavy soft-pastel pressure fills the paper tooth completely — lower pressure slightly to let toned paper breathe.'
     );
@@ -1146,13 +1821,31 @@ export function generatePastelChalk(
     );
     status = 'caution';
   }
+  if (isNeocolor && effectiveWaterWash > 0.2 && params.paperType === 'laid') {
+    warnings.push(
+      'Thin laid Ingres paper buckles under wet Neocolor II washes — switch to 300gsm Cold-Press Rag or UArt Sanded board for wet brushing.'
+    );
+    status = 'caution';
+  }
+  if (fugitiveSticks.length > 0) {
+    warnings.push(
+      `${fugitiveSticks.length} ★ (Good / lower lightfastness) stick${fugitiveSticks.length === 1 ? '' : 's'} used (${fugitiveSticks.slice(0, 3).map((s) => `${s.code} ${s.name}`).join(', ')}${fugitiveSticks.length > 3 ? '…' : ''}) — use the Archival filter if framing in bright light.`
+    );
+    status = 'caution';
+  }
 
   return {
     width: safeW,
     height: safeH,
     medium: params.medium,
     compositeRgba: outRgba,
-    pigmentRgb: finalPigmentRgb,
+    pigmentRgb: combinedPigmentRgb,
+    dryPigmentRgb,
+    dryDeposit,
+    wetPigmentRgb,
+    wetDeposit,
+    waterMap,
+    wetEdgeRing,
     paperHeight,
     depositMap,
     impastoHeight,
@@ -1164,28 +1857,42 @@ export function generatePastelChalk(
       paperType: params.paperType,
       physicalWidthMm,
       physicalHeightMm,
+      effectiveStrokeWidthPx: Math.round(physMetrics.effectiveStrokeWidthPx * 10) / 10,
+      stickWidthMm: physMetrics.stickWidthMm,
       pigmentCoveragePct,
+      wetWashCoveragePct,
       paperShowThroughPct,
       strokeCount,
       stickCount: sticks.length,
+      fugitiveStickCount: fugitiveSticks.length,
       status,
       warnings,
     },
   };
 }
 
-/** Fast surface compositing pass: blends accumulated pigment over toned paper + raking-light / tooth relief. */
+export interface WetCompositeBuffers {
+  wetPigmentRgb: Uint8ClampedArray;
+  wetDeposit: Float32Array;
+  wetEdgeRing: Float32Array;
+}
+
+/**
+ * Fast surface compositing pass: layers dissolved wet wash (with valley granulation
+ * and drying backrun edge darkening) under dry pastel pigment over toned paper + raking-light relief.
+ */
 export function compositePastelSurface(
-  pigmentRgb: Uint8ClampedArray,
+  dryPigmentRgb: Uint8ClampedArray,
   paperHeight: Float32Array,
-  depositMap: Float32Array,
+  dryDeposit: Float32Array,
   impastoHeight: Float32Array,
   width: number,
   height: number,
   medium: PastelMedium,
   paperHex: string,
   toothStrengthRaw: number,
-  impastoReliefRaw: number
+  impastoReliefRaw: number,
+  wetBuffers?: WetCompositeBuffers
 ): Uint8ClampedArray {
   const n = width * height;
   const out = new Uint8ClampedArray(n * 4);
@@ -1194,27 +1901,70 @@ export function compositePastelSurface(
   const paperRgb = hexToRgb(paperHex);
   const toothStrength = clamp(toothStrengthRaw, 0, 1);
   const isOil = medium === 'oil-pastel';
+  const isNeocolor = medium === 'neocolor-ii';
+  const hasWet =
+    Boolean(wetBuffers) &&
+    wetBuffers!.wetDeposit.length === n &&
+    wetBuffers!.wetPigmentRgb.length === n * 3;
+  const wetPigmentRgb = hasWet ? wetBuffers!.wetPigmentRgb : null;
+  const wetDeposit = hasWet ? wetBuffers!.wetDeposit : null;
+  const wetEdgeRing = hasWet ? wetBuffers!.wetEdgeRing : null;
 
-  if (isOil) {
-    const relief = clamp(impastoReliefRaw, 0, 1);
-    const paperReliefW = 0.55 * toothStrength;
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      const yPrev = Math.max(0, y - 1) * width;
-      const yNext = Math.min(height - 1, y + 1) * width;
-      for (let x = 0; x < width; x++) {
-        const p = row + x;
-        const i = p * 4;
-        const j = p * 3;
-        const ph = paperHeight[p];
-        const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
-        const dep = depositMap[p];
-        const invD = 1 - dep;
-        const baseR = clamp(paperRgb.r * paperShade, 0, 255) * invD + pigmentRgb[j] * dep;
-        const baseG = clamp(paperRgb.g * paperShade, 0, 255) * invD + pigmentRgb[j + 1] * dep;
-        const baseB = clamp(paperRgb.b * paperShade, 0, 255) * invD + pigmentRgb[j + 2] * dep;
+  const relief = isOil
+    ? clamp(impastoReliefRaw, 0, 1)
+    : isNeocolor
+      ? clamp(impastoReliefRaw, 0, 1) * 0.55
+      : 0;
+  const useDirectionalRelief = isOil || (isNeocolor && relief > 0.01);
+  const paperReliefW = (isOil ? 0.55 : 0.35) * toothStrength;
 
-        let shade = (ph - 0.5) * 20 * toothStrength;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const yPrev = Math.max(0, y - 1) * width;
+    const yNext = Math.min(height - 1, y + 1) * width;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const i = p * 4;
+      const j = p * 3;
+      const ph = paperHeight[p];
+      const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+      const pr = clamp(paperRgb.r * paperShade, 0, 255);
+      const pg = clamp(paperRgb.g * paperShade, 0, 255);
+      const pb = clamp(paperRgb.b * paperShade, 0, 255);
+
+      // Layer 1: Wet dissolved wash staining the paper & pooling in valleys
+      let surfaceR = pr;
+      let surfaceG = pg;
+      let surfaceB = pb;
+      if (wetDeposit && wetPigmentRgb && wetEdgeRing) {
+        const wDepRaw = wetDeposit[p];
+        if (wDepRaw > 0.002) {
+          const wDep = clamp(wDepRaw, 0, 0.96);
+          const edgeDark = 1 - wetEdgeRing[p] * 0.34;
+          const valleyGran = 1 - (1 - ph) * 0.14 * clamp(wDepRaw, 0, 1.2);
+          const wr = wetPigmentRgb[j] * edgeDark * valleyGran;
+          const wg = wetPigmentRgb[j + 1] * edgeDark * valleyGran;
+          const wb = wetPigmentRgb[j + 2] * edgeDark * valleyGran;
+          // Semi-translucent watercolor stain blends paper luminance with dissolved pigment
+          const stainR = (pr * (wr / 255)) * 0.44 + wr * 0.56;
+          const stainG = (pg * (wg / 255)) * 0.44 + wg * 0.56;
+          const stainB = (pb * (wb / 255)) * 0.44 + wb * 0.56;
+          const invW = 1 - wDep;
+          surfaceR = pr * invW + stainR * wDep;
+          surfaceG = pg * invW + stainG * wDep;
+          surfaceB = pb * invW + stainB * wDep;
+        }
+      }
+
+      // Layer 2: Dry pastel / wax strokes sitting on top of paper & wash
+      const dDep = clamp(dryDeposit[p], 0, 1);
+      const invD = 1 - dDep;
+      const baseR = surfaceR * invD + dryPigmentRgb[j] * dDep;
+      const baseG = surfaceG * invD + dryPigmentRgb[j + 1] * dDep;
+      const baseB = surfaceB * invD + dryPigmentRgb[j + 2] * dDep;
+
+      if (useDirectionalRelief) {
+        let shade = (ph - 0.5) * (isOil ? 20 : 14) * toothStrength;
         if (relief > 0.01 || toothStrength > 0.01) {
           const xPrev = Math.max(0, x - 1);
           const xNext = Math.min(width - 1, x + 1);
@@ -1223,31 +1973,21 @@ export function compositePastelSurface(
           const hU = impastoHeight[yPrev + x] * relief + paperHeight[yPrev + x] * paperReliefW;
           const hD = impastoHeight[yNext + x] * relief + paperHeight[yNext + x] * paperReliefW;
           const directional = -((hR - hL) * 0.72 + (hD - hU) * 0.72);
-          shade += directional * 36;
+          shade += directional * (isOil ? 36 : 26);
         }
-
         out[i] = clamp(Math.round(baseR + shade * 1.02), 0, 255);
         out[i + 1] = clamp(Math.round(baseG + shade), 0, 255);
         out[i + 2] = clamp(Math.round(baseB + shade * 0.94), 0, 255);
         out[i + 3] = 255;
+      } else {
+        const dustScale = isNeocolor ? 16 : 28;
+        const dust = (ph - 0.5) * dustScale * toothStrength * (0.45 + 0.55 * dDep);
+        out[i] = clamp(Math.round(baseR + dust), 0, 255);
+        out[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
+        out[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
+        out[i + 3] = 255;
       }
     }
-    return out;
-  }
-
-  for (let p = 0, i = 0, j = 0; p < n; p++, i += 4, j += 3) {
-    const ph = paperHeight[p];
-    const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
-    const dep = depositMap[p];
-    const invD = 1 - dep;
-    const baseR = clamp(paperRgb.r * paperShade, 0, 255) * invD + pigmentRgb[j] * dep;
-    const baseG = clamp(paperRgb.g * paperShade, 0, 255) * invD + pigmentRgb[j + 1] * dep;
-    const baseB = clamp(paperRgb.b * paperShade, 0, 255) * invD + pigmentRgb[j + 2] * dep;
-    const dust = (ph - 0.5) * 28 * toothStrength * (0.45 + 0.55 * dep);
-    out[i] = clamp(Math.round(baseR + dust), 0, 255);
-    out[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
-    out[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
-    out[i + 3] = 255;
   }
   return out;
 }
@@ -1259,30 +1999,73 @@ export function renderPastelViewRgba(
   paperHex: string,
   finishOpts?: { toothStrength: number; impastoRelief: number }
 ): Uint8ClampedArray {
-  const { width, height, compositeRgba, pigmentRgb, paperHeight, depositMap, impastoHeight, flowAngle, stickMap, sticks } =
-    result;
+  const {
+    width,
+    height,
+    compositeRgba,
+    dryPigmentRgb,
+    dryDeposit,
+    wetPigmentRgb,
+    wetDeposit,
+    waterMap,
+    wetEdgeRing,
+    paperHeight,
+    depositMap,
+    impastoHeight,
+    flowAngle,
+    stickMap,
+    sticks,
+  } = result;
   const n = width * height;
   if (n === 0) return new Uint8ClampedArray(0);
 
   if (viewMode === 'composite') {
-    if (finishOpts && pigmentRgb.length === n * 3 && impastoHeight.length === n) {
+    if (finishOpts && dryPigmentRgb.length === n * 3 && impastoHeight.length === n) {
       return compositePastelSurface(
-        pigmentRgb,
+        dryPigmentRgb,
         paperHeight,
-        depositMap,
+        dryDeposit,
         impastoHeight,
         width,
         height,
         result.medium,
         paperHex,
         finishOpts.toothStrength,
-        finishOpts.impastoRelief
+        finishOpts.impastoRelief,
+        { wetPigmentRgb, wetDeposit, wetEdgeRing }
       );
     }
     return compositeRgba;
   }
 
   const out = new Uint8ClampedArray(n * 4);
+
+  if (viewMode === 'wet-wash') {
+    // Diagnostic view showing dissolved wash pools over bare paper, with darkened drying edge blooms
+    const paper = hexToRgb(paperHex);
+    for (let p = 0, i = 0, j = 0; p < n; p++, i += 4, j += 3) {
+      const wDep = clamp(wetDeposit[p], 0, 1);
+      const water = clamp(waterMap[p], 0, 1);
+      const ring = wetEdgeRing[p];
+      if (wDep > 0.005) {
+        const edgeDark = 1 - ring * 0.48;
+        const wr = wetPigmentRgb[j] * edgeDark;
+        const wg = wetPigmentRgb[j + 1] * edgeDark;
+        const wb = wetPigmentRgb[j + 2] * edgeDark;
+        out[i] = clamp(Math.round(paper.r * (1 - wDep) + wr * wDep), 0, 255);
+        out[i + 1] = clamp(Math.round(paper.g * (1 - wDep) + wg * wDep), 0, 255);
+        out[i + 2] = clamp(Math.round(paper.b * (1 - wDep) + wb * wDep), 0, 255);
+      } else {
+        // Subtle cool water tint where damp with no dissolved pigment yet
+        const tint = water * 0.14;
+        out[i] = clamp(Math.round(paper.r * (1 - tint) + 160 * tint), 0, 255);
+        out[i + 1] = clamp(Math.round(paper.g * (1 - tint) + 200 * tint), 0, 255);
+        out[i + 2] = clamp(Math.round(paper.b * (1 - tint) + 235 * tint), 0, 255);
+      }
+      out[i + 3] = 255;
+    }
+    return out;
+  }
 
   if (viewMode === 'paper-tooth') {
     const paper = hexToRgb(paperHex);
@@ -1298,9 +2081,8 @@ export function renderPastelViewRgba(
   }
 
   if (viewMode === 'stroke-flow') {
-    // Hue encodes local stroke tangent angle [0..PI], brightness encodes pigment deposit density
     for (let p = 0, i = 0; p < n; p++, i += 4) {
-      const ang = flowAngle[p] * 2; // [0..2PI]
+      const ang = flowAngle[p] * 2;
       const dep = 0.28 + 0.72 * depositMap[p];
       const r = (0.5 + 0.5 * Math.cos(ang)) * dep;
       const g = (0.5 + 0.5 * Math.cos(ang - 2.094)) * dep;
@@ -1330,21 +2112,32 @@ export function renderPastelViewRgba(
   return out;
 }
 
-/** Build printable pastel box & recipe notes text. */
+/** Build printable pastel box, shopping recommendation, lightfastness & recipe notes text. */
 export function buildPastelRecipeNotes(
   title: string,
   params: PastelChalkParams,
   result: PastelChalkResult
 ): string {
+  const mediumLabel =
+    params.medium === 'oil-pastel'
+      ? 'Oil Pastel (Impasto)'
+      : params.medium === 'neocolor-ii'
+        ? 'Neocolor II (Water-Soluble Wax)'
+        : 'Soft / Chalk Pastel';
+  const shopping = analyzeNeocolorShopping(result.sticks);
+
   const lines: string[] = [
     `--- ${title.toUpperCase()} — PASTEL & CHALK STUDIO SHEET ---`,
-    `Medium: ${params.medium === 'oil-pastel' ? 'Oil Pastel (Impasto)' : 'Soft / Chalk Pastel'} | Paper: ${params.paperType} (${params.paperHex})`,
-    `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm)`,
-    `Strokes: ${params.strokeWidth}×${params.strokeLength} px | Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}%`,
+    `Medium: ${mediumLabel} | Paper: ${params.paperType} (${params.paperHex})`,
+    `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
+    `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}%`,
     params.medium === 'oil-pastel'
       ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
-      : `Soft Smudge: ${Math.round(params.smudgeAmount * 100)}% | Matte Chalkiness: ${Math.round(params.chalkiness * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`,
-    `Pigment Coverage: ${result.preflight.pigmentCoveragePct.toFixed(1)}% | Toned Paper Peek-Through: ${result.preflight.paperShowThroughPct.toFixed(1)}%`,
+      : params.medium === 'neocolor-ii'
+        ? `Water Wash: ${Math.round(params.waterWash * 100)}% (Load ${Math.round(params.waterLoad * 100)}%) | Wax Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
+        : `Soft Smudge: ${Math.round(params.smudgeAmount * 100)}% | Matte Chalkiness: ${Math.round(params.chalkiness * 100)}% | Water Wash: ${Math.round(params.waterWash * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`,
+    `Pigment Coverage: ${result.preflight.pigmentCoveragePct.toFixed(1)}% (Wet Wash: ${result.preflight.wetWashCoveragePct.toFixed(1)}%) | Paper Peek-Through: ${result.preflight.paperShowThroughPct.toFixed(1)}%`,
+    `Recommended Tin: ${shopping.recommended.summary}`,
   ];
 
   if (result.sticks.length > 0) {
@@ -1353,8 +2146,9 @@ export function buildPastelRecipeNotes(
       `CARAN D'ACHE NEOCOLOR II · BOX OF 30 (7500.330) — ${result.sticks.length} STICKS USED (DARK -> LIGHT):`
     );
     for (const st of result.sticks) {
+      const stars = formatLightfastnessStars(st.lightfastness).padEnd(3, ' ');
       lines.push(
-        `  • ${st.code} ${st.name.padEnd(16, ' ')} ${st.hex.toUpperCase()} (${st.coveragePct.toFixed(1)}%)`
+        `  • ${st.code} ${st.name.padEnd(16, ' ')} ${st.hex.toUpperCase()} ${stars} [Box ${st.minSetSize}] (${st.coveragePct.toFixed(1)}%)${st.isCalibrated ? ' *Calibrated' : ''}`
       );
     }
   }
