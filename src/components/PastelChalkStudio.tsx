@@ -1,26 +1,78 @@
 /**
  * PastelChalkStudio Component
  *
- * Interactive Soft/Chalk Pastel and Oil Pastel studio built on shared StudioShell,
- * useStudioWorkspace, StudioCanvasStage, StudioInspector, and StudioExportDialog.
- * Emulates dry chalk catching Ingres laid & sanded paper tooth with directional
- * chamois smudging, plus thick buttery oil-pastel impasto with raking-light relief.
+ * Interactive Caran d'Ache Neocolor II Water-Soluble Wax, Soft/Chalk Pastel, and
+ * Oil Pastel physical simulator built on shared StudioShell, useStudioWorkspace,
+ * StudioCanvasStage, StudioInspector, and StudioExportDialog.
+ *
+ * Features:
+ *   - Native Neocolor II water-soluble wax medium alongside Soft/Chalk & Oil Pastel
+ *   - Dual dry/wet pigment buffers with capillary valley pooling & drying edge darkening
+ *   - Physical stick-size (Ø 8.65 mm) & paper-grain scaling derived from drawingWidthIn
+ *   - Printable Dry & Wet swatch calibration card + local IndexedDB scan profiles
+ *   - Light-to-dark Neocolor II reduction layer export to Block Transfer (with mirror toggle)
+ *   - Box of 10 / 15 / 30 shopping assistant, open-stock singles list & lightfastness ratings
+ *   - Interactive manual touch-up simulator (Paint Stick, Smudge, Wet Brush, Eyedropper + Undo/Redo)
  */
-import { Suspense, lazy, useCallback, useEffect, useId, useMemo, useRef, useState, type FC } from 'react';
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FC,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
   DEFAULT_PASTEL_PARAMS,
   NEOCOLOR_II_30_SET,
+  NEOCOLOR_II_BY_CODE,
+  NEOCOLOR_II_DIAMETER_MM,
   PAPER_TYPE_OPTIONS,
   PASTEL_PAPER_PRESETS,
+  STICK_GRIP_WIDTH_MM,
+  analyzeNeocolorShopping,
   buildPastelRecipeNotes,
+  describeLightfastness,
+  formatLightfastnessStars,
+  getDisabledCodesForSetSize,
+  getNonArchivalStickCodes,
   renderPastelViewRgba,
+  resolvePhysicalStrokeMetrics,
+  type NeocolorSetSize,
   type PastelChalkParams,
   type PastelMedium,
   type PastelPaperType,
   type PastelViewMode,
+  type StickGripMode,
 } from '../lib/pastelChalk';
+import {
+  deleteCalibrationProfile,
+  listCalibrationProfiles,
+  saveCalibrationProfile,
+} from '../lib/pastelCalibrationDb';
+import type { NeocolorCalibrationProfile } from '../lib/pastelCalibration';
+import { buildPastelReductionBundle } from '../lib/pastelExport';
+import {
+  applyTouchUpSegment,
+  captureSurfacePatch,
+  cloneWorkingSurface,
+  replayTouchUpOps,
+  restoreSurfacePatch,
+  surfaceToResultView,
+  unionDirtyRects,
+  type DirtyRect,
+  type PastelTouchUpOp,
+  type PastelTouchUpTool,
+  type PastelWorkingSurface,
+  type TouchUpHistoryEntry,
+  type TouchUpPoint,
+} from '../lib/pastelTouchUp';
 import { usePastelChalkWorker } from '../hooks/usePastelChalkWorker';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
@@ -35,9 +87,14 @@ import {
   saveStudioHandoff,
 } from '../lib/studioHandoff';
 import { getStudioUrl } from '../lib/urls';
+import type { ImageCoord } from '../lib/viewport';
 import {
   GooglePhotosExportButton,
+  IconBrush,
   IconExport,
+  IconEyedropper,
+  IconSmudge,
+  IconWaterDrop,
   STUDIO_SEG_ITEM_CLS,
   STUDIO_SELECT_CLS,
   SliderField,
@@ -69,13 +126,19 @@ import {
   type PreflightWarning,
   type StudioRecipeItem,
   type StudioShortcutItem,
+  type StudioToolItem,
 } from './studios/shared';
 
 const ImageEditorDialog = lazy(() =>
   import('./studios/shared/ImageEditorDialog').then((m) => ({ default: m.ImageEditorDialog }))
 );
 const StudioTransferTileTab = lazy(() =>
-  import('./studios/shared/StudioTransferTileTab').then((m) => ({ default: m.StudioTransferTileTab }))
+  import('./studios/shared/StudioTransferTileTab').then((m) => ({
+    default: m.StudioTransferTileTab,
+  }))
+);
+const SwatchCalibrationDialog = lazy(() =>
+  import('./pastel/SwatchCalibrationDialog').then((m) => ({ default: m.SwatchCalibrationDialog }))
 );
 
 interface PastelSnapshot {
@@ -88,11 +151,15 @@ interface PastelDraft extends PastelSnapshot {
   maxDimension: number;
   studioMode: BoilerplateStudioMode;
   compareMode: BoilerplateCompareMode;
+  activeCalibrationId?: string | null;
 }
+
+type TimelineKind = 'param' | 'touchup';
 
 const DRAFT_KEY = 'pastel-chalk-studio:draft:v1';
 const PHOTO_DRAFT_KEY = 'pastel-chalk';
 const COACH_KEY = 'pastel-chalk-studio:coach-dismissed:v1';
+const MAX_TOUCHUP_UNDO = 40;
 
 const INITIAL_SNAPSHOT: PastelSnapshot = {
   params: DEFAULT_PASTEL_PARAMS,
@@ -101,37 +168,86 @@ const INITIAL_SNAPSHOT: PastelSnapshot = {
 
 const COACH_STEPS: ReadonlyArray<CoachMarkStep> = [
   {
-    title: 'Load artwork',
-    body: 'Choose a sample study, upload a photo, import from Google Photos, drag & drop, or paste from your clipboard (Ctrl+V).',
+    title: 'Load artwork & physical sheet size',
+    body: 'Choose a study, upload a photo, or paste from your clipboard (Ctrl+V). Sheet width in inches automatically scales the real Ø 8.65 mm Neocolor II stick and paper grain.',
   },
   {
-    title: 'Choose Soft/Chalk or Oil Pastel',
-    body: 'Switch between dry powdery chalk catching laid/sanded paper tooth and buttery oil-pastel impasto with raking-light ridge relief.',
+    title: 'Switch mediums & dissolve with water',
+    body: 'Work in native Neocolor II water-soluble wax, Soft/Chalk pastel, or Oil pastel. Dissolve pigment into paper valleys globally or selectively with the Wet Brush (W).',
   },
   {
-    title: 'Pull sticks from the Neocolor II 30-tin',
-    body: 'Every stroke uses only colors from the Caran d’Ache Neocolor II Box of 30. Toggle sticks in the tin, pick toned paper, and export a 300 DPI proof or Neocolor II reference card.',
+    title: 'Touch up, calibrate & export layers',
+    body: 'Hand-paint (B), smudge (S), or wet (W) areas directly with full undo, calibrate your own swatched tin, check Box 10/15/30 coverage, or send light-to-dark layers to Block Transfer.',
   },
 ];
 
 const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
   {
+    id: 'neocolor-water-wash',
+    label: 'Neocolor II Water-Wash',
+    badge: 'Aquarelle',
+    description:
+      'Native water-soluble Neocolor II wax strokes activated with water wash, pooling in 300gsm cold-press valleys with drying edge blooms.',
+    payload: {
+      medium: 'neocolor-ii',
+      paperType: 'cold-press',
+      paperHex: '#f5f1e8',
+      paperScale: 1.0,
+      toothStrength: 0.62,
+      stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+      pressure: 0.78,
+      contourFollow: 0.82,
+      smudgeAmount: 0.18,
+      impastoRelief: 0.38,
+      waterWash: 0.48,
+      waterLoad: 0.65,
+      vibrancy: 1.1,
+      stickCount: 30,
+      disabledStickCodes: [],
+    },
+  },
+  {
+    id: 'neocolor-dry-sketch',
+    label: 'Neocolor II Dry Wax',
+    badge: 'Dry Stick',
+    description:
+      'Crisp, velvety dry Neocolor II strokes on warm sand Ingres paper — ready for selective hand-brushed wet accents.',
+    payload: {
+      medium: 'neocolor-ii',
+      paperType: 'laid',
+      paperHex: '#e7dbc6',
+      paperScale: 1.0,
+      toothStrength: 0.66,
+      stickTipWidthMm: 5.5,
+      pressure: 0.76,
+      contourFollow: 0.8,
+      smudgeAmount: 0.2,
+      impastoRelief: 0.48,
+      waterWash: 0,
+      waterLoad: 0.55,
+      vibrancy: 1.08,
+      stickCount: 24,
+      disabledStickCodes: [],
+    },
+  },
+  {
     id: 'degas-ingres',
     label: 'Degas Ingres Soft Pastel',
     badge: 'Soft',
-    description: 'Dry Neocolor II strokes catching ribbed Mi-Teintes Sand laid paper with gentle chamois smudge.',
+    description:
+      'Dry chalk strokes catching ribbed Mi-Teintes Sand laid paper with gentle directional chamois smudge.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'laid',
       paperHex: '#e7dbc6',
       paperScale: 1.0,
       toothStrength: 0.72,
-      strokeWidth: 7,
-      strokeLength: 22,
+      stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
       pressure: 0.7,
       contourFollow: 0.8,
       smudgeAmount: 0.36,
       chalkiness: 0.34,
+      waterWash: 0,
       vibrancy: 1.1,
       stickCount: 30,
       disabledStickCodes: [],
@@ -139,21 +255,22 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
   },
   {
     id: 'neocolor-wax-impasto',
-    label: 'Neocolor II Wax Impasto',
+    label: 'Buttery Oil Impasto',
     badge: 'Oil/Wax',
-    description: 'Thick buttery Neocolor II wax-pastel strokes on woven linen with rich raking-light ridge relief.',
+    description:
+      'Thick opaque oil-pastel strokes on woven linen with rich raking-light ridge relief.',
     payload: {
       medium: 'oil-pastel',
       paperType: 'canvas',
       paperHex: '#f1ece1',
       paperScale: 1.05,
       toothStrength: 0.48,
-      strokeWidth: 8,
-      strokeLength: 24,
+      stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
       pressure: 0.84,
       contourFollow: 0.85,
       impastoRelief: 0.72,
-      vibrancy: 1.24,
+      waterWash: 0,
+      vibrancy: 1.22,
       stickCount: 30,
       disabledStickCodes: [],
     },
@@ -162,98 +279,59 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
     id: 'uart-sanded-landscape',
     label: 'Sanded Board Pastel',
     badge: 'Grit',
-    description: 'Vibrant multi-layer Neocolor II pastels packed tightly into UArt mineral-sanded ochre board.',
+    description:
+      'Vibrant multi-layer strokes packed tightly into UArt mineral-sanded ochre board.',
     payload: {
-      medium: 'soft-pastel',
+      medium: 'neocolor-ii',
       paperType: 'sanded',
       paperHex: '#d8c5a3',
-      paperScale: 0.9,
+      paperScale: 0.95,
       toothStrength: 0.65,
-      strokeWidth: 6,
-      strokeLength: 18,
+      stickTipWidthMm: 6.0,
       pressure: 0.82,
       contourFollow: 0.75,
-      smudgeAmount: 0.2,
-      chalkiness: 0.24,
-      vibrancy: 1.22,
-      stickCount: 24,
-      disabledStickCodes: [],
+      smudgeAmount: 0.16,
+      waterWash: 0.18,
+      waterLoad: 0.45,
+      vibrancy: 1.16,
+      stickCount: 15,
+      disabledStickCodes: getDisabledCodesForSetSize(15),
     },
   },
   {
     id: 'slate-nocturne-chalk',
     label: 'Nocturne Chalk on Slate',
-    badge: '12-Stick',
-    description: 'Focused 12-stick Neocolor II pull lifted off deep charcoal-slate laid paper.',
+    badge: '10-Tin',
+    description:
+      'Focused Box-of-10 Neocolor II pull lifted off deep charcoal-slate laid paper.',
     payload: {
       medium: 'soft-pastel',
       paperType: 'laid',
       paperHex: '#3f454d',
-      paperScale: 1.15,
+      paperScale: 1.1,
       toothStrength: 0.8,
-      strokeWidth: 7,
-      strokeLength: 20,
+      stickTipWidthMm: 7.0,
       pressure: 0.64,
       contourFollow: 0.72,
       smudgeAmount: 0.3,
       chalkiness: 0.42,
+      waterWash: 0,
       vibrancy: 1.14,
-      stickCount: 12,
-      disabledStickCodes: [],
-    },
-  },
-  {
-    id: 'terracotta-oil-sgraffito',
-    label: 'Terracotta Wax Sgraffito',
-    badge: '16-Stick',
-    description: 'Expressive broad Neocolor II drags over warm terracotta cold-press cotton rag.',
-    payload: {
-      medium: 'oil-pastel',
-      paperType: 'cold-press',
-      paperHex: '#b87654',
-      paperScale: 1.25,
-      toothStrength: 0.64,
-      strokeWidth: 10,
-      strokeLength: 28,
-      pressure: 0.72,
-      contourFollow: 0.82,
-      impastoRelief: 0.82,
-      vibrancy: 1.3,
-      stickCount: 16,
-      disabledStickCodes: [],
-    },
-  },
-  {
-    id: 'velvet-portrait-smudge',
-    label: 'Water-Blend Portrait',
-    badge: 'Wash',
-    description: 'Softly blended Neocolor II wash/smudge portrait on Ingres warm grey with velvety transitions.',
-    payload: {
-      medium: 'soft-pastel',
-      paperType: 'laid',
-      paperHex: '#cdc7bc',
-      paperScale: 0.95,
-      toothStrength: 0.58,
-      strokeWidth: 6,
-      strokeLength: 20,
-      pressure: 0.78,
-      contourFollow: 0.9,
-      smudgeAmount: 0.68,
-      chalkiness: 0.3,
-      vibrancy: 1.06,
-      stickCount: 30,
-      disabledStickCodes: [],
+      stickCount: 10,
+      disabledStickCodes: getDisabledCodesForSetSize(10),
     },
   },
 ];
 
 const SHORTCUTS: ReadonlyArray<StudioShortcutItem> = [
-  { keys: 'Ctrl / Cmd + Z', action: 'Undo last change' },
-  { keys: 'Ctrl / Cmd + Y', action: 'Redo change (also Shift+Ctrl+Z)' },
+  { keys: 'Ctrl / Cmd + Z', action: 'Undo last change or manual brush stroke' },
+  { keys: 'Ctrl / Cmd + Y', action: 'Redo change or stroke (also Shift+Ctrl+Z)' },
   { keys: 'Ctrl / Cmd + V', action: 'Paste image from clipboard' },
   { keys: 'V / Z', action: 'Switch Pan / Zoom tool' },
+  { keys: 'B / S / W / I', action: 'Pastel Stick / Smudge / Wet Brush / Pick Stick' },
+  { keys: '[ / ]', action: 'Decrease / increase manual brush size' },
   { keys: 'M', action: 'Toggle Mirror' },
-  { keys: '1 – 4', action: 'Switch Pastel / Tooth / Flow / Stick Map view' },
+  { keys: '1 – 5', action: 'Pastel / Wet Wash / Paper Tooth / Flow / Stick Map' },
   { keys: '+ / − / 0', action: 'Zoom in, zoom out, fit to screen' },
   { keys: '?', action: 'Toggle keyboard shortcuts' },
   { keys: 'Esc', action: 'Exit full screen' },
@@ -261,15 +339,31 @@ const SHORTCUTS: ReadonlyArray<StudioShortcutItem> = [
 
 const VIEW_MODES: Array<{ id: PastelViewMode; label: string }> = [
   { id: 'composite', label: 'Pastel' },
-  { id: 'paper-tooth', label: 'Paper Tooth' },
+  { id: 'wet-wash', label: 'Wet Wash' },
+  { id: 'paper-tooth', label: 'Tooth' },
   { id: 'stroke-flow', label: 'Flow' },
   { id: 'stick-map', label: 'Stick Map' },
 ];
 
+const TOUCHUP_RAIL_TOOLS: ReadonlyArray<StudioToolItem> = [
+  { id: 'paint', label: 'Pastel Stick (Hand Paint)', hotkey: 'B', icon: <IconBrush /> },
+  { id: 'smudge', label: 'Chamois / Finger Smudge', hotkey: 'S', icon: <IconSmudge /> },
+  { id: 'wet', label: 'Wet Brush (Dissolve & Pool)', hotkey: 'W', icon: <IconWaterDrop /> },
+  { id: 'eyedropper', label: 'Pick Stick from Canvas', hotkey: 'I', icon: <IconEyedropper /> },
+];
+
+function stripCalibratedPalette(params: PastelChalkParams): PastelChalkParams {
+  if (!params.calibratedPalette) return params;
+  const { calibratedPalette: _omit, ...rest } = params;
+  return rest;
+}
+
 function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
   return (
     a === b ||
-    (a.isMirrored === b.isMirrored && JSON.stringify(a.params) === JSON.stringify(b.params))
+    (a.isMirrored === b.isMirrored &&
+      JSON.stringify(stripCalibratedPalette(a.params)) ===
+        JSON.stringify(stripCalibratedPalette(b.params)))
   );
 }
 
@@ -282,18 +376,31 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
     ...DEFAULT_PASTEL_PARAMS,
     ...(rawParams as Partial<PastelChalkParams>),
   };
-  if (merged.medium !== 'soft-pastel' && merged.medium !== 'oil-pastel') {
-    merged.medium = 'soft-pastel';
+  if (
+    merged.medium !== 'soft-pastel' &&
+    merged.medium !== 'neocolor-ii' &&
+    merged.medium !== 'oil-pastel'
+  ) {
+    merged.medium = 'neocolor-ii';
   }
   if (!PAPER_TYPE_OPTIONS.some((p) => p.id === merged.paperType)) {
-    merged.paperType = 'laid';
+    merged.paperType = 'cold-press';
   }
   const validCodes = new Set(NEOCOLOR_II_30_SET.map((s) => s.code));
   merged.trueStickColor = Boolean(merged.trueStickColor);
+  merged.physicalScaleLock =
+    typeof rawParams.physicalScaleLock === 'boolean' ? rawParams.physicalScaleLock : true;
+  merged.stickTipWidthMm = Math.min(
+    18,
+    Math.max(2.5, Number(merged.stickTipWidthMm) || NEOCOLOR_II_DIAMETER_MM)
+  );
+  merged.waterWash = Math.min(1, Math.max(0, Number(merged.waterWash) || 0));
+  merged.waterLoad = Math.min(1, Math.max(0.1, Number(merged.waterLoad) || 0.55));
   merged.stickCount = Math.min(30, Math.max(4, Math.round(Number(merged.stickCount) || 30)));
   merged.disabledStickCodes = Array.isArray(merged.disabledStickCodes)
     ? merged.disabledStickCodes.filter((c): c is string => typeof c === 'string' && validCodes.has(c))
     : [];
+  delete merged.calibratedPalette;
   return {
     params: merged,
     isMirrored: typeof obj.isMirrored === 'boolean' ? obj.isMirrored : false,
@@ -316,6 +423,8 @@ function validateDraft(raw: unknown): PastelDraft | null {
       obj.compareMode === 'output' || obj.compareMode === 'source' || obj.compareMode === 'split'
         ? obj.compareMode
         : 'output',
+    activeCalibrationId:
+      typeof obj.activeCalibrationId === 'string' ? obj.activeCalibrationId : null,
   };
 }
 
@@ -323,50 +432,186 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const history = useSnapshotHistory<PastelSnapshot>(INITIAL_SNAPSHOT, {
     isEqual: snapshotsEqual,
   });
-  const { params, isMirrored } = history.state;
+  const { params: baseParams, isMirrored } = history.state;
 
-  const [activeRecipeId, setActiveRecipeId] = useState<string | null>('degas-ingres');
+  const [activeRecipeId, setActiveRecipeId] = useState<string | null>('neocolor-water-wash');
   const [maxDimension, setMaxDimension] = useState<number>(640);
   const [viewMode, setViewMode] = useState<PastelViewMode>('composite');
   const [exportDpi, setExportDpi] = useState<number>(300);
+  const [mirrorTransferLayers, setMirrorTransferLayers] = useState<boolean>(true);
   const [draftHydrated, setDraftHydrated] = useState(false);
+
+  // Swatch calibration profiles (persisted locally in IndexedDB)
+  const [calibrationProfiles, setCalibrationProfiles] = useState<NeocolorCalibrationProfile[]>([]);
+  const [activeCalibrationId, setActiveCalibrationId] = useState<string | null>(null);
+  const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
+
+  // Manual touch-up tool state & dirty-rect undo/redo refs
+  const [brushRadiusPx, setBrushRadiusPx] = useState<number>(14);
+  const [brushStrength, setBrushStrength] = useState<number>(0.75);
+  const [brushWaterLoad, setBrushWaterLoad] = useState<number>(0.6);
+  const [activeStickCode, setActiveStickCode] = useState<string>('140');
+  const [touchUpCount, setTouchUpCount] = useState<number>(0);
+  const [touchUpVersion, setTouchUpVersion] = useState<number>(0);
+  const [canUndoTouchUp, setCanUndoTouchUp] = useState<boolean>(false);
+  const [canRedoTouchUp, setCanRedoTouchUp] = useState<boolean>(false);
+  const [isExportingLayers, setIsExportingLayers] = useState<boolean>(false);
+
+  const workingSurfaceRef = useRef<PastelWorkingSurface | null>(null);
+  const strokeStartSurfaceRef = useRef<PastelWorkingSurface | null>(null);
+  const strokeDirtyRectRef = useRef<DirtyRect | null>(null);
+  const strokePointsRef = useRef<TouchUpPoint[]>([]);
+  const activeStrokeToolRef = useRef<PastelTouchUpTool | null>(null);
+  const lastPointRef = useRef<TouchUpPoint | null>(null);
+  const touchUpUndoRef = useRef<TouchUpHistoryEntry[]>([]);
+  const touchUpRedoRef = useRef<TouchUpHistoryEntry[]>([]);
+  const undoTimelineRef = useRef<TimelineKind[]>([]);
+  const redoTimelineRef = useRef<TimelineKind[]>([]);
+  const rafPaintRef = useRef<number | null>(null);
+
   const trueStickColorId = useId();
+  const physicalScaleId = useId();
+  const mirrorTransferId = useId();
 
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const activeCalibrationProfile = useMemo(
+    () => calibrationProfiles.find((p) => p.id === activeCalibrationId) ?? null,
+    [calibrationProfiles, activeCalibrationId]
+  );
+
+  // Merge active scanned calibration palette into worker params without polluting localStorage draft
+  const params = useMemo<PastelChalkParams>(() => {
+    if (!activeCalibrationProfile) return baseParams;
+    return {
+      ...baseParams,
+      calibratedPalette: activeCalibrationProfile.entries,
+    };
+  }, [baseParams, activeCalibrationProfile]);
+
+  const syncTouchUpFlags = useCallback(() => {
+    setTouchUpCount(touchUpUndoRef.current.length);
+    setCanUndoTouchUp(touchUpUndoRef.current.length > 0);
+    setCanRedoTouchUp(touchUpRedoRef.current.length > 0);
+  }, []);
+
   const updateParams = useCallback(
     (patch: Partial<PastelChalkParams>, coalesceKey: string | null = null) => {
       setActiveRecipeId(null);
       history.update((prev) => ({ ...prev, params: { ...prev.params, ...patch } }), coalesceKey);
+      const last = undoTimelineRef.current[undoTimelineRef.current.length - 1];
+      if (!coalesceKey || last !== 'param') {
+        undoTimelineRef.current.push('param');
+      }
+      redoTimelineRef.current = [];
     },
     [history.update]
   );
+
+  // Unified chronological Undo / Redo across both parameter changes and manual touch-up strokes
+  const handleUnifiedUndo = useCallback(() => {
+    const top = undoTimelineRef.current[undoTimelineRef.current.length - 1];
+    if (top === 'touchup' && touchUpUndoRef.current.length > 0 && workingSurfaceRef.current) {
+      undoTimelineRef.current.pop();
+      const entry = touchUpUndoRef.current.pop()!;
+      restoreSurfacePatch(workingSurfaceRef.current, entry.before);
+      touchUpRedoRef.current.push(entry);
+      redoTimelineRef.current.push('touchup');
+      syncTouchUpFlags();
+      setTouchUpVersion((v) => v + 1);
+      return;
+    }
+    if (history.canUndo) {
+      if (top === 'param') {
+        undoTimelineRef.current.pop();
+        redoTimelineRef.current.push('param');
+      }
+      history.undo();
+      return;
+    }
+    if (touchUpUndoRef.current.length > 0 && workingSurfaceRef.current) {
+      const entry = touchUpUndoRef.current.pop()!;
+      restoreSurfacePatch(workingSurfaceRef.current, entry.before);
+      touchUpRedoRef.current.push(entry);
+      syncTouchUpFlags();
+      setTouchUpVersion((v) => v + 1);
+    }
+  }, [history, syncTouchUpFlags]);
+
+  const handleUnifiedRedo = useCallback(() => {
+    const top = redoTimelineRef.current[redoTimelineRef.current.length - 1];
+    if (top === 'touchup' && touchUpRedoRef.current.length > 0 && workingSurfaceRef.current) {
+      redoTimelineRef.current.pop();
+      const entry = touchUpRedoRef.current.pop()!;
+      restoreSurfacePatch(workingSurfaceRef.current, entry.after);
+      touchUpUndoRef.current.push(entry);
+      undoTimelineRef.current.push('touchup');
+      syncTouchUpFlags();
+      setTouchUpVersion((v) => v + 1);
+      return;
+    }
+    if (history.canRedo) {
+      if (top === 'param') {
+        redoTimelineRef.current.pop();
+        undoTimelineRef.current.push('param');
+      }
+      history.redo();
+      return;
+    }
+    if (touchUpRedoRef.current.length > 0 && workingSurfaceRef.current) {
+      const entry = touchUpRedoRef.current.pop()!;
+      restoreSurfacePatch(workingSurfaceRef.current, entry.after);
+      touchUpUndoRef.current.push(entry);
+      syncTouchUpFlags();
+      setTouchUpVersion((v) => v + 1);
+    }
+  }, [history, syncTouchUpFlags]);
+
+  const wsRef = useRef<{ setActiveRailTool?: (tool: string) => void }>({});
 
   const handleExtraKey = useCallback(
     (key: string) => {
       if (key === 'm') {
         history.update((prev) => ({ ...prev, isMirrored: !prev.isMirrored }), null);
+        undoTimelineRef.current.push('param');
+        redoTimelineRef.current = [];
       } else if (key === '1') {
         setViewMode('composite');
       } else if (key === '2') {
-        setViewMode('paper-tooth');
+        setViewMode('wet-wash');
       } else if (key === '3') {
-        setViewMode('stroke-flow');
+        setViewMode('paper-tooth');
       } else if (key === '4') {
+        setViewMode('stroke-flow');
+      } else if (key === '5') {
         setViewMode('stick-map');
+      } else if (key === 'b') {
+        wsRef.current.setActiveRailTool?.('paint');
+      } else if (key === 's') {
+        wsRef.current.setActiveRailTool?.('smudge');
+      } else if (key === 'w') {
+        wsRef.current.setActiveRailTool?.('wet');
+      } else if (key === 'i') {
+        wsRef.current.setActiveRailTool?.('eyedropper');
+      } else if (key === '[') {
+        setBrushRadiusPx((r) => Math.max(4, r - 3));
+      } else if (key === ']') {
+        setBrushRadiusPx((r) => Math.min(60, r + 3));
       }
     },
     [history]
   );
 
   const ws = useStudioWorkspace({
-    onUndo: history.undo,
-    onRedo: history.redo,
+    onUndo: handleUnifiedUndo,
+    onRedo: handleUnifiedRedo,
     onExtraKey: handleExtraKey,
   });
+  wsRef.current.setActiveRailTool = ws.setActiveRailTool;
 
+  // Hydrate saved draft + IndexedDB calibration profiles on mount
   useEffect(() => {
     const saved = loadDraft(DRAFT_KEY, validateDraft);
     if (saved) {
@@ -376,27 +621,58 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       setMaxDimension(saved.maxDimension);
       ws.setStudioMode(saved.studioMode);
       ws.setCompareMode(saved.compareMode);
+      if (saved.activeCalibrationId) setActiveCalibrationId(saved.activeCalibrationId);
     }
     setDraftHydrated(true);
+
+    let cancelled = false;
+    void listCalibrationProfiles().then((list) => {
+      if (!cancelled) setCalibrationProfiles(list);
+    });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const draftPayload = useMemo<PastelDraft>(
     () => ({
-      ...history.state,
+      params: stripCalibratedPalette(history.state.params),
+      isMirrored: history.state.isMirrored,
       imageTransforms: ws.imageTransforms,
       maxDimension,
       studioMode: ws.studioMode,
       compareMode: ws.compareMode,
+      activeCalibrationId,
     }),
-    [history.state, ws.imageTransforms, maxDimension, ws.studioMode, ws.compareMode]
+    [
+      history.state,
+      ws.imageTransforms,
+      maxDimension,
+      ws.studioMode,
+      ws.compareMode,
+      activeCalibrationId,
+    ]
   );
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
-  const handleSourceReplaced = useCallback(
-    () => ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS),
-    [ws.setImageTransforms]
+  const clearTouchUps = useCallback(
+    (silent = false) => {
+      touchUpUndoRef.current = [];
+      touchUpRedoRef.current = [];
+      undoTimelineRef.current = undoTimelineRef.current.filter((k) => k !== 'touchup');
+      redoTimelineRef.current = redoTimelineRef.current.filter((k) => k !== 'touchup');
+      syncTouchUpFlags();
+      if (!silent) ws.notify('Cleared manual touch-up strokes.');
+    },
+    [syncTouchUpFlags, ws.notify]
   );
+
+  const handleSourceReplaced = useCallback(() => {
+    ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    clearTouchUps(true);
+  }, [ws.setImageTransforms, clearTouchUps]);
+
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
@@ -451,55 +727,286 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     params
   );
 
-  // Overlay live physical sheet dimensions without re-running the stroke worker
+  // Sync mutable working surface whenever worker returns a new base render,
+  // automatically replaying recorded manual touch-up strokes deterministically!
+  useEffect(() => {
+    if (!rawResult || rawResult.width === 0) {
+      workingSurfaceRef.current = null;
+      return;
+    }
+    const existingOps = touchUpUndoRef.current.map((e) => e.op);
+    if (existingOps.length > 0) {
+      const replayed = replayTouchUpOps(rawResult, existingOps, params);
+      workingSurfaceRef.current = replayed.surface;
+      touchUpUndoRef.current = replayed.history;
+      touchUpRedoRef.current = [];
+      syncTouchUpFlags();
+    } else {
+      workingSurfaceRef.current = cloneWorkingSurface(rawResult);
+    }
+    setTouchUpVersion((v) => v + 1);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawResult]);
+
+  // Overlay live working surface (manual touch-ups) + physical sheet dimensions
   const result = useMemo(() => {
     if (!rawResult || rawResult.width === 0) return rawResult;
+    const baseView =
+      workingSurfaceRef.current &&
+      workingSurfaceRef.current.width === rawResult.width &&
+      workingSurfaceRef.current.height === rawResult.height
+        ? surfaceToResultView(rawResult, workingSurfaceRef.current)
+        : rawResult;
+
     const physicalWidthMm = Math.round(Math.max(20, params.drawingWidthIn * 25.4) * 10) / 10;
-    const physicalHeightMm = Math.round(physicalWidthMm * (rawResult.height / rawResult.width) * 10) / 10;
-    if (
-      rawResult.preflight.physicalWidthMm === physicalWidthMm &&
-      rawResult.preflight.physicalHeightMm === physicalHeightMm
-    ) {
-      return rawResult;
-    }
+    const physicalHeightMm =
+      Math.round(physicalWidthMm * (rawResult.height / rawResult.width) * 10) / 10;
+
     return {
-      ...rawResult,
+      ...baseView,
       preflight: {
-        ...rawResult.preflight,
+        ...baseView.preflight,
         physicalWidthMm,
         physicalHeightMm,
       },
     };
-  }, [rawResult, params.drawingWidthIn]);
+    // touchUpVersion intentionally triggers fresh view when mutable surface buffers update
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawResult, params.drawingWidthIn, touchUpVersion]);
+
+  const shoppingReport = useMemo(
+    () => analyzeNeocolorShopping(result?.sticks ?? []),
+    [result?.sticks]
+  );
+
+  const physicalMetrics = useMemo(
+    () =>
+      resolvePhysicalStrokeMetrics(
+        result?.width || image.workingSize.width || maxDimension,
+        params
+      ),
+    [result?.width, image.workingSize.width, maxDimension, params]
+  );
 
   useEffect(() => {
     if (workerError) ws.notify(workerError, 'error');
   }, [workerError, ws.notify]);
 
-  useEffect(() => {
+  const paintOutputCanvasNow = useCallback(() => {
     const canvas = outputCanvasRef.current;
-    if (!canvas || !result || result.width === 0 || result.height === 0) return;
-    canvas.width = result.width;
-    canvas.height = result.height;
+    if (!canvas || !rawResult || rawResult.width === 0 || rawResult.height === 0) return;
+    const activeView =
+      workingSurfaceRef.current &&
+      workingSurfaceRef.current.width === rawResult.width &&
+      workingSurfaceRef.current.height === rawResult.height
+        ? surfaceToResultView(rawResult, workingSurfaceRef.current)
+        : rawResult;
+    canvas.width = activeView.width;
+    canvas.height = activeView.height;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    const rgba = renderPastelViewRgba(result, viewMode, params.paperHex, {
+    const rgba = renderPastelViewRgba(activeView, viewMode, params.paperHex, {
       toothStrength: params.toothStrength,
       impastoRelief: params.impastoRelief,
     });
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), result.width, result.height), 0, 0);
-  }, [result, viewMode, params.paperHex, params.toothStrength, params.impastoRelief]);
+    ctx.putImageData(
+      new ImageData(new Uint8ClampedArray(rgba), activeView.width, activeView.height),
+      0,
+      0
+    );
+  }, [rawResult, viewMode, params.paperHex, params.toothStrength, params.impastoRelief]);
+
+  useEffect(() => {
+    paintOutputCanvasNow();
+  }, [paintOutputCanvasNow, touchUpVersion]);
+
+  const scheduleCanvasRepaint = useCallback(() => {
+    if (rafPaintRef.current !== null) return;
+    rafPaintRef.current = window.requestAnimationFrame(() => {
+      rafPaintRef.current = null;
+      paintOutputCanvasNow();
+    });
+  }, [paintOutputCanvasNow]);
+
+  useEffect(() => {
+    return () => {
+      if (rafPaintRef.current !== null) window.cancelAnimationFrame(rafPaintRef.current);
+    };
+  }, []);
+
+  // Manual touch-up pointer handlers routed through CanvasViewport
+  const isInteractiveTouchTool =
+    ws.activeRailTool === 'paint' ||
+    ws.activeRailTool === 'smudge' ||
+    ws.activeRailTool === 'wet' ||
+    ws.activeRailTool === 'eyedropper';
+
+  const handleToolPointerDown = useCallback(
+    (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!rawResult || rawResult.width === 0) return;
+      const px = Math.max(0, Math.min(rawResult.width - 1, Math.round(coord.x)));
+      const py = Math.max(0, Math.min(rawResult.height - 1, Math.round(coord.y)));
+
+      if (ws.activeRailTool === 'eyedropper' || e.altKey) {
+        const idx = rawResult.stickMap[py * rawResult.width + px];
+        const picked = rawResult.sticks[idx];
+        if (picked) {
+          setActiveStickCode(picked.code);
+          ws.setActiveRailTool('paint');
+          ws.notify(`Picked ${picked.code} ${picked.name} (${picked.hex.toUpperCase()}).`);
+        }
+        return;
+      }
+
+      if (
+        ws.activeRailTool !== 'paint' &&
+        ws.activeRailTool !== 'smudge' &&
+        ws.activeRailTool !== 'wet'
+      ) {
+        return;
+      }
+
+      if (!workingSurfaceRef.current) {
+        workingSurfaceRef.current = cloneWorkingSurface(rawResult);
+      }
+
+      const tool = ws.activeRailTool as PastelTouchUpTool;
+      activeStrokeToolRef.current = tool;
+      // Transient copy used only during this single drag to capture exact dirty-rect `before` slice on pointerUp
+      strokeStartSurfaceRef.current = {
+        ...workingSurfaceRef.current,
+        dryPigmentRgb: new Uint8ClampedArray(workingSurfaceRef.current.dryPigmentRgb),
+        dryDeposit: new Float32Array(workingSurfaceRef.current.dryDeposit),
+        wetPigmentRgb: new Uint8ClampedArray(workingSurfaceRef.current.wetPigmentRgb),
+        wetDeposit: new Float32Array(workingSurfaceRef.current.wetDeposit),
+        waterMap: new Float32Array(workingSurfaceRef.current.waterMap),
+        wetEdgeRing: new Float32Array(workingSurfaceRef.current.wetEdgeRing),
+        impastoHeight: new Float32Array(workingSurfaceRef.current.impastoHeight),
+        pigmentRgb: new Uint8ClampedArray(workingSurfaceRef.current.pigmentRgb),
+        depositMap: new Float32Array(workingSurfaceRef.current.depositMap),
+      };
+      const pt: TouchUpPoint = { x: coord.x, y: coord.y, pressure: e.pressure > 0 ? e.pressure : 1 };
+      strokePointsRef.current = [pt];
+      lastPointRef.current = pt;
+
+      const dirty = applyTouchUpSegment(
+        workingSurfaceRef.current,
+        pt,
+        pt,
+        tool,
+        {
+          stickCode: activeStickCode,
+          brushRadiusPx,
+          strength: brushStrength,
+          waterLoad: brushWaterLoad,
+        },
+        params
+      );
+      strokeDirtyRectRef.current = dirty;
+      scheduleCanvasRepaint();
+    },
+    [
+      rawResult,
+      ws,
+      activeStickCode,
+      brushRadiusPx,
+      brushStrength,
+      brushWaterLoad,
+      params,
+      scheduleCanvasRepaint,
+    ]
+  );
+
+  const handleToolPointerMove = useCallback(
+    (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
+      const tool = activeStrokeToolRef.current;
+      const surface = workingSurfaceRef.current;
+      const prev = lastPointRef.current;
+      if (!tool || !surface || !prev) return;
+
+      const next: TouchUpPoint = {
+        x: coord.x,
+        y: coord.y,
+        pressure: e.pressure > 0 ? e.pressure : 1,
+      };
+      if (Math.hypot(next.x - prev.x, next.y - prev.y) < 0.75) return;
+
+      strokePointsRef.current.push(next);
+      lastPointRef.current = next;
+
+      const dirty = applyTouchUpSegment(
+        surface,
+        prev,
+        next,
+        tool,
+        {
+          stickCode: activeStickCode,
+          brushRadiusPx,
+          strength: brushStrength,
+          waterLoad: brushWaterLoad,
+        },
+        params
+      );
+      strokeDirtyRectRef.current = unionDirtyRects(strokeDirtyRectRef.current, dirty);
+      scheduleCanvasRepaint();
+    },
+    [activeStickCode, brushRadiusPx, brushStrength, brushWaterLoad, params, scheduleCanvasRepaint]
+  );
+
+  const finishManualStroke = useCallback(() => {
+    const tool = activeStrokeToolRef.current;
+    const surface = workingSurfaceRef.current;
+    const startSurf = strokeStartSurfaceRef.current;
+    const dirty = strokeDirtyRectRef.current;
+    const points = strokePointsRef.current;
+
+    activeStrokeToolRef.current = null;
+    strokeStartSurfaceRef.current = null;
+    strokeDirtyRectRef.current = null;
+    lastPointRef.current = null;
+    strokePointsRef.current = [];
+
+    if (!tool || !surface || !startSurf || !dirty || points.length === 0) return;
+
+    const op: PastelTouchUpOp = {
+      id: `tu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      tool,
+      stickCode: tool === 'paint' ? activeStickCode : undefined,
+      brushRadiusPx,
+      strength: brushStrength,
+      waterLoad: brushWaterLoad,
+      points,
+    };
+
+    const entry: TouchUpHistoryEntry = {
+      op,
+      before: captureSurfacePatch(startSurf, dirty),
+      after: captureSurfacePatch(surface, dirty),
+    };
+
+    touchUpUndoRef.current.push(entry);
+    if (touchUpUndoRef.current.length > MAX_TOUCHUP_UNDO) {
+      touchUpUndoRef.current.shift();
+    }
+    touchUpRedoRef.current = [];
+    undoTimelineRef.current.push('touchup');
+    redoTimelineRef.current = [];
+    syncTouchUpFlags();
+    setTouchUpVersion((v) => v + 1);
+  }, [activeStickCode, brushRadiusPx, brushStrength, brushWaterLoad, syncTouchUpFlags]);
 
   const handleApplyRecipe = useCallback(
     (recipe: StudioRecipeItem<Partial<PastelChalkParams>>) => {
       setActiveRecipeId(recipe.id);
       history.update((prev) => ({ ...prev, params: { ...prev.params, ...recipe.payload } }), null);
+      undoTimelineRef.current.push('param');
+      redoTimelineRef.current = [];
       ws.notify(`Applied "${recipe.label}" recipe.`, 'info', {
         label: 'Undo',
-        onAction: history.undo,
+        onAction: handleUnifiedUndo,
       });
     },
-    [history, ws.notify]
+    [history, ws.notify, handleUnifiedUndo]
   );
 
   const renderCompositeCanvas = useCallback((): HTMLCanvasElement | null => {
@@ -542,17 +1049,24 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}-${exportDpi}dpi${isMirrored ? '-mirrored' : ''}.png`
     );
     ws.notify(`Exported ${exportDpi} DPI pastel PNG.`);
-  }, [renderCompositeCanvas, exportDpi, image.sourceFilenameStem, params.medium, isMirrored, ws.notify]);
+  }, [
+    renderCompositeCanvas,
+    exportDpi,
+    image.sourceFilenameStem,
+    params.medium,
+    isMirrored,
+    ws.notify,
+  ]);
 
   const handleDownloadStickCardPng = useCallback(async () => {
     if (!result || result.sticks.length === 0) return;
     const sticks = result.sticks;
     const cols = Math.min(5, sticks.length);
     const rows = Math.ceil(sticks.length / cols);
-    const cellW = 190;
-    const cellH = 122;
+    const cellW = 196;
+    const cellH = 128;
     const pad = 28;
-    const headerH = 70;
+    const headerH = 82;
     const cardW = pad * 2 + cols * cellW;
     const cardH = pad * 2 + headerH + rows * cellH;
 
@@ -566,19 +1080,20 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     ctx.fillRect(0, 0, cardW, cardH);
 
     ctx.fillStyle = '#18181b';
-    ctx.font = 'bold 20px Georgia, serif';
+    ctx.font = 'bold 19px Georgia, serif';
     ctx.fillText(
       `${image.sourceFilenameStem} — Caran d'Ache Neocolor II (Box of 30)`,
       pad,
       pad + 22
     );
     ctx.fillStyle = '#6b6760';
-    ctx.font = '12px monospace';
+    ctx.font = '11px monospace';
     ctx.fillText(
-      `Ref. 7500.330 · ${sticks.length} Sticks Used · ${params.medium === 'oil-pastel' ? 'Wax/Oil Impasto' : 'Dry/Soft Pastel'} · Paper: ${params.paperType} (${params.paperHex.toUpperCase()})`,
+      `Ref. 7500.330 · ${sticks.length} Sticks · ${params.medium} · Paper: ${params.paperType} (${params.paperHex.toUpperCase()})`,
       pad,
-      pad + 44
+      pad + 42
     );
+    ctx.fillText(`Recommended: ${shoppingReport.recommended.summary}`, pad, pad + 60);
 
     sticks.forEach((st, idx) => {
       const col = idx % cols;
@@ -586,19 +1101,31 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       const x = pad + col * cellW;
       const y = pad + headerH + row * cellH;
 
-      // Stick swatch bar
+      // Split swatch bar: left = Dry, right = Wet
+      const barW = cellW - 16;
       ctx.fillStyle = st.hex;
-      ctx.fillRect(x + 4, y + 4, cellW - 16, 54);
+      ctx.fillRect(x + 4, y + 4, barW * 0.65, 54);
+      ctx.fillStyle = `rgb(${st.wetR}, ${st.wetG}, ${st.wetB})`;
+      ctx.fillRect(x + 4 + barW * 0.65, y + 4, barW * 0.35, 54);
       ctx.strokeStyle = 'rgba(0,0,0,0.18)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(x + 4, y + 4, cellW - 16, 54);
+      ctx.strokeRect(x + 4, y + 4, barW, 54);
 
       ctx.fillStyle = '#18181b';
       ctx.font = 'bold 12px monospace';
       ctx.fillText(`${st.code} ${st.name}`, x + 4, y + 76);
       ctx.fillStyle = '#6b6760';
       ctx.font = '11px monospace';
-      ctx.fillText(`${st.hex.toUpperCase()} · ${st.coveragePct.toFixed(1)}% area`, x + 4, y + 94);
+      ctx.fillText(
+        `${st.hex.toUpperCase()} · ${formatLightfastnessStars(st.lightfastness)} · Box ${st.minSetSize}`,
+        x + 4,
+        y + 94
+      );
+      ctx.fillText(
+        `${st.coveragePct.toFixed(1)}% area${st.isCalibrated ? ' · Calibrated' : ''}`,
+        x + 4,
+        y + 110
+      );
     });
 
     const bytes = injectPngDpi(await canvasToPngBytes(canvas), 300);
@@ -609,18 +1136,37 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       `${getFilenameStem(image.sourceFilenameStem)}-neocolor-ii-sticks-${sticks.length}.png`
     );
     ws.notify(`Exported Caran d'Ache Neocolor II (${sticks.length} sticks) Reference Card PNG.`);
-  }, [result, image.sourceFilenameStem, params.medium, params.paperType, params.paperHex, ws.notify]);
+  }, [
+    result,
+    image.sourceFilenameStem,
+    params.medium,
+    params.paperType,
+    params.paperHex,
+    shoppingReport.recommended.summary,
+    ws.notify,
+  ]);
 
-  const handleSendToBlockTransfer = useCallback(async () => {
-    const canvas = renderCompositeCanvas();
-    if (!canvas || !result) return;
+  const handleSendLayersToBlockTransfer = useCallback(async () => {
+    if (!result || result.width === 0) return;
+    setIsExportingLayers(true);
     try {
+      const compositeRgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
+        toothStrength: params.toothStrength,
+        impastoRelief: params.impastoRelief,
+      });
+      const bundle = await buildPastelReductionBundle({
+        name: image.sourceFilenameStem,
+        result,
+        params,
+        compositeRgba,
+        mirrorForTransfer: mirrorTransferLayers,
+      });
       await saveStudioHandoff({
         sourceStudio: 'pastel-chalk',
         targetStudio: 'block-transfer',
-        kind: 'image',
-        name: `${image.sourceFilenameStem}-${params.medium}`,
-        bytes: await canvasToPngBytes(canvas),
+        kind: 'linocut-project-zip',
+        name: `${image.sourceFilenameStem}-neocolor-layers`,
+        bytes: bundle.zipBytes,
         width: result.width,
         height: result.height,
         physicalWidthIn: params.drawingWidthIn,
@@ -628,11 +1174,47 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       window.location.href = buildHandoffUrl(getStudioUrl('block-transfer'));
     } catch (err) {
       ws.notify(
-        err instanceof Error ? err.message : 'Failed to hand off to Block Transfer.',
+        err instanceof Error ? err.message : 'Failed to export stick layers to Block Transfer.',
         'error'
       );
+    } finally {
+      setIsExportingLayers(false);
     }
-  }, [renderCompositeCanvas, result, image.sourceFilenameStem, params.medium, params.drawingWidthIn, ws.notify]);
+  }, [result, params, image.sourceFilenameStem, mirrorTransferLayers, ws.notify]);
+
+  const handleDownloadReductionLayersZip = useCallback(async () => {
+    if (!result || result.width === 0) return;
+    setIsExportingLayers(true);
+    try {
+      const compositeRgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
+        toothStrength: params.toothStrength,
+        impastoRelief: params.impastoRelief,
+      });
+      const bundle = await buildPastelReductionBundle({
+        name: image.sourceFilenameStem,
+        result,
+        params,
+        compositeRgba,
+        mirrorForTransfer: mirrorTransferLayers,
+      });
+      const copy = new Uint8Array(bundle.zipBytes.byteLength);
+      copy.set(bundle.zipBytes);
+      downloadBlob(
+        new Blob([copy], { type: 'application/zip' }),
+        `${getFilenameStem(image.sourceFilenameStem)}-neocolor-layers-${bundle.passCount}passes${mirrorTransferLayers ? '-mirrored' : ''}.zip`
+      );
+      ws.notify(
+        `Exported ${bundle.passCount} light-to-dark Neocolor II layers ZIP${mirrorTransferLayers ? ' (mirrored)' : ''}.`
+      );
+    } catch (err) {
+      ws.notify(
+        err instanceof Error ? err.message : 'Failed to build reduction layers ZIP.',
+        'error'
+      );
+    } finally {
+      setIsExportingLayers(false);
+    }
+  }, [result, params, image.sourceFilenameStem, mirrorTransferLayers, ws.notify]);
 
   const buildOutputPngPayload = useCallback(async () => {
     const canvas = renderCompositeCanvas();
@@ -644,21 +1226,34 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       fileName: `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}${isMirrored ? '-mirrored' : ''}.png`,
       description: `Pastel & Chalk Studio · ${params.medium} on ${params.paperType} paper`,
     };
-  }, [renderCompositeCanvas, result, image.sourceFilenameStem, params.medium, params.paperType, isMirrored]);
+  }, [
+    renderCompositeCanvas,
+    result,
+    image.sourceFilenameStem,
+    params.medium,
+    params.paperType,
+    isMirrored,
+  ]);
 
   const preflightMetrics = useMemo<PreflightMetric[]>(() => {
     if (!result) return [];
     const pf = result.preflight;
     return [
       { label: 'Sheet Size', value: `${pf.physicalWidthMm} × ${pf.physicalHeightMm} mm` },
-      { label: 'Pigment Load', value: `${pf.pigmentCoveragePct.toFixed(1)}% · ${pf.strokeCount.toLocaleString()} strokes` },
-      { label: 'Paper Breathing', value: `${pf.paperShowThroughPct.toFixed(1)}% bare tooth` },
+      {
+        label: 'Stick Scale',
+        value: `${physicalMetrics.stickWidthMm.toFixed(1)} mm → ${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px`,
+      },
+      {
+        label: 'Pigment / Wash',
+        value: `${pf.pigmentCoveragePct.toFixed(1)}% total · ${pf.wetWashCoveragePct.toFixed(1)}% wet`,
+      },
       {
         label: 'Neocolor II Tin',
-        value: `${result.sticks.length} / ${30 - params.disabledStickCodes.length} sticks used`,
+        value: `${result.sticks.length} / ${30 - params.disabledStickCodes.length} used · ${shoppingReport.lightfastnessCounts.star3}★★★`,
       },
     ];
-  }, [result, params.disabledStickCodes.length]);
+  }, [result, physicalMetrics, params.disabledStickCodes.length, shoppingReport.lightfastnessCounts.star3]);
 
   const preflightWarnings = useMemo<PreflightWarning[]>(() => {
     if (!result || result.preflight.warnings.length === 0) return [];
@@ -673,6 +1268,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     if (!result) return '';
     return buildPastelRecipeNotes(image.sourceFilenameStem, params, result);
   }, [image.sourceFilenameStem, params, result]);
+
+  const activeStickDef = NEOCOLOR_II_BY_CODE.get(activeStickCode) ?? NEOCOLOR_II_30_SET[0];
 
   const artworkSourcePanel = (
     <StudioArtworkSourcePanel
@@ -692,15 +1289,46 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   );
 
   const viewLabel =
-    viewMode === 'paper-tooth'
-      ? 'PAPER TOOTH'
-      : viewMode === 'stroke-flow'
-        ? 'STROKE FLOW'
-        : viewMode === 'stick-map'
-          ? 'STICK MAP'
-          : params.medium === 'oil-pastel'
-            ? 'OIL PASTEL'
-            : 'SOFT PASTEL';
+    viewMode === 'wet-wash'
+      ? 'WET WASH'
+      : viewMode === 'paper-tooth'
+        ? 'PAPER TOOTH'
+        : viewMode === 'stroke-flow'
+          ? 'STROKE FLOW'
+          : viewMode === 'stick-map'
+            ? 'STICK MAP'
+            : params.medium === 'oil-pastel'
+              ? 'OIL PASTEL'
+              : params.medium === 'neocolor-ii'
+                ? 'NEOCOLOR II'
+                : 'SOFT PASTEL';
+
+  const mediumShortLabel =
+    params.medium === 'oil-pastel'
+      ? 'Oil'
+      : params.medium === 'neocolor-ii'
+        ? 'Neocolor II'
+        : 'Soft';
+
+  const brushCursor = useMemo(() => {
+    if (
+      ws.activeRailTool !== 'paint' &&
+      ws.activeRailTool !== 'smudge' &&
+      ws.activeRailTool !== 'wet'
+    ) {
+      return undefined;
+    }
+    return {
+      diameterPx: brushRadiusPx * 2,
+      colorHex:
+        ws.activeRailTool === 'paint'
+          ? activeStickDef.hex
+          : ws.activeRailTool === 'wet'
+            ? '#38bdf8'
+            : '#a1a1aa',
+      visible: true,
+    };
+  }, [ws.activeRailTool, brushRadiusPx, activeStickDef.hex]);
 
   return (
     <StudioShell
@@ -723,21 +1351,22 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           title="Pastel & Chalk Studio"
           shortTitle="Pastel"
           isProcessing={isProcessing}
-          processingLabel="Layering pastel…"
+          processingLabel="Layering Neocolor II…"
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
-          canUndo={history.canUndo}
-          canRedo={history.canRedo}
-          isDefaultState={snapshotsEqual(history.state, INITIAL_SNAPSHOT)}
+          canUndo={history.canUndo || canUndoTouchUp}
+          canRedo={history.canRedo || canRedoTouchUp}
+          isDefaultState={snapshotsEqual(history.state, INITIAL_SNAPSHOT) && touchUpCount === 0}
           isFullscreen={ws.isFullscreen}
           isExportOpen={ws.isExportOpen}
           fullscreenButtonRef={ws.fullscreenButtonRef}
-          onUndo={history.undo}
-          onRedo={history.redo}
+          onUndo={handleUnifiedUndo}
+          onRedo={handleUnifiedRedo}
           onReset={() => {
             clearDraft(DRAFT_KEY);
+            clearTouchUps(true);
             history.update(() => INITIAL_SNAPSHOT, null);
-            setActiveRecipeId('degas-ingres');
+            setActiveRecipeId('neocolor-water-wash');
             setViewMode('composite');
             ws.notify('Reset pastel studio parameters to defaults.');
           }}
@@ -751,6 +1380,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           orientation="vertical"
           activeTool={ws.activeRailTool}
           onSelectTool={ws.setActiveRailTool}
+          extraTools={TOUCHUP_RAIL_TOOLS}
           className="hidden @2xl/studio:flex"
         />
       }
@@ -759,6 +1389,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           orientation="horizontal"
           activeTool={ws.activeRailTool}
           onSelectTool={ws.setActiveRailTool}
+          extraTools={TOUCHUP_RAIL_TOOLS}
           className="flex @2xl/studio:hidden"
         />
       }
@@ -774,7 +1405,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           imageWidth={image.workingSize.width}
           imageHeight={image.workingSize.height}
           hasOutput={Boolean(result && result.width > 0)}
-          loadingLabel="Scumbling pastel strokes…"
+          loadingLabel="Scumbling Neocolor II strokes…"
           outputAriaLabel={`Pastel output — ${viewLabel}`}
           splitRightLabel={viewLabel}
           splitPercent={ws.splitPercent}
@@ -783,10 +1414,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           innerStageRef={ws.innerStageRef}
           viewportApiRef={ws.viewportApiRef}
           onCompareModeChange={ws.setCompareMode}
-          onMirroredChange={(m) => history.update((prev) => ({ ...prev, isMirrored: m }), null)}
+          onMirroredChange={(m) => {
+            history.update((prev) => ({ ...prev, isMirrored: m }), null);
+            undoTimelineRef.current.push('param');
+            redoTimelineRef.current = [];
+          }}
           onPixelatedZoomChange={ws.setIsPixelatedZoom}
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
+          isToolInteractive={isInteractiveTouchTool}
+          toolCursorClass={ws.activeRailTool === 'eyedropper' ? 'cursor-crosshair' : 'cursor-none'}
+          brushCursor={brushCursor}
+          onToolPointerDown={handleToolPointerDown}
+          onToolPointerMove={handleToolPointerMove}
+          onToolPointerUp={finishManualStroke}
+          onToolPointerCancel={finishManualStroke}
           viewSlot={
             <div className="flex items-center gap-1 flex-wrap">
               {VIEW_MODES.map((vm) => (
@@ -806,11 +1448,113 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
             </div>
           }
           statusSlot={
-            result && (
-              <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                {viewLabel} · {params.paperType} · {result.preflight.strokeCount.toLocaleString()} strokes · Neocolor II ({result.sticks.length}/30)
-              </div>
-            )
+            <>
+              {(isInteractiveTouchTool || touchUpCount > 0) && (
+                <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[95%] flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs shadow-md text-[11px]">
+                  <span className="font-semibold uppercase tracking-wide text-[10px] text-paper-muted dark:text-carbon-muted">
+                    {ws.activeRailTool === 'paint'
+                      ? 'Stick'
+                      : ws.activeRailTool === 'smudge'
+                        ? 'Smudge'
+                        : ws.activeRailTool === 'wet'
+                          ? 'Wet Brush'
+                          : ws.activeRailTool === 'eyedropper'
+                            ? 'Pick Stick'
+                            : 'Touch-Ups'}
+                  </span>
+                  {ws.activeRailTool === 'paint' && (
+                    <label className="flex items-center gap-1.5">
+                      <span
+                        className="w-3.5 h-3.5 rounded border border-black/25 shrink-0"
+                        style={{ backgroundColor: activeStickDef.hex }}
+                      />
+                      <select
+                        aria-label="Active paint stick"
+                        value={activeStickCode}
+                        onChange={(e) => setActiveStickCode(e.target.value)}
+                        className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-mono"
+                      >
+                        {NEOCOLOR_II_30_SET.map((st) => (
+                          <option key={st.code} value={st.code}>
+                            {st.code} {st.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {(ws.activeRailTool === 'paint' ||
+                    ws.activeRailTool === 'smudge' ||
+                    ws.activeRailTool === 'wet') && (
+                    <>
+                      <label className="flex items-center gap-1.5 font-mono">
+                        <span className="text-paper-muted dark:text-carbon-muted">Size</span>
+                        <input
+                          type="range"
+                          min={4}
+                          max={60}
+                          value={brushRadiusPx}
+                          onChange={(e) => setBrushRadiusPx(Number(e.target.value))}
+                          className="w-16 accent-paper-accent cursor-pointer"
+                        />
+                        <span>{brushRadiusPx * 2}px</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 font-mono">
+                        <span className="text-paper-muted dark:text-carbon-muted">Strength</span>
+                        <input
+                          type="range"
+                          min={15}
+                          max={100}
+                          step={5}
+                          value={Math.round(brushStrength * 100)}
+                          onChange={(e) => setBrushStrength(Number(e.target.value) / 100)}
+                          className="w-16 accent-paper-accent cursor-pointer"
+                        />
+                        <span>{Math.round(brushStrength * 100)}%</span>
+                      </label>
+                    </>
+                  )}
+                  {ws.activeRailTool === 'wet' && (
+                    <label className="flex items-center gap-1.5 font-mono">
+                      <span className="text-paper-muted dark:text-carbon-muted">Water</span>
+                      <input
+                        type="range"
+                        min={10}
+                        max={100}
+                        step={5}
+                        value={Math.round(brushWaterLoad * 100)}
+                        onChange={(e) => setBrushWaterLoad(Number(e.target.value) / 100)}
+                        className="w-16 accent-sky-500 cursor-pointer"
+                      />
+                      <span>{Math.round(brushWaterLoad * 100)}%</span>
+                    </label>
+                  )}
+                  {touchUpCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearTouchUps();
+                        if (rawResult) {
+                          workingSurfaceRef.current = cloneWorkingSurface(rawResult);
+                          setTouchUpVersion((v) => v + 1);
+                        }
+                      }}
+                      className="px-2 py-0.5 rounded border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-mono cursor-pointer"
+                    >
+                      Clear {touchUpCount} stroke{touchUpCount === 1 ? '' : 's'}
+                    </button>
+                  )}
+                </div>
+              )}
+              {result && (
+                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                  {viewLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot; (Ø
+                  {physicalMetrics.stickWidthMm.toFixed(1)}mm →{' '}
+                  {physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}px) · Neocolor II (
+                  {result.sticks.length}/30)
+                  {activeCalibrationProfile ? ` · Cal: ${activeCalibrationProfile.name}` : ''}
+                </div>
+              )}
+            </>
           }
         />
       }
@@ -819,9 +1563,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           isCompact={ws.isCompact}
           ariaLabel="Pastel and chalk controls"
           mobileSummaryTitle={ws.studioMode === 'simple' ? 'Controls' : 'Inspector'}
-          mobileSummaryMeta={
-            result ? `${params.medium === 'oil-pastel' ? 'Oil' : 'Soft'} · ${params.paperType}` : undefined
-          }
+          mobileSummaryMeta={result ? `${mediumShortLabel} · ${params.paperType}` : undefined}
         >
           {ws.studioMode === 'simple' ? (
             <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
@@ -833,18 +1575,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 type="single"
                 value={params.medium}
                 onValueChange={(v) => {
-                  if (v === 'soft-pastel' || v === 'oil-pastel') {
+                  if (v === 'soft-pastel' || v === 'neocolor-ii' || v === 'oil-pastel') {
                     updateParams({ medium: v });
                   }
                 }}
                 aria-label="Pastel medium"
-                className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
+                className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
               >
                 <ToggleGroup.Item value="soft-pastel" className={STUDIO_SEG_ITEM_CLS}>
-                  Soft / Chalk Pastel
+                  Soft
+                </ToggleGroup.Item>
+                <ToggleGroup.Item value="neocolor-ii" className={STUDIO_SEG_ITEM_CLS}>
+                  Neocolor II
                 </ToggleGroup.Item>
                 <ToggleGroup.Item value="oil-pastel" className={STUDIO_SEG_ITEM_CLS}>
-                  Oil Pastel
+                  Oil
                 </ToggleGroup.Item>
               </ToggleGroup.Root>
               <StudioRecipePicker
@@ -854,13 +1599,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 label="Pastel Recipes"
               />
               <SliderField
-                label="Stick Width"
-                value={params.strokeWidth}
-                min={3}
-                max={16}
-                step={1}
-                valueDisplay={`${params.strokeWidth} px`}
-                onChange={(v) => updateParams({ strokeWidth: v }, 'strokeWidth')}
+                label="Physical Sheet Width"
+                value={params.drawingWidthIn}
+                min={4}
+                max={30}
+                step={0.5}
+                valueDisplay={`${params.drawingWidthIn.toFixed(1)} in`}
+                hint={`Ø ${physicalMetrics.stickWidthMm.toFixed(1)} mm stick resolves at ${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px.`}
+                onChange={(v) => updateParams({ drawingWidthIn: v }, 'drawingWidthIn')}
               />
               <SliderField
                 label="Hand Pressure"
@@ -871,15 +1617,15 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 valueDisplay={`${Math.round(params.pressure * 100)}%`}
                 onChange={(v) => updateParams({ pressure: v / 100 }, 'pressure')}
               />
-              {params.medium === 'soft-pastel' ? (
+              {params.medium !== 'oil-pastel' ? (
                 <SliderField
-                  label="Chamois Smudge"
-                  value={Math.round(params.smudgeAmount * 100)}
+                  label="Wet Brush Wash"
+                  value={Math.round(params.waterWash * 100)}
                   min={0}
                   max={100}
                   step={5}
-                  valueDisplay={`${Math.round(params.smudgeAmount * 100)}%`}
-                  onChange={(v) => updateParams({ smudgeAmount: v / 100 }, 'smudgeAmount')}
+                  valueDisplay={`${Math.round(params.waterWash * 100)}%`}
+                  onChange={(v) => updateParams({ waterWash: v / 100 }, 'waterWash')}
                 />
               ) : (
                 <SliderField
@@ -897,7 +1643,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 onClick={() => ws.setIsExportOpen(true)}
                 className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer"
               >
-                Export Pastel PNG / Stick Card &rarr;
+                Export Pastel PNG / Stick Layers &rarr;
               </button>
             </div>
           ) : (
@@ -933,48 +1679,145 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 />
               </StudioSection>
 
-              <StudioSection
-                value="medium"
-                title="Medium & Strokes"
-                badge={params.medium === 'oil-pastel' ? 'Oil' : 'Soft'}
-              >
+              <StudioSection value="medium" title="Medium, Wet Brush & Strokes" badge={mediumShortLabel}>
                 <ToggleGroup.Root
                   type="single"
                   value={params.medium}
                   onValueChange={(v) => {
-                    if (v === 'soft-pastel' || v === 'oil-pastel') {
+                    if (v === 'soft-pastel' || v === 'neocolor-ii' || v === 'oil-pastel') {
                       updateParams({ medium: v as PastelMedium });
                     }
                   }}
                   aria-label="Pastel medium"
-                  className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
+                  className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
                 >
                   <ToggleGroup.Item value="soft-pastel" className={STUDIO_SEG_ITEM_CLS}>
                     Soft / Chalk
+                  </ToggleGroup.Item>
+                  <ToggleGroup.Item value="neocolor-ii" className={STUDIO_SEG_ITEM_CLS}>
+                    Neocolor II
                   </ToggleGroup.Item>
                   <ToggleGroup.Item value="oil-pastel" className={STUDIO_SEG_ITEM_CLS}>
                     Oil Pastel
                   </ToggleGroup.Item>
                 </ToggleGroup.Root>
 
-                <SliderField
-                  label="Stick Width"
-                  value={params.strokeWidth}
-                  min={3}
-                  max={18}
-                  step={1}
-                  valueDisplay={`${params.strokeWidth} px`}
-                  onChange={(v) => updateParams({ strokeWidth: v }, 'strokeWidth')}
-                />
-                <SliderField
-                  label="Stroke Length"
-                  value={params.strokeLength}
-                  min={8}
-                  max={44}
-                  step={2}
-                  valueDisplay={`${params.strokeLength} px`}
-                  onChange={(v) => updateParams({ strokeLength: v }, 'strokeLength')}
-                />
+                {/* Physical Stick Size Lock */}
+                <div className="space-y-2 pt-1 pb-1 border-b border-paper-border/60 dark:border-carbon-border/60">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-1.5">
+                      <label htmlFor={physicalScaleId} className="font-medium cursor-pointer">
+                        Physical Stick Scale
+                      </label>
+                      <StudioHelpTip
+                        label="Real Ø 8.65 mm Neocolor II Scale"
+                        body="Derives pixel stroke width, length, and paper grain pitch directly from Physical Sheet Width (in) so 8×8″ vs 16×16″ accurately reflects what a real stick can resolve."
+                      />
+                    </div>
+                    <input
+                      id={physicalScaleId}
+                      type="checkbox"
+                      checked={params.physicalScaleLock}
+                      onChange={(e) => updateParams({ physicalScaleLock: e.target.checked })}
+                      className="accent-paper-accent cursor-pointer"
+                    />
+                  </div>
+
+                  {params.physicalScaleLock ? (
+                    <>
+                      <div className="grid grid-cols-3 gap-1">
+                        {(
+                          [
+                            ['tip', 'Tip (3.4mm)'],
+                            ['flat', 'Flat (8.65mm)'],
+                            ['broad', 'Side (16mm)'],
+                          ] as Array<[StickGripMode, string]>
+                        ).map(([mode, label]) => {
+                          const targetMm = STICK_GRIP_WIDTH_MM[mode];
+                          const active = Math.abs(params.stickTipWidthMm - targetMm) < 0.25;
+                          return (
+                            <button
+                              key={mode}
+                              type="button"
+                              onClick={() => updateParams({ stickTipWidthMm: targetMm })}
+                              className={`px-1.5 py-1 rounded border text-[10px] font-mono cursor-pointer transition-colors ${
+                                active
+                                  ? 'border-blue-500/60 bg-blue-500/10 font-semibold'
+                                  : 'border-paper-border dark:border-carbon-border hover:border-blue-500/40'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <SliderField
+                        label="Stick Contact Width"
+                        value={params.stickTipWidthMm}
+                        min={2.5}
+                        max={18}
+                        step={0.15}
+                        valueDisplay={`${params.stickTipWidthMm.toFixed(1)} mm (${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px)`}
+                        hint={`At ${params.drawingWidthIn.toFixed(1)} in wide, fine detail resolves to ~${physicalMetrics.minResolvableDetailMm} mm.`}
+                        onChange={(v) => updateParams({ stickTipWidthMm: v }, 'stickTipWidthMm')}
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <SliderField
+                        label="Stick Width (px)"
+                        value={params.strokeWidth}
+                        min={3}
+                        max={18}
+                        step={1}
+                        valueDisplay={`${params.strokeWidth} px`}
+                        onChange={(v) => updateParams({ strokeWidth: v }, 'strokeWidth')}
+                      />
+                      <SliderField
+                        label="Stroke Length (px)"
+                        value={params.strokeLength}
+                        min={8}
+                        max={44}
+                        step={2}
+                        valueDisplay={`${params.strokeLength} px`}
+                        onChange={(v) => updateParams({ strokeLength: v }, 'strokeLength')}
+                      />
+                    </>
+                  )}
+                </div>
+
+                {/* Global Wet Brush Wash (Neocolor II & Soft Pastel) */}
+                {params.medium !== 'oil-pastel' && (
+                  <div className="space-y-2 pb-1 border-b border-paper-border/60 dark:border-carbon-border/60">
+                    <SliderField
+                      label="Water Wash Dissolution"
+                      helpSlot={
+                        <StudioHelpTip
+                          label="Wet Brush Dissolution & Valley Pooling"
+                          body="Dissolves dry water-soluble wax into a separate wash buffer, flowing downhill into paper tooth valleys and darkening along drying edges. Use the Wet Brush tool (W) to wet selected areas by hand."
+                        />
+                      }
+                      value={Math.round(params.waterWash * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      valueDisplay={`${Math.round(params.waterWash * 100)}%`}
+                      onChange={(v) => updateParams({ waterWash: v / 100 }, 'waterWash')}
+                    />
+                    {params.waterWash > 0.01 && (
+                      <SliderField
+                        label="Water Load (Flow & Edge Bloom)"
+                        value={Math.round(params.waterLoad * 100)}
+                        min={10}
+                        max={100}
+                        step={5}
+                        valueDisplay={`${Math.round(params.waterLoad * 100)}%`}
+                        onChange={(v) => updateParams({ waterLoad: v / 100 }, 'waterLoad')}
+                      />
+                    )}
+                  </div>
+                )}
+
                 <SliderField
                   label="Hand Pressure"
                   helpSlot={
@@ -995,7 +1838,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   helpSlot={
                     <StudioHelpTip
                       label="Structure-Tensor Flow"
-                      body="100% aligns strokes along local object contours; 0% lays down uniform diagonal chalk hatching."
+                      body="100% aligns strokes along local object contours; 0% lays down uniform diagonal hatching."
                     />
                   }
                   value={Math.round(params.contourFollow * 100)}
@@ -1017,16 +1860,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   />
                 )}
 
-                {params.medium === 'soft-pastel' ? (
+                {params.medium === 'soft-pastel' && (
                   <>
                     <SliderField
                       label="Chamois / Finger Smudge"
-                      helpSlot={
-                        <StudioHelpTip
-                          label="Directional Soft-Pastel Smudge"
-                          body="Blends dry powdery chalk along contour tangents while preserving contrast edges and surface dust."
-                        />
-                      }
                       value={Math.round(params.smudgeAmount * 100)}
                       min={0}
                       max={100}
@@ -1044,7 +1881,32 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       onChange={(v) => updateParams({ chalkiness: v / 100 }, 'chalkiness')}
                     />
                   </>
-                ) : (
+                )}
+
+                {params.medium === 'neocolor-ii' && (
+                  <>
+                    <SliderField
+                      label="Dry Finger Blend"
+                      value={Math.round(params.smudgeAmount * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      valueDisplay={`${Math.round(params.smudgeAmount * 100)}%`}
+                      onChange={(v) => updateParams({ smudgeAmount: v / 100 }, 'smudgeAmount')}
+                    />
+                    <SliderField
+                      label="Wax Ridge Relief"
+                      value={Math.round(params.impastoRelief * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      valueDisplay={`${Math.round(params.impastoRelief * 100)}%`}
+                      onChange={(v) => updateParams({ impastoRelief: v / 100 }, 'impastoRelief')}
+                    />
+                  </>
+                )}
+
+                {params.medium === 'oil-pastel' && (
                   <SliderField
                     label="Impasto Ridge Relief"
                     helpSlot={
@@ -1082,7 +1944,22 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 </div>
               </StudioSection>
 
-              <StudioSection value="paper" title="Paper & Substrate" badge={params.paperType}>
+              <StudioSection value="paper" title="Paper & Physical Size" badge={`${params.drawingWidthIn}" · ${params.paperType}`}>
+                <SliderField
+                  label="Physical Sheet Width"
+                  value={params.drawingWidthIn}
+                  min={4}
+                  max={30}
+                  step={0.5}
+                  valueDisplay={`${params.drawingWidthIn.toFixed(1)} in (${Math.round(params.drawingWidthIn * 25.4)} mm)`}
+                  hint={
+                    params.physicalScaleLock
+                      ? `Scales Ø ${params.stickTipWidthMm.toFixed(1)} mm stick (${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px) & paper tooth live.`
+                      : 'Sets physical mm dimensions for preflight & Block Transfer exports.'
+                  }
+                  onChange={(v) => updateParams({ drawingWidthIn: v }, 'drawingWidthIn')}
+                />
+
                 <div className="flex flex-wrap gap-1.5">
                   {PASTEL_PAPER_PRESETS.map((preset) => {
                     const active =
@@ -1155,7 +2032,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   onChange={(v) => updateParams({ toothStrength: v / 100 }, 'toothStrength')}
                 />
                 <SliderField
-                  label="Paper Grain Scale"
+                  label="Paper Grain Fine-Tune"
                   value={params.paperScale}
                   min={0.6}
                   max={2.2}
@@ -1163,21 +2040,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   valueDisplay={`${params.paperScale.toFixed(1)}×`}
                   onChange={(v) => updateParams({ paperScale: v }, 'paperScale')}
                 />
-                <SliderField
-                  label="Physical Sheet Width"
-                  value={params.drawingWidthIn}
-                  min={4}
-                  max={30}
-                  step={0.5}
-                  valueDisplay={`${params.drawingWidthIn.toFixed(1)} in (${Math.round(params.drawingWidthIn * 25.4)} mm)`}
-                  hint="Sets physical mm dimensions for preflight & transfer PDF exports."
-                  onChange={(v) => updateParams({ drawingWidthIn: v }, 'drawingWidthIn')}
-                />
               </StudioSection>
 
               <StudioSection
                 value="palette"
-                title="Neocolor II · Box of 30"
+                title="Neocolor II · Tin, Calibration & Shopping"
                 badge={`${result?.sticks.length ?? params.stickCount}/30`}
               >
                 <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
@@ -1190,8 +2057,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   >
                     Caran d&apos;Ache Neocolor II Box of 30 (7500.330)
                   </a>
-                  . Click any stick in the tin to toggle it on or off.
+                  .
                 </p>
+
+                {/* True Stick Color toggle */}
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-1.5">
                     <label htmlFor={trueStickColorId} className="font-medium cursor-pointer">
@@ -1199,7 +2068,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     </label>
                     <StudioHelpTip
                       label="Exact Neocolor II Hex Rendering"
-                      body="Renders strokes at the exact listed Neocolor II hex values without vibrancy, chalkiness, or oil-mode pigment shifts. Sliders still guide which sticks are matched."
+                      body="Renders strokes at exact listed (or calibrated) Neocolor II hex values without vibrancy, chalkiness, or oil-mode pigment shifts. Sliders still guide which sticks are matched."
                     />
                   </div>
                   <input
@@ -1210,6 +2079,30 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     className="accent-paper-accent cursor-pointer"
                   />
                 </div>
+
+                {/* Swatch Calibration bar */}
+                <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/10 text-[11px]">
+                  <div className="min-w-0">
+                    <div className="font-semibold truncate">
+                      {activeCalibrationProfile
+                        ? `Calibrated: ${activeCalibrationProfile.name}`
+                        : 'Factory Neocolor II Swatches'}
+                    </div>
+                    <div className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted truncate">
+                      {activeCalibrationProfile
+                        ? `${Object.keys(activeCalibrationProfile.entries).length} dry/wet sticks on ${activeCalibrationProfile.paperName}`
+                        : 'Scan your own dry + wet swatches on paper'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsCalibrationOpen(true)}
+                    className="px-2.5 py-1 rounded-md bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold text-[11px] shrink-0 hover:opacity-90 cursor-pointer"
+                  >
+                    Calibrate…
+                  </button>
+                </div>
+
                 <SliderField
                   label="Max Sticks Pulled"
                   helpSlot={
@@ -1226,40 +2119,69 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   onChange={(v) => updateParams({ stickCount: v }, 'stickCount')}
                 />
 
+                {/* Quick physical tin & archival filters */}
                 <div className="space-y-1.5 pt-1">
                   <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                    <span>30-STICK TIN (CLICK TO TOGGLE)</span>
-                    <div className="flex items-center gap-2">
-                      {params.disabledStickCodes.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => updateParams({ disabledStickCodes: [] })}
-                          className="underline hover:text-paper-text dark:hover:text-carbon-text cursor-pointer"
-                        >
-                          Enable all 30
-                        </button>
-                      )}
+                    <span>TIN FILTER &amp; LIGHTFASTNESS</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setViewMode((prev) => (prev === 'stick-map' ? 'composite' : 'stick-map'))
+                      }
+                      className="underline hover:text-paper-text dark:hover:text-carbon-text cursor-pointer"
+                    >
+                      {viewMode === 'stick-map' ? 'Show Pastel' : 'Map'}
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([30, 15, 10] as NeocolorSetSize[]).map((sz) => (
                       <button
+                        key={sz}
                         type="button"
                         onClick={() =>
-                          setViewMode((prev) => (prev === 'stick-map' ? 'composite' : 'stick-map'))
+                          updateParams({
+                            disabledStickCodes: getDisabledCodesForSetSize(sz),
+                            stickCount: Math.min(params.stickCount, sz),
+                          })
                         }
-                        className="underline hover:text-paper-text dark:hover:text-carbon-text cursor-pointer"
+                        className="px-1.5 py-1 rounded border border-paper-border dark:border-carbon-border text-[10px] font-mono hover:bg-paper-border/20 cursor-pointer"
                       >
-                        {viewMode === 'stick-map' ? 'Show Pastel' : 'Map'}
+                        Box {sz}
                       </button>
-                    </div>
+                    ))}
+                    <button
+                      type="button"
+                      title="Exclude ★ (Good) sticks and keep only ★★ & ★★★ lightfast colors"
+                      onClick={() =>
+                        updateParams({
+                          disabledStickCodes: getNonArchivalStickCodes(2),
+                        })
+                      }
+                      className="px-1.5 py-1 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[10px] font-mono hover:bg-amber-500/20 cursor-pointer"
+                    >
+                      ★★+ Only
+                    </button>
                   </div>
+
+                  {/* 30-stick tin grid */}
                   <div className="grid grid-cols-6 gap-1">
                     {NEOCOLOR_II_30_SET.map((def) => {
                       const disabled = params.disabledStickCodes.includes(def.code);
                       const usedStick = result?.sticks.find((s) => s.code === def.code);
-                      const isLight = def.lab[0] > 68;
+                      const calEntry = activeCalibrationProfile?.entries[def.code];
+                      const displayHex = calEntry?.dryHex ?? def.hex;
+                      const isLight = (calEntry?.dryLab[0] ?? def.lab[0]) > 68;
+                      const isPaintSelected =
+                        ws.activeRailTool === 'paint' && activeStickCode === def.code;
                       return (
                         <button
                           key={def.code}
                           type="button"
                           onClick={() => {
+                            if (ws.activeRailTool === 'paint') {
+                              setActiveStickCode(def.code);
+                              return;
+                            }
                             const next = disabled
                               ? params.disabledStickCodes.filter((c) => c !== def.code)
                               : [...params.disabledStickCodes, def.code];
@@ -1267,21 +2189,25 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                             updateParams({ disabledStickCodes: next });
                           }}
                           title={
-                            disabled
-                              ? `${def.code} ${def.name} (excluded — click to enable)`
-                              : usedStick
-                                ? `${def.code} ${def.name} (${def.hex}) — ${usedStick.coveragePct.toFixed(1)}% used`
-                                : `${def.code} ${def.name} (${def.hex}) — unused in this image`
+                            ws.activeRailTool === 'paint'
+                              ? `Select ${def.code} ${def.name} for hand painting (${describeLightfastness(def.lightfastness)})`
+                              : disabled
+                                ? `${def.code} ${def.name} · ${describeLightfastness(def.lightfastness)} (excluded — click to enable)`
+                                : usedStick
+                                  ? `${def.code} ${def.name} (${displayHex}) · ${describeLightfastness(def.lightfastness)} · Box ${def.minSetSize} — ${usedStick.coveragePct.toFixed(1)}% used`
+                                  : `${def.code} ${def.name} (${displayHex}) · ${describeLightfastness(def.lightfastness)} · Box ${def.minSetSize} — unused`
                           }
                           className={`relative h-7 rounded border text-[9px] font-mono font-bold flex items-center justify-center transition-all cursor-pointer ${
-                            disabled
-                              ? 'opacity-25 grayscale border-dashed border-paper-border dark:border-carbon-border line-through'
-                              : usedStick
-                                ? 'ring-1 ring-blue-500 border-black/25 dark:border-white/30'
-                                : 'opacity-65 hover:opacity-100 border-black/15 dark:border-white/15'
+                            isPaintSelected
+                              ? 'ring-2 ring-amber-500 scale-105 z-10 border-black'
+                              : disabled
+                                ? 'opacity-25 grayscale border-dashed border-paper-border dark:border-carbon-border line-through'
+                                : usedStick
+                                  ? 'ring-1 ring-blue-500 border-black/25 dark:border-white/30'
+                                  : 'opacity-65 hover:opacity-100 border-black/15 dark:border-white/15'
                           }`}
                           style={{
-                            backgroundColor: def.hex,
+                            backgroundColor: displayHex,
                             color: isLight ? '#18181b' : '#fafaf9',
                           }}
                         >
@@ -1292,12 +2218,18 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   </div>
                 </div>
 
+                {/* Used sticks with Lightfastness badges */}
                 {result && result.sticks.length > 0 && (
                   <div className="space-y-1 pt-1">
-                    <span className="text-[11px] font-mono text-paper-muted dark:text-carbon-muted block">
-                      USED STICKS ({result.sticks.length}) · TOP COVERAGE
-                    </span>
-                    <div className="max-h-32 overflow-y-auto space-y-1 pr-1">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
+                      <span>USED STICKS ({result.sticks.length})</span>
+                      <span>
+                        {shoppingReport.lightfastnessCounts.star3}★★★ ·{' '}
+                        {shoppingReport.lightfastnessCounts.star2}★★ ·{' '}
+                        {shoppingReport.lightfastnessCounts.star1}★
+                      </span>
+                    </div>
+                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
                       {[...result.sticks]
                         .sort((a, b) => b.coveragePct - a.coveragePct)
                         .map((st) => (
@@ -1315,23 +2247,101 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                                 {st.name}
                               </span>
                             </span>
-                            <span className="shrink-0">{st.coveragePct.toFixed(1)}%</span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <span
+                                title={describeLightfastness(st.lightfastness)}
+                                className={
+                                  st.lightfastness === 1
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : st.lightfastness === 3
+                                      ? 'text-emerald-600 dark:text-emerald-400'
+                                      : 'text-paper-muted dark:text-carbon-muted'
+                                }
+                              >
+                                {formatLightfastnessStars(st.lightfastness)}
+                              </span>
+                              <span>{st.coveragePct.toFixed(1)}%</span>
+                            </span>
                           </div>
                         ))}
                     </div>
                   </div>
                 )}
 
+                {/* Shopping Coverage Card (Box of 10 / 15 / 30 + Singles) */}
+                {result && result.sticks.length > 0 && (
+                  <div className="p-2.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/10 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">Set Shopping Guide</span>
+                      <span className="font-mono text-[10px] text-emerald-700 dark:text-emerald-400">
+                        Best: {shoppingReport.recommended.label}
+                      </span>
+                    </div>
+                    <p className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted m-0 leading-snug">
+                      {shoppingReport.recommended.summary}
+                    </p>
+                    <div className="grid grid-cols-3 gap-1.5 font-mono text-[10px]">
+                      {([10, 15, 30] as NeocolorSetSize[]).map((sz) => {
+                        const cov = shoppingReport.sets[sz];
+                        const isRec = shoppingReport.recommended.setSize === sz;
+                        return (
+                          <div
+                            key={sz}
+                            className={`p-1.5 rounded border ${
+                              isRec
+                                ? 'border-emerald-500/60 bg-emerald-500/10'
+                                : 'border-paper-border/70 dark:border-carbon-border/70'
+                            }`}
+                          >
+                            <div className="font-bold">Box {sz}</div>
+                            <div>{cov.coveredAreaPct.toFixed(0)}% area</div>
+                            <div className="text-paper-muted dark:text-carbon-muted">
+                              {cov.singlesToAdd.length === 0
+                                ? 'Complete'
+                                : `+${cov.singlesToAdd.length} single${cov.singlesToAdd.length === 1 ? '' : 's'}`}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    {shoppingReport.recommended.singlesToAdd.length > 0 && (
+                      <div className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                        Add singles:{' '}
+                        {shoppingReport.recommended.singlesToAdd
+                          .map((s) => `${s.code} ${s.name}`)
+                          .join(', ')}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <StudioPreflightCard metrics={preflightMetrics} warnings={preflightWarnings} />
 
-                <button
-                  type="button"
-                  disabled={!result}
-                  onClick={() => void handleSendToBlockTransfer()}
-                  className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
-                >
-                  Send Drawing to Block Transfer &amp; Tiling &rarr;
-                </button>
+                {/* Light-to-Dark Reduction Layer Export to Block Transfer */}
+                <div className="space-y-1.5 pt-1 border-t border-paper-border/60 dark:border-carbon-border/60">
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label htmlFor={mirrorTransferId} className="cursor-pointer">
+                      Mirror layers for Block Transfer
+                    </label>
+                    <input
+                      id={mirrorTransferId}
+                      type="checkbox"
+                      checked={mirrorTransferLayers}
+                      onChange={(e) => setMirrorTransferLayers(e.target.checked)}
+                      className="accent-paper-accent cursor-pointer"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!result || isExportingLayers}
+                    onClick={() => void handleSendLayersToBlockTransfer()}
+                    className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    {isExportingLayers
+                      ? 'Building Light→Dark Layers…'
+                      : `Send ${result?.sticks.length ?? 0} Stick Layers to Block Transfer →`}
+                  </button>
+                </div>
               </StudioSection>
             </Accordion.Root>
           )}
@@ -1351,12 +2361,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           <StudioExportDialog
             open={ws.isExportOpen}
             onOpenChange={ws.setIsExportOpen}
-            title="Export Pastel Artwork & Stick Box"
-            description="High-DPI proof PNG, printable pastel stick reference swatch card, Google Photos, or tiled transfer PDF."
+            title="Export Pastel Artwork, Swatches & Layers"
+            description="High-DPI proof PNG, printable Neocolor II stick & lightfastness card, light-to-dark reduction layers ZIP, Google Photos, or tiled transfer PDF."
             tabs={[
               {
                 id: 'artwork',
-                label: 'Artwork & Swatches',
+                label: 'Artwork & Layers',
                 content: (
                   <>
                     <div className="grid grid-cols-2 gap-3">
@@ -1375,7 +2385,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                         </select>
                       </label>
                       <div className="pt-5 text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                        {params.medium === 'oil-pastel' ? 'Oil Pastel' : 'Soft / Chalk'} · {params.paperType}
+                        {mediumShortLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot;
                       </div>
                     </div>
 
@@ -1398,6 +2408,41 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                         <IconExport className="w-4 h-4" />
                         <span>Stick Box Card PNG</span>
                       </button>
+                    </div>
+
+                    <div className="p-3 rounded-lg border border-paper-border dark:border-carbon-border space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">
+                          Light-to-Dark Reduction Layers (Block Transfer)
+                        </span>
+                        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={mirrorTransferLayers}
+                            onChange={(e) => setMirrorTransferLayers(e.target.checked)}
+                            className="accent-paper-accent cursor-pointer"
+                          />
+                          <span>Mirrored</span>
+                        </label>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={!result || isExportingLayers}
+                          onClick={() => void handleSendLayersToBlockTransfer()}
+                          className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+                        >
+                          Send Layers to Block Transfer →
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!result || isExportingLayers}
+                          onClick={() => void handleDownloadReductionLayersZip()}
+                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
+                        >
+                          Download Layers ZIP
+                        </button>
+                      </div>
                     </div>
 
                     <GooglePhotosExportButton
@@ -1428,7 +2473,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       sourceWidth={result?.width ?? image.workingSize.width}
                       sourceHeight={result?.height ?? image.workingSize.height}
                       defaultWidthIn={params.drawingWidthIn}
-                      defaultMirrored={isMirrored}
+                      defaultMirrored={mirrorTransferLayers}
                       defaultRenderMode="full-tone"
                       resolveSource={() => {
                         const canvas = outputCanvasRef.current;
@@ -1445,7 +2490,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                         };
                       }}
                       onNotify={ws.notify}
-                      onOpenFullStudio={handleSendToBlockTransfer}
+                      onOpenFullStudio={handleSendLayersToBlockTransfer}
                     />
                   </Suspense>
                 ),
@@ -1470,6 +2515,47 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
               },
             ]}
           />
+          {isCalibrationOpen && (
+            <Suspense fallback={null}>
+              <SwatchCalibrationDialog
+                open={isCalibrationOpen}
+                onOpenChange={setIsCalibrationOpen}
+                profiles={calibrationProfiles}
+                activeProfileId={activeCalibrationId}
+                currentPaperHex={params.paperHex}
+                onSelectProfile={(id, applyPaperHex) => {
+                  setActiveCalibrationId(id);
+                  if (id && applyPaperHex) {
+                    const prof = calibrationProfiles.find((p) => p.id === id);
+                    if (prof) updateParams({ paperHex: prof.paperHex });
+                  }
+                  ws.notify(
+                    id
+                      ? 'Activated scanned Neocolor II swatch calibration profile.'
+                      : 'Reverted to factory Neocolor II hex values.'
+                  );
+                }}
+                onSaveProfile={async (profile, activate, applyPaperHex) => {
+                  await saveCalibrationProfile(profile);
+                  const updated = await listCalibrationProfiles();
+                  setCalibrationProfiles(updated);
+                  if (activate) setActiveCalibrationId(profile.id);
+                  if (applyPaperHex) updateParams({ paperHex: profile.paperHex });
+                  ws.notify(
+                    `Saved & activated calibration "${profile.name}" (${Object.keys(profile.entries).length} sticks).`
+                  );
+                }}
+                onDeleteProfile={async (id) => {
+                  await deleteCalibrationProfile(id);
+                  const updated = await listCalibrationProfiles();
+                  setCalibrationProfiles(updated);
+                  if (activeCalibrationId === id) setActiveCalibrationId(null);
+                  ws.notify('Deleted calibration profile.');
+                }}
+                onNotify={ws.notify}
+              />
+            </Suspense>
+          )}
           {ws.isImageEditorOpen && (
             <Suspense fallback={null}>
               <ImageEditorDialog
