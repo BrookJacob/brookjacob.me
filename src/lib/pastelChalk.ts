@@ -183,6 +183,8 @@ export interface PastelChalkParams {
   impastoRelief: number;
   /** Oil pastel / pigment vibrancy boost (0.6..1.6). */
   vibrancy: number;
+  /** When true, render strokes using exact listed Neocolor II hex values without vibrancy, chalkiness, or oil-mode pigment tinting. */
+  trueStickColor: boolean;
   /** Maximum number of sticks pulled from the Caran d'Ache Neocolor II Box of 30 (4..30). */
   stickCount: number;
   /** Optional list of Neocolor II 3-digit codes excluded from the tin (e.g. ['009']). */
@@ -208,6 +210,7 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   chalkiness: 0.32,
   impastoRelief: 0.58,
   vibrancy: 1.12,
+  trueStickColor: false,
   stickCount: 30,
   disabledStickCodes: [],
   seed: 108,
@@ -485,7 +488,9 @@ function matchNeocolorStickBox(
   const stickMap = new Uint8Array(n);
   const secondStickMap = new Uint8Array(n);
   const secondStickProb = new Uint8Array(n);
-  const fullCounts = new Uint32Array(k);
+  const primaryCounts = new Uint32Array(k);
+  const secondaryCounts = new Uint32Array(k);
+  const weightedUsage = new Float64Array(k);
 
   for (let p = 0, j = 0; p < n; p++, j += 3) {
     const r = tunedRgb[j];
@@ -530,23 +535,34 @@ function matchNeocolorStickBox(
         const e2 = Math.sqrt(d2);
         const ratio = e1 / Math.max(1e-4, e1 + e2); // [0..0.5]
         mixProb = clamp((ratio - 0.16) * 1.15, 0, 0.42);
+        if (mixProb <= 0.01) mixProb = 0;
       }
       lutMix2[bin] = Math.round(mixProb * 255);
       lutComputed[bin] = 1;
     }
 
     const s1 = lutBest1[bin];
+    const s2 = lutBest2[bin];
+    const s2Prob = lutMix2[bin];
     stickMap[p] = s1;
-    secondStickMap[p] = lutBest2[bin];
-    secondStickProb[p] = lutMix2[bin];
-    fullCounts[s1]++;
+    secondStickMap[p] = s2;
+    secondStickProb[p] = s2Prob;
+    primaryCounts[s1]++;
+    if (s2Prob > 0 && s2 !== s1) {
+      const w2 = s2Prob / 255;
+      secondaryCounts[s2]++;
+      weightedUsage[s1] += 1 - w2;
+      weightedUsage[s2] += w2;
+    } else {
+      weightedUsage[s1] += 1;
+    }
   }
 
-  // Compact to only sticks actually used in this artwork (keeping index alignment exact)
-  const remap = new Uint8Array(k);
+  // Compact to only sticks actually used as primary or secondary broken-color layering sticks
+  const remap = new Int16Array(k).fill(-1);
   const sticks: PastelStickSwatch[] = [];
   for (let c = 0; c < k; c++) {
-    if (fullCounts[c] === 0 && sticks.length > 0) continue;
+    if (primaryCounts[c] === 0 && secondaryCounts[c] === 0) continue;
     const def = sortedDefs[c];
     const newIdx = sticks.length;
     remap[c] = newIdx;
@@ -558,21 +574,18 @@ function matchNeocolorStickBox(
       r: def.r,
       g: def.g,
       b: def.b,
-      coveragePct: n > 0 ? Math.round((fullCounts[c] / n) * 1000) / 10 : 0,
+      coveragePct: n > 0 ? Math.round((weightedUsage[c] / n) * 1000) / 10 : 0,
     });
   }
 
-  // If any unused sticks were skipped, remap stickMap and secondStickMap cleanly
+  // If any unused sticks were dropped, remap stickMap and secondStickMap cleanly
   if (sticks.length < k) {
-    // Fill remap for any skipped index to nearest kept stick (index 0 safe fallback)
-    for (let c = 0; c < k; c++) {
-      if (fullCounts[c] === 0) remap[c] = 0;
-    }
     for (let p = 0; p < n; p++) {
-      stickMap[p] = remap[stickMap[p]];
-      const s2Raw = secondStickMap[p];
-      if (fullCounts[s2Raw] > 0) {
-        secondStickMap[p] = remap[s2Raw];
+      const mapped1 = remap[stickMap[p]];
+      stickMap[p] = mapped1 >= 0 ? mapped1 : 0;
+      const mapped2 = remap[secondStickMap[p]];
+      if (secondStickProb[p] > 0 && mapped2 >= 0) {
+        secondStickMap[p] = mapped2;
       } else {
         secondStickMap[p] = stickMap[p];
         secondStickProb[p] = 0;
@@ -791,11 +804,13 @@ export function generatePastelChalk(
     }
   }
 
-  // Pre-compute rendered pigment RGB for each active Neocolor II stick so vibrancy & matte chalkiness
-  // visibly shape the deposited strokes while staying grounded in the selected Neocolor II sticks.
-  const stickRenderRgb: Array<[number, number, number]> = sticks.map((st) =>
-    tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
-  );
+  // Pre-compute rendered pigment RGB for each active Neocolor II stick.
+  // When trueStickColor is enabled, deposit exact listed hex RGB without medium/vibrancy/chalkiness tinting.
+  const stickRenderRgb: Array<[number, number, number]> = params.trueStickColor
+    ? sticks.map((st) => [st.r, st.g, st.b])
+    : sticks.map((st) =>
+        tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
+      );
 
   // Resolve pigment strictly from the Caran d'Ache Neocolor II Box of 30 sticks.
   // When a source hue sits between two real sticks, underpainting & scumble strokes
@@ -1327,8 +1342,8 @@ export function buildPastelRecipeNotes(
     `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm)`,
     `Strokes: ${params.strokeWidth}×${params.strokeLength} px | Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}%`,
     params.medium === 'oil-pastel'
-      ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%`
-      : `Soft Smudge: ${Math.round(params.smudgeAmount * 100)}% | Matte Chalkiness: ${Math.round(params.chalkiness * 100)}%`,
+      ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
+      : `Soft Smudge: ${Math.round(params.smudgeAmount * 100)}% | Matte Chalkiness: ${Math.round(params.chalkiness * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`,
     `Pigment Coverage: ${result.preflight.pigmentCoveragePct.toFixed(1)}% | Toned Paper Peek-Through: ${result.preflight.paperShowThroughPct.toFixed(1)}%`,
   ];
 
