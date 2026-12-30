@@ -299,7 +299,45 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       if (!payload || cancelled) return;
       try {
         if (payload.kind === 'linocut-project-zip') {
-          await loadProjectZipBytes(payload.bytes, payload.name);
+          const decoded = await decodeProjectZipBundle(payload.bytes, {
+            maxDimension: 1400,
+            requireReference: true,
+          });
+          if (sourceCanvasRef.current && decoded.referenceRgba) {
+            drawRgbaToCanvas(
+              sourceCanvasRef.current,
+              decoded.referenceRgba,
+              decoded.width,
+              decoded.height
+            );
+          }
+          setBundle({
+            name: decoded.manifest.name || payload.name,
+            width: decoded.width,
+            height: decoded.height,
+            rgba: decoded.referenceRgba!,
+            labels: decoded.labels,
+            manifest: decoded.manifest,
+          });
+          setActivePassIndex(0);
+          setSelectedTileId(null);
+          history.update(
+            (prev) => ({
+              ...prev,
+              config: {
+                ...prev.config,
+                mirrorHorizontal: decoded.manifest.isMirrored,
+                artworkWidthMm:
+                  typeof payload.physicalWidthIn === 'number' && payload.physicalWidthIn > 0
+                    ? Math.round(payload.physicalWidthIn * 25.4)
+                    : prev.config.artworkWidthMm,
+              },
+            }),
+            null
+          );
+          ws.notify(
+            `Loaded "${decoded.manifest.name}" (${decoded.manifest.passes.length} light-to-dark passes${decoded.manifest.isMirrored ? ', mirrored' : ''}).`
+          );
         } else {
           const copy = new Uint8Array(payload.bytes.byteLength);
           copy.set(payload.bytes);
