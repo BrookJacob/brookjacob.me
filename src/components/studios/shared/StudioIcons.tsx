@@ -47,6 +47,19 @@ export const IconBrush: FC<IconProps> = ({ className }) => (
   </svg>
 );
 
+export const IconSmudge: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 3a3 3 0 0 0-3 3v6.5L6.7 11a2 2 0 1 0-2.4 3.2L9 19a6 6 0 0 0 4.2 2h1.8a5 5 0 0 0 5-5v-4a2 2 0 0 0-4 0v-1a2 2 0 0 0-4 0V6a3 3 0 0 0-3-3Z" />
+  </svg>
+);
+
+export const IconWaterDrop: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 2.7 6.3 10.6a7 7 0 1 0 11.4 0L12 2.7Z" />
+    <path d="M9.5 14.5a2.8 2.8 0 0 0 2.8 2.8" />
+  </svg>
+);
+
 export const IconFill: FC<IconProps> = ({ className }) => (
   <svg {...base(className)}>
     <path d="m19 11-8-8-8.6 8.6a2 2 0 0 0 0 2.8l5.2 5.2c.8.8 2 .8 2.8 0L19 11Z" />
