@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   generateAquatintMezzotint,
   type AquatintMezzotintParams,
   type AquatintMezzotintResult,
 } from '../lib/aquatintMezzotint';
 import type {
+  AquatintProgressFrame,
   AquatintWorkerRequest,
   AquatintWorkerResponse,
 } from '../workers/aquatintMezzotint.worker';
+
+const HIGH_RES_PROXY_THRESHOLD = 1200;
+const PROXY_MAX_DIM = 960;
+const FULL_RES_ABORT_MS = 300;
 
 export function useAquatintMezzotintWorker(
   sourceCanvasRef: React.RefObject<HTMLCanvasElement | null>,
@@ -15,15 +20,20 @@ export function useAquatintMezzotintWorker(
   params: AquatintMezzotintParams
 ) {
   const [result, setResult] = useState<AquatintMezzotintResult | null>(null);
+  const [progress, setProgress] = useState<AquatintProgressFrame | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
   const busyRef = useRef(false);
+  const busyIsFullHighResRef = useRef(false);
+  const busyStartedAtRef = useRef(0);
   const pendingRef = useRef<(() => void) | null>(null);
+  const syncedImageKeyRef = useRef<string>('');
 
-  useEffect(() => {
-    if (typeof Worker === 'undefined') return;
+  const spawnWorker = useCallback((): Worker | null => {
+    if (typeof Worker === 'undefined') return null;
     const worker = new Worker(
       new URL('../workers/aquatintMezzotint.worker.ts', import.meta.url),
       { type: 'module' }
@@ -35,11 +45,25 @@ export function useAquatintMezzotintWorker(
     };
     worker.onmessage = (event: MessageEvent<AquatintWorkerResponse>) => {
       const msg = event.data;
+      if (msg.kind === 'progress') {
+        if (msg.requestId === reqIdRef.current) {
+          setProgress(msg.progress);
+        }
+        return;
+      }
+      if (msg.kind === 'proxy-done') {
+        busyRef.current = false;
+        busyIsFullHighResRef.current = false;
+        flushPending();
+        return;
+      }
       busyRef.current = false;
+      busyIsFullHighResRef.current = false;
       if (msg.requestId === reqIdRef.current) {
-        if (msg.error) {
+        setProgress(null);
+        if (msg.kind === 'error') {
           setError(msg.error);
-        } else if (msg.result) {
+        } else if (msg.kind === 'result') {
           setError(null);
           setResult(msg.result);
         }
@@ -49,18 +73,27 @@ export function useAquatintMezzotintWorker(
     };
     worker.onerror = (err) => {
       busyRef.current = false;
+      busyIsFullHighResRef.current = false;
+      setProgress(null);
       setIsProcessing(false);
       setError(err.message || 'Aquatint worker failed.');
       flushPending();
     };
+    syncedImageKeyRef.current = '';
     workerRef.current = worker;
+    return worker;
+  }, []);
+
+  useEffect(() => {
+    spawnWorker();
     return () => {
       pendingRef.current = null;
       busyRef.current = false;
-      worker.terminate();
+      busyIsFullHighResRef.current = false;
+      workerRef.current?.terminate();
       workerRef.current = null;
     };
-  }, []);
+  }, [spawnWorker]);
 
   // Only re-run plate etching / rocker simulation when plate geometry fields change.
   // Ink/paper hex, plate tone, wipe streaks, paper tooth, platemark, plate width, and mordant schedule update instantaneously on the main thread.
@@ -85,27 +118,48 @@ export function useAquatintMezzotintWorker(
     const canvas = sourceCanvasRef.current;
     if (!canvas || canvas.width === 0 || canvas.height === 0) return;
 
-    const dispatch = () => {
+    const isHighRes = Math.max(canvas.width, canvas.height) > HIGH_RES_PROXY_THRESHOLD;
+
+    const dispatch = (proxy: boolean) => {
       const c = sourceCanvasRef.current;
       if (!c || c.width === 0 || c.height === 0) return;
-      const ctx = c.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
-      const imgData = ctx.getImageData(0, 0, c.width, c.height);
       const reqId = ++reqIdRef.current;
       setIsProcessing(true);
 
-      if (workerRef.current) {
+      const worker = workerRef.current;
+      if (worker) {
+        const imgKey = `${imageVersion}|${c.width}x${c.height}`;
+        const needsPixels = syncedImageKeyRef.current !== imgKey;
+        let pixels: Uint8ClampedArray | undefined;
+        const transfers: Transferable[] = [];
+        if (needsPixels) {
+          const ctx = c.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          const imgData = ctx.getImageData(0, 0, c.width, c.height);
+          pixels = new Uint8ClampedArray(imgData.data);
+          transfers.push(pixels.buffer);
+          syncedImageKeyRef.current = imgKey;
+        }
+
         busyRef.current = true;
-        const pixels = new Uint8ClampedArray(imgData.data);
+        busyIsFullHighResRef.current = !proxy && isHighRes;
+        busyStartedAtRef.current = performance.now();
+
         const msg: AquatintWorkerRequest = {
           requestId: reqId,
+          imageVersion,
           width: c.width,
           height: c.height,
           pixels,
           params,
+          proxy,
+          proxyMaxDim: PROXY_MAX_DIM,
         };
-        workerRef.current.postMessage(msg, [pixels.buffer]);
-      } else {
+        worker.postMessage(msg, transfers);
+      } else if (!proxy) {
+        const ctx = c.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        const imgData = ctx.getImageData(0, 0, c.width, c.height);
         try {
           const res = generateAquatintMezzotint(imgData.data, c.width, c.height, params);
           setResult(res);
@@ -118,18 +172,41 @@ export function useAquatintMezzotintWorker(
       }
     };
 
-    const timer = window.setTimeout(() => {
-      if (workerRef.current && busyRef.current) {
-        pendingRef.current = dispatch;
+    const scheduleJob = (proxy: boolean) => {
+      const worker = workerRef.current;
+      if (worker && busyRef.current) {
+        if (
+          busyIsFullHighResRef.current &&
+          performance.now() - busyStartedAtRef.current > FULL_RES_ABORT_MS
+        ) {
+          worker.terminate();
+          busyRef.current = false;
+          busyIsFullHighResRef.current = false;
+          pendingRef.current = null;
+          spawnWorker();
+          dispatch(proxy);
+          return;
+        }
+        pendingRef.current = () => dispatch(proxy);
         setIsProcessing(true);
       } else {
-        dispatch();
+        dispatch(proxy);
       }
-    }, 25);
+    };
 
+    if (isHighRes && workerRef.current) {
+      const proxyTimer = window.setTimeout(() => scheduleJob(true), 25);
+      const fullTimer = window.setTimeout(() => scheduleJob(false), 200);
+      return () => {
+        window.clearTimeout(proxyTimer);
+        window.clearTimeout(fullTimer);
+      };
+    }
+
+    const timer = window.setTimeout(() => scheduleJob(false), 25);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceCanvasRef, imageVersion, plateKey]);
+  }, [sourceCanvasRef, imageVersion, plateKey, spawnWorker]);
 
-  return { result, isProcessing, error };
+  return { result, progress, isProcessing, error };
 }
