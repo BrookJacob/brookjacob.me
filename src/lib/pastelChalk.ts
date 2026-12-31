@@ -19,7 +19,7 @@
  *      scanned Dry & Wet swatch calibration profiles), optimal subset selection,
  *      and two-stick optical broken-color layering.
  */
-import { hexToRgb, rgbToLab } from './colorMath';
+import { hexToRgb, rgbToHex, rgbToLab } from './colorMath';
 import { boxBlurFloat } from './dspUtils';
 import {
   NEOCOLOR_II_30_SET,
@@ -31,15 +31,24 @@ import {
   NEOCOLOR_II_15_CODES,
   analyzeNeocolorShopping,
   describeLightfastness,
+  describeOpacity,
   formatLightfastnessStars,
   getDisabledCodesForSetSize,
   getNonArchivalStickCodes,
   type NeocolorLightfastness,
+  type NeocolorOpacityClass,
   type NeocolorSetCoverage,
   type NeocolorSetSize,
   type NeocolorShoppingReport,
   type NeocolorStickDefinition,
 } from './neocolorCatalog';
+import {
+  FAST_BANDS,
+  computePastelScatteringScale,
+  ks8ToSrgbBytes,
+  mixRgbSubtractiveFast,
+  rgbBytesToK8,
+} from './pastelMixing';
 
 export {
   NEOCOLOR_II_30_SET,
@@ -51,10 +60,12 @@ export {
   NEOCOLOR_II_15_CODES,
   analyzeNeocolorShopping,
   describeLightfastness,
+  describeOpacity,
   formatLightfastnessStars,
   getDisabledCodesForSetSize,
   getNonArchivalStickCodes,
   type NeocolorLightfastness,
+  type NeocolorOpacityClass,
   type NeocolorSetCoverage,
   type NeocolorSetSize,
   type NeocolorShoppingReport,
@@ -172,8 +183,32 @@ export interface PastelStickSwatch {
   /** True when RGB/Lab came from a user-scanned swatch calibration profile. */
   isCalibrated: boolean;
   lightfastness: NeocolorLightfastness;
+  opacity: NeocolorOpacityClass;
+  opacityFactor: number;
+  tintStrength: number;
   minSetSize: NeocolorSetSize;
   coveragePct: number;
+}
+
+/** Summary of a 2-stick Kubelka-Munk color mix used across the artwork. */
+export interface PastelMixRecipeSummary {
+  primaryCode: string;
+  primaryName: string;
+  primaryHex: string;
+  secondaryCode: string;
+  secondaryName: string;
+  secondaryHex: string;
+  /** Physical stick proportion of primary stick (0..1). */
+  primaryRatio: number;
+  /** Physical stick proportion of secondary stick (0..1). */
+  secondaryRatio: number;
+  /** Predicted Kubelka-Munk mixed hex color. */
+  mixedHex: string;
+  mixedRgb: readonly [number, number, number];
+  /** Percentage of total artwork pixels using this 2-stick mix. */
+  coveragePct: number;
+  /** Practical physical mixing cue (e.g., tinting strength dominance). */
+  note?: string;
 }
 
 export interface PastelChalkParams {
@@ -218,6 +253,12 @@ export interface PastelChalkParams {
   vibrancy: number;
   /** When true, render strokes using exact listed (or calibrated) Neocolor II hex values without medium/vibrancy/chalkiness tinting. */
   trueStickColor: boolean;
+  /** Enable physically-based Kubelka-Munk subtractive mixing across overlapping strokes, smudging, and wet washes (default true). */
+  subtractiveMixing?: boolean;
+  /** Expand the enabled tin with deliberate 2-stick Kubelka-Munk color mixes to reach intermediate hues (default true). */
+  allowStickMixes?: boolean;
+  /** Balance between airy optical broken-color layering (0) and physically blended/burnished 2-stick mixes (1). Default 0.6. */
+  mixBlendStrength?: number;
   /** Maximum number of sticks pulled from the Caran d'Ache Neocolor II Box of 30 (4..30). */
   stickCount: number;
   /** Optional list of Neocolor II 3-digit codes excluded from the tin (e.g. ['009']). */
@@ -253,6 +294,9 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   waterLoad: 0.55,
   vibrancy: 1.08,
   trueStickColor: false,
+  subtractiveMixing: true,
+  allowStickMixes: true,
+  mixBlendStrength: 0.6,
   stickCount: 30,
   disabledStickCodes: [],
   seed: 108,
@@ -395,7 +439,35 @@ export interface PastelChalkResult {
   stickMap: Uint8Array;
   /** Extracted pastel stick palette sorted from darkest to lightest. */
   sticks: PastelStickSwatch[];
+  /** Top 2-stick Kubelka-Munk mixes discovered for the enabled tin (sorted by coverage). */
+  mixRecipes: PastelMixRecipeSummary[];
+  /** Finish parameters used to render `compositeRgba` so callers can skip redundant re-compositing. */
+  compositedWith?: {
+    paperHex: string;
+    toothStrength: number;
+    impastoRelief: number;
+  };
   preflight: PastelPreflight;
+}
+
+const TRIG_LUT_SIZE = 1024;
+const TRIG_LUT_MASK = TRIG_LUT_SIZE - 1;
+const TWO_PI = Math.PI * 2;
+const RAD_TO_LUT = TRIG_LUT_SIZE / TWO_PI;
+const SIN_LUT = new Float32Array(TRIG_LUT_SIZE);
+const COS_LUT = new Float32Array(TRIG_LUT_SIZE);
+for (let i = 0; i < TRIG_LUT_SIZE; i++) {
+  const ang = (i * TWO_PI) / TRIG_LUT_SIZE;
+  SIN_LUT[i] = Math.sin(ang);
+  COS_LUT[i] = Math.cos(ang);
+}
+
+function fastSin(rad: number): number {
+  return SIN_LUT[(Math.floor(rad * RAD_TO_LUT) & TRIG_LUT_MASK)];
+}
+
+function fastCos(rad: number): number {
+  return COS_LUT[(Math.floor(rad * RAD_TO_LUT) & TRIG_LUT_MASK)];
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -597,6 +669,9 @@ interface ResolvedStickEntry {
   lab: readonly [number, number, number];
   isCalibrated: boolean;
   lightfastness: NeocolorLightfastness;
+  opacity: NeocolorOpacityClass;
+  opacityFactor: number;
+  tintStrength: number;
   minSetSize: NeocolorSetSize;
 }
 
@@ -622,6 +697,9 @@ export function resolveStickCatalogEntry(
       lab: def.lab,
       isCalibrated: false,
       lightfastness: def.lightfastness,
+      opacity: def.opacity,
+      opacityFactor: def.opacityFactor,
+      tintStrength: def.tintStrength,
       minSetSize: def.minSetSize,
     };
   }
@@ -652,8 +730,119 @@ export function resolveStickCatalogEntry(
     lab: matchLab,
     isCalibrated: true,
     lightfastness: def.lightfastness,
+    opacity: def.opacity,
+    opacityFactor: def.opacityFactor,
+    tintStrength: def.tintStrength,
     minSetSize: def.minSetSize,
   };
+}
+
+interface VirtualMixEntry {
+  /** Index of primary (higher-ratio) stick in `sortedDefs`. */
+  primary: number;
+  /** Index of secondary (lower-ratio) stick in `sortedDefs`. */
+  secondary: number;
+  /** Physical ratio of secondary stick in (0..0.5]. */
+  secondaryRatio: number;
+  L: number;
+  a: number;
+  b: number;
+  r: number;
+  g: number;
+  bRgb: number;
+}
+
+const VIRTUAL_MIX_CACHE_MAX = 16;
+const virtualMixCache = new Map<string, VirtualMixEntry[]>();
+
+function getOrBuildVirtualMixes(
+  sortedDefs: ReadonlyArray<ResolvedStickEntry>,
+  medium: PastelMedium
+): VirtualMixEntry[] {
+  const k = sortedDefs.length;
+  if (k <= 1) return [];
+  let key = `${medium}|`;
+  for (let i = 0; i < k; i++) {
+    const d = sortedDefs[i];
+    key += `${d.code}:${d.r},${d.g},${d.b};`;
+  }
+  const cached = virtualMixCache.get(key);
+  if (cached) return cached;
+
+  const virtualMixes: VirtualMixEntry[] = [];
+  const stickS = sortedDefs.map((d) =>
+    computePastelScatteringScale(d.opacityFactor, medium, false)
+  );
+  for (let i = 0; i < k; i++) {
+    const dA = sortedDefs[i];
+    for (let j = i + 1; j < k; j++) {
+      const dB = sortedDefs[j];
+      // Include fine 12% step when one pigment has much stronger tinting power (e.g. Yellow + Prussian Blue)
+      const tintRatio =
+        Math.max(dA.tintStrength, dB.tintStrength) /
+        Math.max(0.1, Math.min(dA.tintStrength, dB.tintStrength));
+      const bRatios = tintRatio >= 1.6 ? [0.12, 0.25, 0.5, 0.75, 0.88] : [0.25, 0.5, 0.75];
+
+      for (const rB of bRatios) {
+        const [mr, mg, mb] = mixRgbSubtractiveFast(
+          dA.r,
+          dA.g,
+          dA.b,
+          dB.r,
+          dB.g,
+          dB.b,
+          rB,
+          dA.tintStrength,
+          dB.tintStrength,
+          stickS[i],
+          stickS[j]
+        );
+        const [mL, mA, mB] = rgbToLab(mr, mg, mb);
+        // Skip mixes barely distinguishable from either parent stick
+        const distA =
+          (mL - dA.lab[0]) ** 2 + (mA - dA.lab[1]) ** 2 + (mB - dA.lab[2]) ** 2;
+        const distB =
+          (mL - dB.lab[0]) ** 2 + (mA - dB.lab[1]) ** 2 + (mB - dB.lab[2]) ** 2;
+        if (distA < 25 || distB < 25) continue;
+
+        if (rB <= 0.5) {
+          virtualMixes.push({
+            primary: i,
+            secondary: j,
+            secondaryRatio: rB,
+            L: mL,
+            a: mA,
+            b: mB,
+            r: mr,
+            g: mg,
+            bRgb: mb,
+          });
+        } else {
+          virtualMixes.push({
+            primary: j,
+            secondary: i,
+            secondaryRatio: 1 - rB,
+            L: mL,
+            a: mA,
+            b: mB,
+            r: mr,
+            g: mg,
+            bRgb: mb,
+          });
+        }
+      }
+    }
+  }
+
+  // Sort by L* ascending so nearest-neighbor LUT search can branch-and-bound outward from L
+  virtualMixes.sort((a, b) => a.L - b.L);
+
+  if (virtualMixCache.size >= VIRTUAL_MIX_CACHE_MAX) {
+    const oldest = virtualMixCache.keys().next().value;
+    if (oldest !== undefined) virtualMixCache.delete(oldest);
+  }
+  virtualMixCache.set(key, virtualMixes);
+  return virtualMixes;
 }
 
 /**
@@ -661,7 +850,20 @@ export function resolveStickCatalogEntry(
  * in perceptual CIELAB space (honoring any active scanned swatch calibration).
  * When `stickCount < eligible.length`, uses greedy CIELAB perceptual error
  * reduction (k-medoids) to pull the optimal real sticks from the tin.
+ * When `allowStickMixes` is true, expands the enabled sticks with pairwise
+ * Kubelka-Munk subtractive 2-stick blends (accounting for tint strength & opacity)
+ * so limited tins can hit secondary & muted hues accurately.
  */
+interface StickMatchStageResult {
+  sticks: PastelStickSwatch[];
+  stickMap: Uint8Array;
+  secondStickMap: Uint8Array;
+  secondStickProb: Uint8Array;
+  isKmMixMap: Uint8Array;
+  tunedRgb: Float32Array;
+  mixRecipes: PastelMixRecipeSummary[];
+}
+
 function matchNeocolorStickBox(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -672,14 +874,9 @@ function matchNeocolorStickBox(
   vibrancy: number,
   chalkiness: number,
   waterWash: number,
-  calibratedPalette?: Record<string, CalibratedStickSwatch>
-): {
-  sticks: PastelStickSwatch[];
-  stickMap: Uint8Array;
-  secondStickMap: Uint8Array;
-  secondStickProb: Uint8Array;
-  tunedRgb: Float32Array;
-} {
+  calibratedPalette?: Record<string, CalibratedStickSwatch>,
+  allowStickMixes = true
+): StickMatchStageResult {
   const n = width * height;
   const disabledSet = new Set(disabledStickCodes);
   const effectiveWash = medium === 'oil-pastel' ? 0 : waterWash;
@@ -765,18 +962,26 @@ function matchNeocolorStickBox(
   const sortedDefs = [...activeDefs].sort((a, b) => a.lab[0] - b.lab[0]);
   const k = sortedDefs.length;
 
+  // Build (or reuse cached L*-sorted) virtual 2-stick Kubelka-Munk palette from the active sticks
+  const virtualMixes: VirtualMixEntry[] =
+    allowStickMixes && k > 1 ? getOrBuildVirtualMixes(sortedDefs, medium) : [];
+
   // Build 5-bit (32x32x32) exact CIELAB lookup table for O(1) per-pixel 1st & 2nd stick lookup
   const lutBest1 = new Uint8Array(32768);
   const lutBest2 = new Uint8Array(32768);
   const lutMix2 = new Uint8Array(32768);
+  const lutIsKmMix = new Uint8Array(32768);
+  const lutMixIdx = new Int32Array(32768).fill(-1);
   const lutComputed = new Uint8Array(32768);
 
   const stickMap = new Uint8Array(n);
   const secondStickMap = new Uint8Array(n);
   const secondStickProb = new Uint8Array(n);
+  const isKmMixMap = new Uint8Array(n);
   const primaryCounts = new Uint32Array(k);
   const secondaryCounts = new Uint32Array(k);
   const weightedUsage = new Float64Array(k);
+  const virtualMixCounts = new Uint32Array(virtualMixes.length);
 
   for (let p = 0, j = 0; p < n; p++, j += 3) {
     const r = tunedRgb[j];
@@ -811,29 +1016,91 @@ function matchNeocolorStickBox(
         }
       }
 
-      lutBest1[bin] = b1;
-      lutBest2[bin] = k > 1 ? b2 : b1;
-
-      // Optical broken-color layering probability when color sits between two Neocolor II sticks
-      let mixProb = 0;
-      if (k > 1 && d1 > 28 && d2 < Infinity) {
-        const e1 = Math.sqrt(d1);
-        const e2 = Math.sqrt(d2);
-        const ratio = e1 / Math.max(1e-4, e1 + e2); // [0..0.5]
-        mixProb = clamp((ratio - 0.16) * 1.15, 0, 0.42);
-        if (mixProb <= 0.01) mixProb = 0;
+      // Check whether a 2-stick Kubelka-Munk mix beats the closest pure stick significantly.
+      // Because `virtualMixes` is sorted by L*, binary-search to L and branch-and-bound outward.
+      let bestMixIdx = -1;
+      let bestMixDist = d1 - 14;
+      const vmLen = virtualMixes.length;
+      if (vmLen > 0 && d1 > 20 && bestMixDist > 0) {
+        let lo = 0;
+        let hi = vmLen - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (virtualMixes[mid].L < L) lo = mid + 1;
+          else hi = mid;
+        }
+        // Scan upward from lo
+        for (let m = lo; m < vmLen; m++) {
+          const vm = virtualMixes[m];
+          const dL = vm.L - L;
+          const dL2 = dL * dL;
+          if (dL2 >= bestMixDist) break;
+          const da = a - vm.a;
+          const db = bl - vm.b;
+          const dm = dL2 + da * da + db * db;
+          if (dm < bestMixDist) {
+            bestMixDist = dm;
+            bestMixIdx = m;
+          }
+        }
+        // Scan downward from lo - 1
+        for (let m = lo - 1; m >= 0; m--) {
+          const vm = virtualMixes[m];
+          const dL = L - vm.L;
+          const dL2 = dL * dL;
+          if (dL2 >= bestMixDist) break;
+          const da = a - vm.a;
+          const db = bl - vm.b;
+          const dm = dL2 + da * da + db * db;
+          if (dm < bestMixDist) {
+            bestMixDist = dm;
+            bestMixIdx = m;
+          }
+        }
       }
-      lutMix2[bin] = Math.round(mixProb * 255);
+
+      if (bestMixIdx >= 0) {
+        const vm = virtualMixes[bestMixIdx];
+        lutBest1[bin] = vm.primary;
+        lutBest2[bin] = vm.secondary;
+        lutMix2[bin] = Math.round(vm.secondaryRatio * 255);
+        lutIsKmMix[bin] = 1;
+        lutMixIdx[bin] = bestMixIdx;
+      } else {
+        lutBest1[bin] = b1;
+        lutBest2[bin] = k > 1 ? b2 : b1;
+        lutIsKmMix[bin] = 0;
+        lutMixIdx[bin] = -1;
+
+        // Subtle optical broken-color layering when color sits between two Neocolor II sticks
+        let mixProb = 0;
+        if (k > 1 && d1 > 28 && d2 < Infinity) {
+          const e1 = Math.sqrt(d1);
+          const e2 = Math.sqrt(d2);
+          const ratio = e1 / Math.max(1e-4, e1 + e2); // [0..0.5]
+          mixProb = clamp((ratio - 0.16) * 1.15, 0, 0.42);
+          if (mixProb <= 0.01) mixProb = 0;
+        }
+        lutMix2[bin] = Math.round(mixProb * 255);
+      }
+
       lutComputed[bin] = 1;
     }
 
     const s1 = lutBest1[bin];
     const s2 = lutBest2[bin];
     const s2Prob = lutMix2[bin];
+    const kmFlag = lutIsKmMix[bin];
     stickMap[p] = s1;
     secondStickMap[p] = s2;
     secondStickProb[p] = s2Prob;
+    isKmMixMap[p] = kmFlag;
     primaryCounts[s1]++;
+
+    if (kmFlag && lutMixIdx[bin] >= 0) {
+      virtualMixCounts[lutMixIdx[bin]]++;
+    }
+
     if (s2Prob > 0 && s2 !== s1) {
       const w2 = s2Prob / 255;
       secondaryCounts[s2]++;
@@ -844,7 +1111,7 @@ function matchNeocolorStickBox(
     }
   }
 
-  // Compact to only sticks actually used as primary or secondary broken-color layering sticks
+  // Compact to only sticks actually used as primary or secondary mixing sticks
   const remap = new Int16Array(k).fill(-1);
   const sticks: PastelStickSwatch[] = [];
   for (let c = 0; c < k; c++) {
@@ -865,6 +1132,9 @@ function matchNeocolorStickBox(
       wetB: def.wetB,
       isCalibrated: def.isCalibrated,
       lightfastness: def.lightfastness,
+      opacity: def.opacity,
+      opacityFactor: def.opacityFactor,
+      tintStrength: def.tintStrength,
       minSetSize: def.minSetSize,
       coveragePct: n > 0 ? Math.round((weightedUsage[c] / n) * 1000) / 10 : 0,
     });
@@ -881,24 +1151,71 @@ function matchNeocolorStickBox(
       } else {
         secondStickMap[p] = stickMap[p];
         secondStickProb[p] = 0;
+        isKmMixMap[p] = 0;
       }
     }
   }
 
-  return { sticks, stickMap, secondStickMap, secondStickProb, tunedRgb };
+  // Aggregate top 2-stick Kubelka-Munk mix recipes for UI & printable notes
+  const mixRecipes: PastelMixRecipeSummary[] = [];
+  if (virtualMixes.length > 0 && n > 0) {
+    const usedMixes: Array<{ vm: VirtualMixEntry; count: number }> = [];
+    for (let m = 0; m < virtualMixes.length; m++) {
+      if (virtualMixCounts[m] > 0) {
+        usedMixes.push({ vm: virtualMixes[m], count: virtualMixCounts[m] });
+      }
+    }
+    usedMixes.sort((a, b) => b.count - a.count);
+
+    for (const item of usedMixes) {
+      const pct = Math.round((item.count / n) * 1000) / 10;
+      if (pct < 0.5 && mixRecipes.length >= 3) break;
+      const d1 = sortedDefs[item.vm.primary];
+      const d2 = sortedDefs[item.vm.secondary];
+      const secRatio = Math.round(item.vm.secondaryRatio * 100) / 100;
+      const priRatio = Math.round((1 - secRatio) * 100) / 100;
+
+      let note: string | undefined;
+      if (d2.tintStrength / Math.max(0.1, d1.tintStrength) >= 1.6) {
+        note = `Touch in ${d2.code} ${d2.name} lightly (strong tinting power).`;
+      } else if (d1.tintStrength / Math.max(0.1, d2.tintStrength) >= 1.6) {
+        note = `Lay ${d2.code} ${d2.name} first, then glaze ${d1.code} ${d1.name} softly.`;
+      }
+
+      mixRecipes.push({
+        primaryCode: d1.code,
+        primaryName: d1.name,
+        primaryHex: d1.hex,
+        secondaryCode: d2.code,
+        secondaryName: d2.name,
+        secondaryHex: d2.hex,
+        primaryRatio: priRatio,
+        secondaryRatio: secRatio,
+        mixedHex: rgbToHex(item.vm.r, item.vm.g, item.vm.bRgb),
+        mixedRgb: [item.vm.r, item.vm.g, item.vm.bRgb],
+        coveragePct: pct,
+        note,
+      });
+      if (mixRecipes.length >= 10) break;
+    }
+  }
+
+  return { sticks, stickMap, secondStickMap, secondStickProb, isKmMixMap, tunedRgb, mixRecipes };
 }
 
-/**
- * Compute contour-tangent stroke orientation field via smoothed 2×2 structure tensor.
- * Blends local contour tangent with `strokeAngleDeg` according to `contourFollow`.
- */
-function computeStrokeFlowField(
+interface StructureTensorStageResult {
+  sxx: Float32Array;
+  sxy: Float32Array;
+  syy: Float32Array;
+  gradMag: Float32Array;
+}
+
+/** Compute smoothed 2×2 luminance structure tensor (independent of contourFollow / strokeAngleDeg). */
+function computeStructureTensor(
   tunedRgb: Float32Array,
   width: number,
-  height: number,
-  contourFollow: number,
-  strokeAngleDeg: number
-): { tx: Float32Array; ty: Float32Array; gradMag: Float32Array; flowAngle: Float32Array } {
+  height: number
+): StructureTensorStageResult {
   const n = width * height;
   const luma = new Float32Array(n);
   for (let p = 0, j = 0; p < n; p++, j += 3) {
@@ -939,7 +1256,20 @@ function computeStrokeFlowField(
   const sxx = boxBlurFloat(jxx, width, height, 4);
   const sxy = boxBlurFloat(jxy, width, height, 4);
   const syy = boxBlurFloat(jyy, width, height, 4);
+  return { sxx, sxy, syy, gradMag };
+}
 
+/**
+ * Resolve contour-tangent stroke orientation field from a precomputed 2×2 structure tensor.
+ * Blends local contour tangent with `strokeAngleDeg` according to `contourFollow`.
+ */
+function resolveStrokeFlowField(
+  tensor: StructureTensorStageResult,
+  n: number,
+  contourFollow: number,
+  strokeAngleDeg: number
+): { tx: Float32Array; ty: Float32Array; gradMag: Float32Array; flowAngle: Float32Array } {
+  const { sxx, sxy, syy, gradMag } = tensor;
   const tx = new Float32Array(n);
   const ty = new Float32Array(n);
   const flowAngle = new Float32Array(n);
@@ -1000,9 +1330,17 @@ export interface WetBrushSimInput {
   bounds?: { x0: number; y0: number; x1: number; y1: number };
   /** Optional per-pixel freshly applied water impulse (defaults to `waterMap`). */
   impulseWater?: Float32Array;
+  /** Optional local-bounds freshly applied water impulse (length = bw * bh matching `bounds`). */
+  impulseLocal?: Float32Array;
   /** Optional per-pixel target wet RGB (from calibrated wet swatches). */
   wetColorHintRgb?: Uint8ClampedArray;
+  /** Use Kubelka-Munk subtractive pigment advection & mixing in wet wash (default true). */
+  subtractiveMixing?: boolean;
+  /** Optional callback fired after pigment dissolution (before capillary flow advection). */
+  onDissolved?: () => void;
 }
+
+const HIGH_RES_WET_PROXY_THRESHOLD = 1600;
 
 /**
  * Physical wet-brush dissolution, valley-seeking capillary flow, and drying backrun edge darkening.
@@ -1024,6 +1362,7 @@ export function applyWetBrushSimulation(input: WetBrushSimInput): void {
     medium,
     bounds,
     impulseWater,
+    impulseLocal,
     wetColorHintRgb,
   } = input;
 
@@ -1031,6 +1370,8 @@ export function applyWetBrushSimulation(input: WetBrushSimInput): void {
 
   const waterLoad = clamp(input.waterLoad, 0.05, 1.0);
   const solubility = getMediumSolubility(medium);
+  const useSubtractive = input.subtractiveMixing !== false;
+  const wetS = computePastelScatteringScale(0.74, medium, true);
 
   const x0 = clamp(Math.floor(bounds?.x0 ?? 0), 0, width - 1);
   const y0 = clamp(Math.floor(bounds?.y0 ?? 0), 0, height - 1);
@@ -1039,14 +1380,22 @@ export function applyWetBrushSimulation(input: WetBrushSimInput): void {
   const bw = x1 - x0 + 1;
   const bh = y1 - y0 + 1;
   const bn = bw * bh;
+  const useLocalImpulse = Boolean(impulseLocal && impulseLocal.length === bn);
 
   // Step 1: Dissolve dry pigment into the wet wash buffer where water is present
   let anyWet = false;
-  for (let y = y0; y <= y1; y++) {
+  for (let ly = 0; ly < bh; ly++) {
+    const y = y0 + ly;
     const row = y * width;
-    for (let x = x0; x <= x1; x++) {
+    const lRow = ly * bw;
+    for (let lx = 0; lx < bw; lx++) {
+      const x = x0 + lx;
       const p = row + x;
-      const wApplied = impulseWater ? impulseWater[p] : waterMap[p];
+      const wApplied = useLocalImpulse
+        ? impulseLocal![lRow + lx]
+        : impulseWater
+          ? impulseWater[p]
+          : waterMap[p];
       if (wApplied <= 0.004) {
         if (waterMap[p] > 0.015 && wetDeposit[p] > 0.005) anyWet = true;
         continue;
@@ -1082,9 +1431,28 @@ export function applyWetBrushSimulation(input: WetBrushSimInput): void {
         const nextW = prevW + lifted;
         if (nextW > 1e-5) {
           const t = lifted / nextW;
-          wetPigmentRgb[j] = clamp(Math.round(wetPigmentRgb[j] * (1 - t) + wr * t), 0, 255);
-          wetPigmentRgb[j + 1] = clamp(Math.round(wetPigmentRgb[j + 1] * (1 - t) + wg * t), 0, 255);
-          wetPigmentRgb[j + 2] = clamp(Math.round(wetPigmentRgb[j + 2] * (1 - t) + wb * t), 0, 255);
+          if (useSubtractive && prevW > 0.002) {
+            const [mr, mg, mb] = mixRgbSubtractiveFast(
+              wetPigmentRgb[j],
+              wetPigmentRgb[j + 1],
+              wetPigmentRgb[j + 2],
+              wr,
+              wg,
+              wb,
+              t,
+              1.0,
+              1.0,
+              wetS,
+              wetS
+            );
+            wetPigmentRgb[j] = mr;
+            wetPigmentRgb[j + 1] = mg;
+            wetPigmentRgb[j + 2] = mb;
+          } else {
+            wetPigmentRgb[j] = clamp(Math.round(wetPigmentRgb[j] * (1 - t) + wr * t), 0, 255);
+            wetPigmentRgb[j + 1] = clamp(Math.round(wetPigmentRgb[j + 1] * (1 - t) + wg * t), 0, 255);
+            wetPigmentRgb[j + 2] = clamp(Math.round(wetPigmentRgb[j + 2] * (1 - t) + wb * t), 0, 255);
+          }
         }
         wetDeposit[p] = clamp(nextW, 0, 1.35);
       }
@@ -1093,171 +1461,585 @@ export function applyWetBrushSimulation(input: WetBrushSimInput): void {
 
   if (!anyWet) return;
 
-  // Step 2: Iterative valley-seeking capillary flow & pigment pooling in local scratch buffers
-  const locMass = new Float32Array(bn);
-  const locR = new Float32Array(bn);
-  const locG = new Float32Array(bn);
-  const locB = new Float32Array(bn);
-  const locWater = new Float32Array(bn);
+  // Step 2: Iterative valley-seeking capillary flow & pigment pooling in local scratch buffers.
+  // For very high-res regions (> 1600px), run capillary diffusion on a 1/2-res grid (4× less RAM
+  // and ~5× faster) and bilinearly upsample back to full res before full-res edge-ring calculation.
+  input.onDissolved?.();
+  const useHalfRes = Math.max(bw, bh) > HIGH_RES_WET_PROXY_THRESHOLD;
+  const sw = useHalfRes ? Math.ceil(bw / 2) : bw;
+  const sh = useHalfRes ? Math.ceil(bh / 2) : bh;
+  const sn = sw * sh;
 
-  const nextMass = new Float32Array(bn);
-  const nextR = new Float32Array(bn);
-  const nextG = new Float32Array(bn);
-  const nextB = new Float32Array(bn);
-  const nextWater = new Float32Array(bn);
+  let curMass = new Float32Array(sn);
+  let curWater = new Float32Array(sn);
+  let nxtMass = new Float32Array(sn);
+  let nxtWater = new Float32Array(sn);
+  const simPaper = useHalfRes ? new Float32Array(sn) : null;
 
-  for (let ly = 0; ly < bh; ly++) {
-    const gy = y0 + ly;
-    for (let lx = 0; lx < bw; lx++) {
-      const gx = x0 + lx;
-      const gp = gy * width + gx;
-      const lp = ly * bw + lx;
-      const m = wetDeposit[gp];
-      locMass[lp] = m;
-      locWater[lp] = waterMap[gp];
-      const gj = gp * 3;
-      locR[lp] = wetPigmentRgb[gj] * m;
-      locG[lp] = wetPigmentRgb[gj + 1] * m;
-      locB[lp] = wetPigmentRgb[gj + 2] * m;
-    }
-  }
-
-  const iters = Math.round(3 + waterLoad * 7);
+  const fullIters = Math.round(3 + waterLoad * 7);
+  const iters = useHalfRes ? Math.max(2, Math.round(fullIters * 0.65)) : fullIters;
   const flowBaseRate = 0.2 + waterLoad * 0.34;
   const valleyGain = 3.4 + waterLoad * 1.6;
   const capillaryBleed = 0.14 * waterLoad;
 
-  for (let iter = 0; iter < iters; iter++) {
-    nextMass.fill(0);
-    nextR.fill(0);
-    nextG.fill(0);
-    nextB.fill(0);
-    nextWater.fill(0);
+  if (useSubtractive) {
+    // 8-band Kubelka-Munk K/S capillary advection: yellow & blue washes flowing into the same valley mix to green
+    let curK = new Float32Array(sn * FAST_BANDS);
+    let nxtK = new Float32Array(sn * FAST_BANDS);
+    const scratchK = new Float32Array(FAST_BANDS);
 
-    for (let ly = 0; ly < bh; ly++) {
-      const gy = y0 + ly;
-      const lRow = ly * bw;
-      const gRow = gy * width;
-
-      for (let lx = 0; lx < bw; lx++) {
-        const lp = lRow + lx;
-        const m = locMass[lp];
-        const w = locWater[lp];
-
-        if (w <= 0.012) {
-          nextMass[lp] += m;
-          nextR[lp] += locR[lp];
-          nextG[lp] += locG[lp];
-          nextB[lp] += locB[lp];
-          nextWater[lp] += w;
-          continue;
+    if (useHalfRes && simPaper) {
+      for (let sy = 0; sy < sh; sy++) {
+        const ly0 = sy * 2;
+        const ly1 = Math.min(bh - 1, ly0 + 1);
+        const sRow = sy * sw;
+        for (let sx = 0; sx < sw; sx++) {
+          const lx0 = sx * 2;
+          const lx1 = Math.min(bw - 1, lx0 + 1);
+          const sp = sRow + sx;
+          let sumM = 0;
+          let sumW = 0;
+          let sumP = 0;
+          let cnt = 0;
+          const kOff = sp * FAST_BANDS;
+          for (let ly = ly0; ly <= ly1; ly++) {
+            const gRow = (y0 + ly) * width;
+            for (let lx = lx0; lx <= lx1; lx++) {
+              const gp = gRow + x0 + lx;
+              const m = wetDeposit[gp];
+              sumM += m;
+              sumW += waterMap[gp];
+              sumP += paperHeight[gp];
+              cnt++;
+              if (m > 1e-4) {
+                const gj = gp * 3;
+                rgbBytesToK8(wetPigmentRgb[gj], wetPigmentRgb[gj + 1], wetPigmentRgb[gj + 2], wetS, scratchK, 0);
+                for (let b = 0; b < FAST_BANDS; b++) {
+                  curK[kOff + b] += scratchK[b] * m;
+                }
+              }
+            }
+          }
+          const invCnt = 1 / cnt;
+          curMass[sp] = sumM * invCnt;
+          curWater[sp] = sumW * invCnt;
+          simPaper[sp] = sumP * invCnt;
+          for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] *= invCnt;
         }
-
-        const ph = paperHeight[gRow + x0 + lx];
-        // Gather 4-neighbor valley-biased weights
-        let wL = 0;
-        let wR = 0;
-        let wU = 0;
-        let wD = 0;
-
-        if (lx > 0) {
-          const nbW = locWater[lp - 1];
-          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
-          if (damp > 0) {
-            const dh = ph - paperHeight[gRow + x0 + lx - 1];
-            wL = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+      }
+    } else {
+      for (let ly = 0; ly < bh; ly++) {
+        const gRow = (y0 + ly) * width;
+        const lRow = ly * bw;
+        for (let lx = 0; lx < bw; lx++) {
+          const gp = gRow + x0 + lx;
+          const lp = lRow + lx;
+          const m = wetDeposit[gp];
+          curMass[lp] = m;
+          curWater[lp] = waterMap[gp];
+          if (m > 1e-4) {
+            const gj = gp * 3;
+            rgbBytesToK8(wetPigmentRgb[gj], wetPigmentRgb[gj + 1], wetPigmentRgb[gj + 2], wetS, scratchK, 0);
+            const kOff = lp * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) {
+              curK[kOff + b] = scratchK[b] * m;
+            }
           }
         }
-        if (lx + 1 < bw) {
-          const nbW = locWater[lp + 1];
-          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
-          if (damp > 0) {
-            const dh = ph - paperHeight[gRow + x0 + lx + 1];
-            wR = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
-          }
-        }
-        if (ly > 0) {
-          const nbW = locWater[lp - bw];
-          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
-          if (damp > 0) {
-            const dh = ph - paperHeight[gRow - width + x0 + lx];
-            wU = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
-          }
-        }
-        if (ly + 1 < bh) {
-          const nbW = locWater[lp + bw];
-          const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
-          if (damp > 0) {
-            const dh = ph - paperHeight[gRow + width + x0 + lx];
-            wD = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
-          }
-        }
-
-        const sumW = wL + wR + wU + wD;
-        if (sumW <= 1e-6) {
-          nextMass[lp] += m;
-          nextR[lp] += locR[lp];
-          nextG[lp] += locG[lp];
-          nextB[lp] += locB[lp];
-          nextWater[lp] += w;
-          continue;
-        }
-
-        // Peaks drain faster than deep valleys so pigment settles in paper grooves
-        const valleyRetention = 0.58 + 0.42 * ph;
-        const outFrac = clamp(flowBaseRate * w * valleyRetention, 0, 0.62);
-        const keepFrac = 1 - outFrac;
-
-        nextMass[lp] += m * keepFrac;
-        nextR[lp] += locR[lp] * keepFrac;
-        nextG[lp] += locG[lp] * keepFrac;
-        nextB[lp] += locB[lp] * keepFrac;
-
-        const waterOutFrac = outFrac * 0.35;
-        nextWater[lp] += w * (1 - waterOutFrac);
-
-        const invSum = 1 / sumW;
-        const send = (nbIdx: number, weight: number) => {
-          if (weight <= 0) return;
-          const share = weight * invSum;
-          const f = outFrac * share;
-          nextMass[nbIdx] += m * f;
-          nextR[nbIdx] += locR[lp] * f;
-          nextG[nbIdx] += locG[lp] * f;
-          nextB[nbIdx] += locB[lp] * f;
-          nextWater[nbIdx] += w * waterOutFrac * share;
-        };
-
-        send(lp - 1, wL);
-        send(lp + 1, wR);
-        send(lp - bw, wU);
-        send(lp + bw, wD);
       }
     }
 
-    locMass.set(nextMass);
-    locR.set(nextR);
-    locG.set(nextG);
-    locB.set(nextB);
-    locWater.set(nextWater);
-  }
+    for (let iter = 0; iter < iters; iter++) {
+      nxtMass.fill(0);
+      nxtWater.fill(0);
+      nxtK.fill(0);
 
-  // Write settled wash back to full buffers + Step 3: Compute drying edge darkening (backrun blooms)
-  for (let ly = 0; ly < bh; ly++) {
-    const gy = y0 + ly;
-    const lRow = ly * bw;
-    const gRow = gy * width;
-    for (let lx = 0; lx < bw; lx++) {
-      const lp = lRow + lx;
-      const gp = gRow + x0 + lx;
-      const m = clamp(locMass[lp], 0, 1.35);
-      wetDeposit[gp] = m;
-      waterMap[gp] = clamp(locWater[lp], 0, 1);
-      if (m > 1e-4) {
-        const gj = gp * 3;
-        wetPigmentRgb[gj] = clamp(Math.round(locR[lp] / m), 0, 255);
-        wetPigmentRgb[gj + 1] = clamp(Math.round(locG[lp] / m), 0, 255);
-        wetPigmentRgb[gj + 2] = clamp(Math.round(locB[lp] / m), 0, 255);
+      for (let ly = 0; ly < sh; ly++) {
+        const lRow = ly * sw;
+        const gRow = (y0 + ly) * width;
+
+        for (let lx = 0; lx < sw; lx++) {
+          const lp = lRow + lx;
+          const m = curMass[lp];
+          const w = curWater[lp];
+          const kOff = lp * FAST_BANDS;
+
+          if (w <= 0.012) {
+            nxtMass[lp] += m;
+            nxtWater[lp] += w;
+            if (m > 1e-6) {
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+            }
+            continue;
+          }
+
+          const ph = simPaper ? simPaper[lp] : paperHeight[gRow + x0 + lx];
+          let wL = 0;
+          let wR = 0;
+          let wU = 0;
+          let wD = 0;
+
+          if (lx > 0) {
+            const nbW = curWater[lp - 1];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp - 1] : paperHeight[gRow + x0 + lx - 1];
+              const dh = ph - nbPh;
+              wL = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (lx + 1 < sw) {
+            const nbW = curWater[lp + 1];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp + 1] : paperHeight[gRow + x0 + lx + 1];
+              const dh = ph - nbPh;
+              wR = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (ly > 0) {
+            const nbW = curWater[lp - sw];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp - sw] : paperHeight[gRow - width + x0 + lx];
+              const dh = ph - nbPh;
+              wU = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (ly + 1 < sh) {
+            const nbW = curWater[lp + sw];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp + sw] : paperHeight[gRow + width + x0 + lx];
+              const dh = ph - nbPh;
+              wD = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+
+          const sumW = wL + wR + wU + wD;
+          if (sumW <= 1e-6) {
+            nxtMass[lp] += m;
+            nxtWater[lp] += w;
+            if (m > 1e-6) {
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+            }
+            continue;
+          }
+
+          const valleyRetention = 0.58 + 0.42 * ph;
+          const outFrac = clamp(flowBaseRate * w * valleyRetention, 0, 0.62);
+          const keepFrac = 1 - outFrac;
+          const hasMass = m > 1e-6;
+
+          nxtMass[lp] += m * keepFrac;
+          if (hasMass) {
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b] * keepFrac;
+          }
+
+          const waterOutFrac = outFrac * 0.35;
+          nxtWater[lp] += w * (1 - waterOutFrac);
+
+          const invSum = 1 / sumW;
+          const waterOutScale = w * waterOutFrac * invSum;
+          const massOutScale = outFrac * invSum;
+
+          if (wL > 0) {
+            const nb = lp - 1;
+            const f = wL * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtWater[nb] += wL * waterOutScale;
+            if (hasMass) {
+              const nbOff = nb * FAST_BANDS;
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            }
+          }
+          if (wR > 0) {
+            const nb = lp + 1;
+            const f = wR * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtWater[nb] += wR * waterOutScale;
+            if (hasMass) {
+              const nbOff = nb * FAST_BANDS;
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            }
+          }
+          if (wU > 0) {
+            const nb = lp - sw;
+            const f = wU * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtWater[nb] += wU * waterOutScale;
+            if (hasMass) {
+              const nbOff = nb * FAST_BANDS;
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            }
+          }
+          if (wD > 0) {
+            const nb = lp + sw;
+            const f = wD * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtWater[nb] += wD * waterOutScale;
+            if (hasMass) {
+              const nbOff = nb * FAST_BANDS;
+              for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            }
+          }
+        }
+      }
+
+      // Ping-pong swap avoids copying hundreds of MB per iteration
+      const tmpM = curMass; curMass = nxtMass; nxtMass = tmpM;
+      const tmpW = curWater; curWater = nxtWater; nxtWater = tmpW;
+      const tmpK = curK; curK = nxtK; nxtK = tmpK;
+    }
+
+    if (useHalfRes) {
+      // Resolve half-res K-M pigment RGB once, then bilinearly upsample mass, water, and pigment RGB
+      const halfRgb = new Uint8ClampedArray(sn * 3);
+      for (let sp = 0; sp < sn; sp++) {
+        const rawM = curMass[sp];
+        if (rawM > 1e-4) {
+          const [rr, gg, bb] = ks8ToSrgbBytes(curK, sp * FAST_BANDS, wetS * rawM);
+          const sj = sp * 3;
+          halfRgb[sj] = rr;
+          halfRgb[sj + 1] = gg;
+          halfRgb[sj + 2] = bb;
+        }
+      }
+      const maxSx = sw - 1;
+      const maxSy = sh - 1;
+      for (let ly = 0; ly < bh; ly++) {
+        const fy = (ly + 0.5) * 0.5 - 0.5;
+        const sy0 = fy < 0 ? 0 : fy > maxSy ? maxSy : Math.floor(fy);
+        const sy1 = sy0 < maxSy ? sy0 + 1 : maxSy;
+        const ty = fy < 0 ? 0 : fy > maxSy ? 0 : fy - sy0;
+        const r0 = sy0 * sw;
+        const r1 = sy1 * sw;
+        const gRow = (y0 + ly) * width;
+        for (let lx = 0; lx < bw; lx++) {
+          const fx = (lx + 0.5) * 0.5 - 0.5;
+          const sx0 = fx < 0 ? 0 : fx > maxSx ? maxSx : Math.floor(fx);
+          const sx1 = sx0 < maxSx ? sx0 + 1 : maxSx;
+          const tx = fx < 0 ? 0 : fx > maxSx ? 0 : fx - sx0;
+          const i00 = r0 + sx0;
+          const i10 = r0 + sx1;
+          const i01 = r1 + sx0;
+          const i11 = r1 + sx1;
+          const w00 = (1 - tx) * (1 - ty);
+          const w10 = tx * (1 - ty);
+          const w01 = (1 - tx) * ty;
+          const w11 = tx * ty;
+
+          const m = curMass[i00] * w00 + curMass[i10] * w10 + curMass[i01] * w01 + curMass[i11] * w11;
+          const wv = curWater[i00] * w00 + curWater[i10] * w10 + curWater[i01] * w01 + curWater[i11] * w11;
+          const gp = gRow + x0 + lx;
+          wetDeposit[gp] = clamp(m, 0, 1.35);
+          waterMap[gp] = clamp(wv, 0, 1);
+          if (m > 1e-4) {
+            const mw00 = curMass[i00] * w00;
+            const mw10 = curMass[i10] * w10;
+            const mw01 = curMass[i01] * w01;
+            const mw11 = curMass[i11] * w11;
+            const invMw = 1 / Math.max(1e-6, mw00 + mw10 + mw01 + mw11);
+            const j00 = i00 * 3;
+            const j10 = i10 * 3;
+            const j01 = i01 * 3;
+            const j11 = i11 * 3;
+            const gj = gp * 3;
+            wetPigmentRgb[gj] = clamp(Math.round((halfRgb[j00] * mw00 + halfRgb[j10] * mw10 + halfRgb[j01] * mw01 + halfRgb[j11] * mw11) * invMw), 0, 255);
+            wetPigmentRgb[gj + 1] = clamp(Math.round((halfRgb[j00 + 1] * mw00 + halfRgb[j10 + 1] * mw10 + halfRgb[j01 + 1] * mw01 + halfRgb[j11 + 1] * mw11) * invMw), 0, 255);
+            wetPigmentRgb[gj + 2] = clamp(Math.round((halfRgb[j00 + 2] * mw00 + halfRgb[j10 + 2] * mw10 + halfRgb[j01 + 2] * mw01 + halfRgb[j11 + 2] * mw11) * invMw), 0, 255);
+          }
+        }
+      }
+    } else {
+      for (let ly = 0; ly < bh; ly++) {
+        const lRow = ly * bw;
+        const gRow = (y0 + ly) * width;
+        for (let lx = 0; lx < bw; lx++) {
+          const lp = lRow + lx;
+          const gp = gRow + x0 + lx;
+          const rawM = curMass[lp];
+          const m = clamp(rawM, 0, 1.35);
+          wetDeposit[gp] = m;
+          waterMap[gp] = clamp(curWater[lp], 0, 1);
+          if (rawM > 1e-4) {
+            const gj = gp * 3;
+            // Passing `wetS * rawM` evaluates (curK / rawM) / wetS without dividing 8 bands
+            const [rr, gg, bb] = ks8ToSrgbBytes(curK, lp * FAST_BANDS, wetS * rawM);
+            wetPigmentRgb[gj] = rr;
+            wetPigmentRgb[gj + 1] = gg;
+            wetPigmentRgb[gj + 2] = bb;
+          }
+        }
+      }
+    }
+  } else {
+    let curR = new Float32Array(sn);
+    let curG = new Float32Array(sn);
+    let curB = new Float32Array(sn);
+    let nxtR = new Float32Array(sn);
+    let nxtG = new Float32Array(sn);
+    let nxtB = new Float32Array(sn);
+
+    if (useHalfRes && simPaper) {
+      for (let sy = 0; sy < sh; sy++) {
+        const ly0 = sy * 2;
+        const ly1 = Math.min(bh - 1, ly0 + 1);
+        const sRow = sy * sw;
+        for (let sx = 0; sx < sw; sx++) {
+          const lx0 = sx * 2;
+          const lx1 = Math.min(bw - 1, lx0 + 1);
+          const sp = sRow + sx;
+          let sumM = 0;
+          let sumW = 0;
+          let sumP = 0;
+          let sumR = 0;
+          let sumG = 0;
+          let sumB = 0;
+          let cnt = 0;
+          for (let ly = ly0; ly <= ly1; ly++) {
+            const gRow = (y0 + ly) * width;
+            for (let lx = lx0; lx <= lx1; lx++) {
+              const gp = gRow + x0 + lx;
+              const m = wetDeposit[gp];
+              const gj = gp * 3;
+              sumM += m;
+              sumW += waterMap[gp];
+              sumP += paperHeight[gp];
+              sumR += wetPigmentRgb[gj] * m;
+              sumG += wetPigmentRgb[gj + 1] * m;
+              sumB += wetPigmentRgb[gj + 2] * m;
+              cnt++;
+            }
+          }
+          const invCnt = 1 / cnt;
+          curMass[sp] = sumM * invCnt;
+          curWater[sp] = sumW * invCnt;
+          simPaper[sp] = sumP * invCnt;
+          curR[sp] = sumR * invCnt;
+          curG[sp] = sumG * invCnt;
+          curB[sp] = sumB * invCnt;
+        }
+      }
+    } else {
+      for (let ly = 0; ly < bh; ly++) {
+        const gRow = (y0 + ly) * width;
+        const lRow = ly * bw;
+        for (let lx = 0; lx < bw; lx++) {
+          const gp = gRow + x0 + lx;
+          const lp = lRow + lx;
+          const m = wetDeposit[gp];
+          curMass[lp] = m;
+          curWater[lp] = waterMap[gp];
+          const gj = gp * 3;
+          curR[lp] = wetPigmentRgb[gj] * m;
+          curG[lp] = wetPigmentRgb[gj + 1] * m;
+          curB[lp] = wetPigmentRgb[gj + 2] * m;
+        }
+      }
+    }
+
+    for (let iter = 0; iter < iters; iter++) {
+      nxtMass.fill(0);
+      nxtR.fill(0);
+      nxtG.fill(0);
+      nxtB.fill(0);
+      nxtWater.fill(0);
+
+      for (let ly = 0; ly < sh; ly++) {
+        const lRow = ly * sw;
+        const gRow = (y0 + ly) * width;
+
+        for (let lx = 0; lx < sw; lx++) {
+          const lp = lRow + lx;
+          const m = curMass[lp];
+          const w = curWater[lp];
+
+          if (w <= 0.012) {
+            nxtMass[lp] += m;
+            nxtR[lp] += curR[lp];
+            nxtG[lp] += curG[lp];
+            nxtB[lp] += curB[lp];
+            nxtWater[lp] += w;
+            continue;
+          }
+
+          const ph = simPaper ? simPaper[lp] : paperHeight[gRow + x0 + lx];
+          let wL = 0;
+          let wR = 0;
+          let wU = 0;
+          let wD = 0;
+
+          if (lx > 0) {
+            const nbW = curWater[lp - 1];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp - 1] : paperHeight[gRow + x0 + lx - 1];
+              const dh = ph - nbPh;
+              wL = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (lx + 1 < sw) {
+            const nbW = curWater[lp + 1];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp + 1] : paperHeight[gRow + x0 + lx + 1];
+              const dh = ph - nbPh;
+              wR = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (ly > 0) {
+            const nbW = curWater[lp - sw];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp - sw] : paperHeight[gRow - width + x0 + lx];
+              const dh = ph - nbPh;
+              wU = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+          if (ly + 1 < sh) {
+            const nbW = curWater[lp + sw];
+            const damp = nbW > 0.012 ? 1.0 : w > 0.22 ? capillaryBleed : 0;
+            if (damp > 0) {
+              const nbPh = simPaper ? simPaper[lp + sw] : paperHeight[gRow + width + x0 + lx];
+              const dh = ph - nbPh;
+              wD = damp * (dh > 0 ? 0.22 + dh * valleyGain : Math.max(0.03, 0.22 + dh * 0.55));
+            }
+          }
+
+          const sumW = wL + wR + wU + wD;
+          if (sumW <= 1e-6) {
+            nxtMass[lp] += m;
+            nxtR[lp] += curR[lp];
+            nxtG[lp] += curG[lp];
+            nxtB[lp] += curB[lp];
+            nxtWater[lp] += w;
+            continue;
+          }
+
+          const valleyRetention = 0.58 + 0.42 * ph;
+          const outFrac = clamp(flowBaseRate * w * valleyRetention, 0, 0.62);
+          const keepFrac = 1 - outFrac;
+          const rVal = curR[lp];
+          const gVal = curG[lp];
+          const bVal = curB[lp];
+
+          nxtMass[lp] += m * keepFrac;
+          nxtR[lp] += rVal * keepFrac;
+          nxtG[lp] += gVal * keepFrac;
+          nxtB[lp] += bVal * keepFrac;
+
+          const waterOutFrac = outFrac * 0.35;
+          nxtWater[lp] += w * (1 - waterOutFrac);
+
+          const invSum = 1 / sumW;
+          const waterOutScale = w * waterOutFrac * invSum;
+          const massOutScale = outFrac * invSum;
+
+          if (wL > 0) {
+            const nb = lp - 1;
+            const f = wL * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtR[nb] += rVal * f;
+            nxtG[nb] += gVal * f;
+            nxtB[nb] += bVal * f;
+            nxtWater[nb] += wL * waterOutScale;
+          }
+          if (wR > 0) {
+            const nb = lp + 1;
+            const f = wR * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtR[nb] += rVal * f;
+            nxtG[nb] += gVal * f;
+            nxtB[nb] += bVal * f;
+            nxtWater[nb] += wR * waterOutScale;
+          }
+          if (wU > 0) {
+            const nb = lp - sw;
+            const f = wU * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtR[nb] += rVal * f;
+            nxtG[nb] += gVal * f;
+            nxtB[nb] += bVal * f;
+            nxtWater[nb] += wU * waterOutScale;
+          }
+          if (wD > 0) {
+            const nb = lp + sw;
+            const f = wD * massOutScale;
+            nxtMass[nb] += m * f;
+            nxtR[nb] += rVal * f;
+            nxtG[nb] += gVal * f;
+            nxtB[nb] += bVal * f;
+            nxtWater[nb] += wD * waterOutScale;
+          }
+        }
+      }
+
+      const tmpM = curMass; curMass = nxtMass; nxtMass = tmpM;
+      const tmpW = curWater; curWater = nxtWater; nxtWater = tmpW;
+      const tmpR = curR; curR = nxtR; nxtR = tmpR;
+      const tmpG = curG; curG = nxtG; nxtG = tmpG;
+      const tmpB = curB; curB = nxtB; nxtB = tmpB;
+    }
+
+    if (useHalfRes) {
+      const maxSx = sw - 1;
+      const maxSy = sh - 1;
+      for (let ly = 0; ly < bh; ly++) {
+        const fy = (ly + 0.5) * 0.5 - 0.5;
+        const sy0 = fy < 0 ? 0 : fy > maxSy ? maxSy : Math.floor(fy);
+        const sy1 = sy0 < maxSy ? sy0 + 1 : maxSy;
+        const ty = fy < 0 ? 0 : fy > maxSy ? 0 : fy - sy0;
+        const r0 = sy0 * sw;
+        const r1 = sy1 * sw;
+        const gRow = (y0 + ly) * width;
+        for (let lx = 0; lx < bw; lx++) {
+          const fx = (lx + 0.5) * 0.5 - 0.5;
+          const sx0 = fx < 0 ? 0 : fx > maxSx ? maxSx : Math.floor(fx);
+          const sx1 = sx0 < maxSx ? sx0 + 1 : maxSx;
+          const tx = fx < 0 ? 0 : fx > maxSx ? 0 : fx - sx0;
+          const i00 = r0 + sx0;
+          const i10 = r0 + sx1;
+          const i01 = r1 + sx0;
+          const i11 = r1 + sx1;
+          const w00 = (1 - tx) * (1 - ty);
+          const w10 = tx * (1 - ty);
+          const w01 = (1 - tx) * ty;
+          const w11 = tx * ty;
+
+          const m = curMass[i00] * w00 + curMass[i10] * w10 + curMass[i01] * w01 + curMass[i11] * w11;
+          const wv = curWater[i00] * w00 + curWater[i10] * w10 + curWater[i01] * w01 + curWater[i11] * w11;
+          const gp = gRow + x0 + lx;
+          wetDeposit[gp] = clamp(m, 0, 1.35);
+          waterMap[gp] = clamp(wv, 0, 1);
+          if (m > 1e-4) {
+            const rr = curR[i00] * w00 + curR[i10] * w10 + curR[i01] * w01 + curR[i11] * w11;
+            const gg = curG[i00] * w00 + curG[i10] * w10 + curG[i01] * w01 + curG[i11] * w11;
+            const bb = curB[i00] * w00 + curB[i10] * w10 + curB[i01] * w01 + curB[i11] * w11;
+            const gj = gp * 3;
+            wetPigmentRgb[gj] = clamp(Math.round(rr / m), 0, 255);
+            wetPigmentRgb[gj + 1] = clamp(Math.round(gg / m), 0, 255);
+            wetPigmentRgb[gj + 2] = clamp(Math.round(bb / m), 0, 255);
+          }
+        }
+      }
+    } else {
+      for (let ly = 0; ly < bh; ly++) {
+        const lRow = ly * bw;
+        const gRow = (y0 + ly) * width;
+        for (let lx = 0; lx < bw; lx++) {
+          const lp = lRow + lx;
+          const gp = gRow + x0 + lx;
+          const m = clamp(curMass[lp], 0, 1.35);
+          wetDeposit[gp] = m;
+          waterMap[gp] = clamp(curWater[lp], 0, 1);
+          if (m > 1e-4) {
+            const gj = gp * 3;
+            wetPigmentRgb[gj] = clamp(Math.round(curR[lp] / m), 0, 255);
+            wetPigmentRgb[gj + 1] = clamp(Math.round(curG[lp] / m), 0, 255);
+            wetPigmentRgb[gj + 2] = clamp(Math.round(curB[lp] / m), 0, 255);
+          }
+        }
       }
     }
   }
@@ -1335,92 +2117,126 @@ export function syncCombinedPigmentBuffers(
   }
 }
 
-/** Main DSP entry point: synthesize Neocolor II, Soft/Chalk Pastel, or Oil Pastel artwork. */
-export function generatePastelChalk(
-  rgba: Uint8ClampedArray | Uint8Array,
-  width: number,
-  height: number,
-  params: PastelChalkParams
-): PastelChalkResult {
-  const safeW = Math.max(0, Math.floor(width));
-  const safeH = Math.max(0, Math.floor(height));
-  const n = safeW * safeH;
+export interface PastelProgressFrame {
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+  /** Human-readable label for the current synthesis stage. */
+  stage: string;
+  /** Overall synthesis progress estimate in [0, 100]. */
+  percent: number;
+}
 
-  if (n === 0) {
-    return {
-      width: 0,
-      height: 0,
-      medium: params.medium,
-      compositeRgba: new Uint8ClampedArray(0),
-      pigmentRgb: new Uint8ClampedArray(0),
-      dryPigmentRgb: new Uint8ClampedArray(0),
-      dryDeposit: new Float32Array(0),
-      wetPigmentRgb: new Uint8ClampedArray(0),
-      wetDeposit: new Float32Array(0),
-      waterMap: new Float32Array(0),
-      wetEdgeRing: new Float32Array(0),
-      paperHeight: new Float32Array(0),
-      depositMap: new Float32Array(0),
-      impastoHeight: new Float32Array(0),
-      flowAngle: new Float32Array(0),
-      stickMap: new Uint8Array(0),
-      sticks: [],
-      preflight: {
-        medium: params.medium,
-        paperType: params.paperType,
-        physicalWidthMm: Math.round(params.drawingWidthIn * 254) / 10,
-        physicalHeightMm: Math.round(params.drawingWidthIn * 254) / 10,
-        effectiveStrokeWidthPx: params.strokeWidth,
-        effectiveStrokeLengthPx: params.strokeLength,
-        stickWidthMm: params.stickTipWidthMm,
-        strokeLengthMm: params.strokeLengthMm,
-        pigmentCoveragePct: 0,
-        wetWashCoveragePct: 0,
-        paperShowThroughPct: 100,
-        strokeCount: 0,
-        stickCount: 0,
-        fugitiveStickCount: 0,
-        status: 'safe',
-        warnings: [],
-      },
-    };
-  }
+export interface PastelDryStageSnapshot {
+  dryPigmentRgb: Uint8ClampedArray;
+  dryDeposit: Float32Array;
+  impastoHeight: Float32Array;
+  flowAngle: Float32Array;
+  strokeCount: number;
+}
 
-  const physMetrics = resolvePhysicalStrokeMetrics(safeW, params);
+/**
+ * Optional persistent stage cache reused across invocations inside `pastelChalk.worker.ts`
+ * so slider tweaks skip unchanged upstream stages (paper, stick matching, structure tensor,
+ * and dry stroke synthesis).
+ */
+export interface PastelEngineCache {
+  paperKey?: string;
+  paperHeight?: Float32Array;
+  stickMatchKey?: string;
+  stickMatch?: StickMatchStageResult;
+  tensorKey?: string;
+  tensor?: StructureTensorStageResult;
+  dryStageKey?: string;
+  dryStage?: PastelDryStageSnapshot;
+}
 
-  const paperHeight = buildPaperHeightmap(
+export interface PastelGenerateOptions {
+  /** Optional callback invoked periodically with intermediate composite preview frames. */
+  onProgress?: (frame: PastelProgressFrame) => void;
+  /** Minimum elapsed ms before emitting the first progressive frame (avoids flicker on fast renders). */
+  minInitialDelayMs?: number;
+  /** Minimum ms between consecutive progressive preview frames. */
+  minIntervalMs?: number;
+  /** Maximum longest-edge dimension (px) for intermediate preview frames. */
+  maxPreviewDimension?: number;
+  /** Optional persistent stage cache owned by the caller (e.g. Web Worker). */
+  cache?: PastelEngineCache;
+  /** Stable identifier for the current source pixels (e.g. imageVersion + dims) used to key stage caches. */
+  imageKey?: string;
+}
+
+interface DryStageRunInput {
+  safeW: number;
+  safeH: number;
+  params: PastelChalkParams;
+  physMetrics: PhysicalStrokeMetrics;
+  paperHeight: Float32Array;
+  stickMatch: StickMatchStageResult;
+  tx: Float32Array;
+  ty: Float32Array;
+  gradMag: Float32Array;
+  flowAngle: Float32Array;
+  effectiveWaterWash: number;
+  useSubtractive: boolean;
+  mixBlendStrength: number;
+  onProgress?: (frame: PastelProgressFrame) => void;
+  minInitialDelayMs: number;
+  minIntervalMs: number;
+  maxPreviewDim: number;
+  startTimeMs: number;
+  progressState: { lastEmitMs: number; hasEmittedProgress: boolean };
+  emitWetPreview: (
+    stage: string,
+    percent: number,
+    dryDeposit: Float32Array,
+    impastoHeight: Float32Array,
+    opts?: {
+      dryPigmentR?: Float32Array;
+      dryPigmentG?: Float32Array;
+      dryPigmentB?: Float32Array;
+      dryK?: Float32Array | null;
+      dryS?: Float32Array | null;
+      dryErrR?: Float32Array | null;
+      dryErrG?: Float32Array | null;
+      dryErrB?: Float32Array | null;
+      dryStickState?: Int16Array | null;
+      dryResolved?: Uint8ClampedArray;
+      wet?: {
+        wetPigmentRgb: Uint8ClampedArray;
+        wetDeposit: Float32Array;
+        wetEdgeRing: Float32Array;
+      };
+    },
+    force?: boolean
+  ) => void;
+}
+
+/**
+ * Isolated dry-stroke synthesis, K-M burnish, and chamois smudge stage.
+ * Scoping `dryK` (~32 B/px), `dryPigmentR/G/B`, `toothCap`, and K-M residuals inside
+ * this function ensures V8 can reclaim ~500–700 MB at 4068px BEFORE wet wash runs.
+ */
+function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnapshot {
+  const {
     safeW,
     safeH,
-    params.paperType,
-    physMetrics.effectivePaperScale,
-    params.seed
-  );
-
-  const effectiveWaterWash =
-    params.medium === 'oil-pastel' ? 0 : clamp(params.waterWash ?? 0, 0, 1);
-
-  const { sticks, stickMap, secondStickMap, secondStickProb, tunedRgb } = matchNeocolorStickBox(
-    rgba,
-    safeW,
-    safeH,
-    params.stickCount,
-    params.disabledStickCodes ?? [],
-    params.medium,
-    params.vibrancy,
-    params.chalkiness,
+    params,
+    physMetrics,
+    paperHeight,
+    stickMatch,
+    tx,
+    ty,
+    gradMag,
+    flowAngle,
     effectiveWaterWash,
-    params.calibratedPalette
-  );
-
-  const { tx, ty, gradMag, flowAngle } = computeStrokeFlowField(
-    tunedRgb,
-    safeW,
-    safeH,
-    params.contourFollow,
-    params.strokeAngleDeg
-  );
-
-  // Separate dry pigment accumulation layer + wet wash buffers
+    useSubtractive,
+    mixBlendStrength,
+    onProgress,
+    emitWetPreview,
+  } = input;
+  const { sticks, stickMap, secondStickMap, secondStickProb, isKmMixMap, tunedRgb } = stickMatch;
+  const n = safeW * safeH;
   const paperRgb = hexToRgb(params.paperHex);
   const dryPigmentR = new Float32Array(n);
   const dryPigmentG = new Float32Array(n);
@@ -1436,7 +2252,6 @@ export function generatePastelChalk(
   const pressure = clamp(params.pressure, 0.2, 1.0);
   const toothStrength = clamp(params.toothStrength, 0, 1);
 
-  // Valley threshold: soft chalk skips valleys most, Neocolor II wax sits in between, oil fills deepest
   const valleyCut = isOil
     ? toothStrength * (0.54 - 0.34 * pressure)
     : isNeocolor
@@ -1460,32 +2275,40 @@ export function generatePastelChalk(
     }
   }
 
-  // Pre-compute rendered dry & wet pigment RGB for each active Neocolor II stick.
-  // When trueStickColor is enabled, deposit exact listed (or calibrated) hex RGB without tinting.
   const stickRenderRgb: Array<[number, number, number]> = params.trueStickColor
     ? sticks.map((st) => [st.r, st.g, st.b])
     : sticks.map((st) =>
         tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
       );
 
-  const stickWetRenderRgb: Array<[number, number, number]> = params.trueStickColor
-    ? sticks.map((st) => [st.wetR, st.wetG, st.wetB])
-    : sticks.map((st) =>
-        tunePigmentRgb(st.wetR, st.wetG, st.wetB, params.medium, params.vibrancy, params.chalkiness * 0.4)
-      );
+  const stickK8 = new Float32Array(Math.max(1, sticks.length) * FAST_BANDS);
+  const stickS8 = new Float32Array(Math.max(1, sticks.length));
+  const stickTint = new Float32Array(Math.max(1, sticks.length));
+  const stickErrR = new Float32Array(Math.max(1, sticks.length));
+  const stickErrG = new Float32Array(Math.max(1, sticks.length));
+  const stickErrB = new Float32Array(Math.max(1, sticks.length));
 
-  // Build per-pixel wet color hint buffer for wash dissolution (uses calibrated wet swatches when available)
-  const wetColorHintRgb = new Uint8ClampedArray(n * 3);
-  for (let p = 0, j = 0; p < n; p++, j += 3) {
-    const wRgb = stickWetRenderRgb[stickMap[p]] ?? stickWetRenderRgb[0];
-    if (wRgb) {
-      wetColorHintRgb[j] = clamp(Math.round(wRgb[0]), 0, 255);
-      wetColorHintRgb[j + 1] = clamp(Math.round(wRgb[1]), 0, 255);
-      wetColorHintRgb[j + 2] = clamp(Math.round(wRgb[2]), 0, 255);
-    }
+  for (let c = 0; c < sticks.length; c++) {
+    const st = sticks[c];
+    const rgb = stickRenderRgb[c];
+    const sVal = computePastelScatteringScale(st.opacityFactor, params.medium, false);
+    stickS8[c] = sVal;
+    stickTint[c] = st.tintStrength;
+    rgbBytesToK8(rgb[0], rgb[1], rgb[2], sVal, stickK8, c * FAST_BANDS);
+    const [rtR, rtG, rtB] = ks8ToSrgbBytes(stickK8, c * FAST_BANDS, sVal);
+    stickErrR[c] = rgb[0] - rtR;
+    stickErrG[c] = rgb[1] - rtG;
+    stickErrB[c] = rgb[2] - rtB;
   }
 
-  // Resolve pigment & stick index from the Caran d'Ache Neocolor II Box of 30 sticks with two-stick optical layering.
+  const dryK = useSubtractive ? new Float32Array(n * FAST_BANDS) : null;
+  const dryS = useSubtractive ? new Float32Array(n) : null;
+  const dryTint = useSubtractive ? new Float32Array(n) : null;
+  const dryErrR = useSubtractive ? new Float32Array(n) : null;
+  const dryErrG = useSubtractive ? new Float32Array(n) : null;
+  const dryErrB = useSubtractive ? new Float32Array(n) : null;
+  const dryStickState = useSubtractive ? new Int16Array(n).fill(-1) : null;
+
   const pickStickAt = (
     p: number,
     passIdx: number,
@@ -1495,8 +2318,18 @@ export function generatePastelChalk(
     let useSecond = false;
     if (prob2 > 0.01) {
       const roll = hash01(p, jitterSeed, 211);
-      const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
-      useSecond = roll < threshold;
+      if (isKmMixMap[p] === 1) {
+        const threshold =
+          passIdx === 0
+            ? clamp(prob2 * 0.65, 0, 0.35)
+            : passIdx === 1
+              ? clamp(prob2 * (0.95 + 0.85 * mixBlendStrength), 0.14, 0.82)
+              : clamp(prob2 * 0.45, 0, 0.35);
+        useSecond = roll < threshold;
+      } else {
+        const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
+        useSecond = roll < threshold;
+      }
     }
     const stickIdx = useSecond ? secondStickMap[p] : stickMap[p];
     const rgb = stickRenderRgb[stickIdx] ?? stickRenderRgb[0];
@@ -1504,7 +2337,6 @@ export function generatePastelChalk(
     return { stickIdx, r: rgb[0], g: rgb[1], b: rgb[2] };
   };
 
-  // Precompute per-stick angle overrides and automatic color-spread rotations
   const colorSpreadDeg = clamp(params.colorAngleSpreadDeg ?? 0, 0, 90);
   const stickOverrides = params.stickAngles ?? {};
   const stickHasAngleOverride = new Uint8Array(sticks.length);
@@ -1530,7 +2362,6 @@ export function generatePastelChalk(
     }
   }
 
-  // Update flowAngle & smudge vectors when per-stick angles or color angle spread are active
   let smudgeTx = tx;
   let smudgeTy = ty;
   let effectiveFlowAngle = flowAngle;
@@ -1561,7 +2392,65 @@ export function generatePastelChalk(
 
   let strokeCount = 0;
 
-  // Deposit one oriented pastel stick stroke centered at (cx, cy)
+  const depositPigmentAtPixel = (
+    p: number,
+    stickIdx: number,
+    pr: number,
+    pg: number,
+    pb: number,
+    prevDep: number,
+    coverage: number
+  ): void => {
+    if (!dryK || !dryS || !dryTint || !dryErrR || !dryErrG || !dryErrB || !dryStickState) {
+      const colorBlend = prevDep < 0.02 ? 1.0 : coverage;
+      const invC = 1 - colorBlend;
+      dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
+      dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
+      dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+      return;
+    }
+
+    const state = dryStickState[p];
+    if (prevDep < 0.02 || state === -1) {
+      const kOff = p * FAST_BANDS;
+      const sOff = stickIdx * FAST_BANDS;
+      for (let b = 0; b < FAST_BANDS; b++) dryK[kOff + b] = stickK8[sOff + b];
+      dryS[p] = stickS8[stickIdx];
+      dryTint[p] = stickTint[stickIdx];
+      dryErrR[p] = stickErrR[stickIdx];
+      dryErrG[p] = stickErrG[stickIdx];
+      dryErrB[p] = stickErrB[stickIdx];
+      dryStickState[p] = stickIdx;
+      dryPigmentR[p] = pr;
+      dryPigmentG[p] = pg;
+      dryPigmentB[p] = pb;
+      return;
+    }
+
+    if (state === stickIdx) return;
+
+    const prevT = Math.max(0.15, dryTint[p]);
+    const newT = Math.max(0.15, stickTint[stickIdx]);
+    const wPrev = (1 - coverage) * prevT;
+    const wNew = coverage * newT;
+    const invW = 1 / Math.max(1e-6, wPrev + wNew);
+    const aPrev = wPrev * invW;
+    const aNew = wNew * invW;
+
+    const kOff = p * FAST_BANDS;
+    const sOff = stickIdx * FAST_BANDS;
+    for (let b = 0; b < FAST_BANDS; b++) {
+      dryK[kOff + b] = dryK[kOff + b] * aPrev + stickK8[sOff + b] * aNew;
+    }
+    dryS[p] = dryS[p] * aPrev + stickS8[stickIdx] * aNew;
+    dryTint[p] = prevT * (1 - coverage) + newT * coverage;
+    dryErrR[p] = dryErrR[p] * aPrev + stickErrR[stickIdx] * aNew;
+    dryErrG[p] = dryErrG[p] * aPrev + stickErrG[stickIdx] * aNew;
+    dryErrB[p] = dryErrB[p] * aPrev + stickErrB[stickIdx] * aNew;
+    dryStickState[p] = -2;
+  };
+
+  // Deposit one oriented pastel stick stroke centered at (cx, cy) with tight rotated-rect scanline bounds & trig LUT
   const stampPastelStroke = (
     cx: number,
     cy: number,
@@ -1569,6 +2458,7 @@ export function generatePastelChalk(
     dirY: number,
     halfLen: number,
     halfW: number,
+    stickIdx: number,
     pr: number,
     pg: number,
     pb: number,
@@ -1584,10 +2474,19 @@ export function generatePastelChalk(
     const y0 = Math.max(0, Math.floor(cy - padY));
     const y1 = Math.min(safeH - 1, Math.ceil(cy + padY));
 
-    const invHalfLen = 1 / Math.max(1, halfLen);
-    const invHalfW = 1 / Math.max(0.75, halfW);
-    const phaseA = hash01(strokeId, params.seed, 307) * Math.PI * 2;
-    const phaseB = hash01(strokeId, params.seed, 313) * Math.PI * 2;
+    const safeHalfLen = Math.max(1, halfLen);
+    const safeHalfW = Math.max(0.75, halfW);
+    const invHalfLen = 1 / safeHalfLen;
+    const invHalfW = 1 / safeHalfW;
+    const maxU = 1.02 * safeHalfLen;
+    const maxV = 1.02 * safeHalfW;
+    const absDirX = Math.abs(dirX);
+    const absPerpX = Math.abs(perpX);
+    const invDirX = absDirX > 1e-6 ? 1 / dirX : 0;
+    const invPerpX = absPerpX > 1e-6 ? 1 / perpX : 0;
+
+    const phaseA = hash01(strokeId, params.seed, 307) * TWO_PI;
+    const phaseB = hash01(strokeId, params.seed, 313) * TWO_PI;
 
     const dryCutoff = isOil
       ? (1 - strokePressure * 0.78) * toothStrength * 0.56
@@ -1597,16 +2496,50 @@ export function generatePastelChalk(
 
     for (let y = y0; y <= y1; y++) {
       const dy = y - cy;
+      let dxMin = x0 - cx;
+      let dxMax = x1 - cx;
+
+      // Intersect |dx * dirX + dy * dirY| <= maxU
+      const uOff = dy * dirY;
+      if (absDirX > 1e-6) {
+        const a = (-maxU - uOff) * invDirX;
+        const b = (maxU - uOff) * invDirX;
+        const lo = a < b ? a : b;
+        const hi = a < b ? b : a;
+        if (lo > dxMin) dxMin = lo;
+        if (hi < dxMax) dxMax = hi;
+      } else if (Math.abs(uOff) > maxU) {
+        continue;
+      }
+
+      // Intersect |dx * perpX + dy * perpY| <= maxV
+      const vOff = dy * perpY;
+      if (absPerpX > 1e-6) {
+        const a = (-maxV - vOff) * invPerpX;
+        const b = (maxV - vOff) * invPerpX;
+        const lo = a < b ? a : b;
+        const hi = a < b ? b : a;
+        if (lo > dxMin) dxMin = lo;
+        if (hi < dxMax) dxMax = hi;
+      } else if (Math.abs(vOff) > maxV) {
+        continue;
+      }
+
+      if (dxMin > dxMax) continue;
+      const rowX0 = Math.max(x0, Math.ceil(cx + dxMin));
+      const rowX1 = Math.min(x1, Math.floor(cx + dxMax));
+      if (rowX0 > rowX1) continue;
+
       const row = y * safeW;
-      for (let x = x0; x <= x1; x++) {
+      for (let x = rowX0; x <= rowX1; x++) {
         const dx = x - cx;
-        const u = (dx * dirX + dy * dirY) * invHalfLen;
-        const v = (dx * perpX + dy * perpY) * invHalfW;
-        const absU = Math.abs(u);
-        const absV = Math.abs(v);
+        const u = (dx * dirX + uOff) * invHalfLen;
+        const v = (dx * perpX + vOff) * invHalfW;
+        const absU = u < 0 ? -u : u;
+        const absV = v < 0 ? -v : v;
         if (absU > 1.02 || absV > 1.02) continue;
 
-        const corner = Math.max(0, absU - 0.62) / 0.38;
+        const corner = absU > 0.62 ? (absU - 0.62) / 0.38 : 0;
         const tipFade = 1 - corner * corner;
         if (tipFade <= 0.01) continue;
 
@@ -1618,8 +2551,8 @@ export function generatePastelChalk(
 
         const striation =
           0.5 +
-          0.32 * Math.sin(v * 9.5 + phaseA + u * 0.8) +
-          0.18 * Math.cos(v * 19.0 + phaseB);
+          0.32 * fastSin(v * 9.5 + phaseA + u * 0.8) +
+          0.18 * fastCos(v * 19.0 + phaseB);
 
         if (isOil) {
           const toothMask = smoothstep(dryCutoff - 0.14, dryCutoff + 0.22, ph + (1 - absU) * 0.08);
@@ -1631,11 +2564,7 @@ export function generatePastelChalk(
           if (waxCoverage <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          const colorBlend = prevDep < 0.02 ? 1.0 : waxCoverage;
-          const invC = 1 - colorBlend;
-          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
-          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
-          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, waxCoverage);
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
 
@@ -1643,8 +2572,7 @@ export function generatePastelChalk(
           const ridge = waxCoverage * (0.55 + 0.45 * striation) * edgeBead * cap;
           impastoHeight[p] = Math.min(1.6, impastoHeight[p] * 0.72 + ridge * 0.85);
         } else if (isNeocolor) {
-          // Neocolor II water-soluble wax: creamy, dense satin laydown with subtle wax tooth catch
-          const tailDepletion = 1 - Math.max(0, u) * 0.16;
+          const tailDepletion = 1 - (u > 0 ? u * 0.16 : 0);
           const waxGrain = ph * 0.84 + striation * 0.16;
           const toothCatch = smoothstep(dryCutoff - 0.13, dryCutoff + 0.22, waxGrain * tailDepletion);
           const coverage = clamp(
@@ -1655,18 +2583,13 @@ export function generatePastelChalk(
           if (coverage <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          const colorBlend = prevDep < 0.02 ? 1.0 : coverage;
-          const invC = 1 - colorBlend;
-          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
-          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
-          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, coverage);
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * coverage * 0.76);
           const ridge = coverage * (0.65 + 0.35 * striation) * cap;
           impastoHeight[p] = Math.min(1.1, impastoHeight[p] * 0.78 + ridge * 0.45);
         } else {
-          // Soft / chalk pastel: dry pigment catches raised paper peaks, skipping deep valleys
-          const tailDepletion = 1 - Math.max(0, u) * 0.28;
+          const tailDepletion = 1 - (u > 0 ? u * 0.28 : 0);
           const chalkGrain = ph * 0.8 + striation * 0.2;
           const toothCatch = smoothstep(
             dryCutoff - 0.12,
@@ -1681,11 +2604,7 @@ export function generatePastelChalk(
           if (dryOpacity <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          const colorBlend = prevDep < 0.02 ? 1.0 : dryOpacity;
-          const invC = 1 - colorBlend;
-          dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
-          dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
-          dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, dryOpacity);
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
           impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35 * cap);
@@ -1695,6 +2614,9 @@ export function generatePastelChalk(
   };
 
   const passes: Array<{
+    label: string;
+    startPct: number;
+    endPct: number;
     stepMult: number;
     widthMult: number;
     lenMult: number;
@@ -1702,6 +2624,9 @@ export function generatePastelChalk(
     detailOnly: boolean;
   }> = [
     {
+      label: 'Broad underpainting…',
+      startPct: 12,
+      endPct: 40,
       stepMult: 1.05,
       widthMult: 1.45,
       lenMult: 1.3,
@@ -1709,6 +2634,9 @@ export function generatePastelChalk(
       detailOnly: false,
     },
     {
+      label: 'Layering midtone strokes…',
+      startPct: 40,
+      endPct: 66,
       stepMult: 0.68,
       widthMult: 1.0,
       lenMult: 1.0,
@@ -1716,6 +2644,9 @@ export function generatePastelChalk(
       detailOnly: false,
     },
     {
+      label: 'Adding detail & highlights…',
+      startPct: 66,
+      endPct: 78,
       stepMult: 0.55,
       widthMult: 0.58,
       lenMult: 0.68,
@@ -1723,6 +2654,18 @@ export function generatePastelChalk(
       detailOnly: true,
     },
   ];
+
+  emitWetPreview(`Prepared ${sticks.length} sticks & paper tooth…`, 12, dryDeposit, impastoHeight, {
+    dryPigmentR,
+    dryPigmentG,
+    dryPigmentB,
+    dryK,
+    dryS,
+    dryErrR,
+    dryErrG,
+    dryErrB,
+    dryStickState,
+  });
 
   for (let passIdx = 0; passIdx < passes.length; passIdx++) {
     const pass = passes[passIdx];
@@ -1736,6 +2679,26 @@ export function generatePastelChalk(
     let perm = (params.seed * 31 + passIdx * 997) % Math.max(1, totalCells);
 
     for (let idx = 0; idx < totalCells; idx++) {
+      if (onProgress && idx > 0 && (idx & 63) === 0) {
+        const frac = idx / Math.max(1, totalCells);
+        emitWetPreview(
+          pass.label,
+          pass.startPct + frac * (pass.endPct - pass.startPct),
+          dryDeposit,
+          impastoHeight,
+          {
+            dryPigmentR,
+            dryPigmentG,
+            dryPigmentB,
+            dryK,
+            dryS,
+            dryErrR,
+            dryErrG,
+            dryErrB,
+            dryStickState,
+          }
+        );
+      }
       perm = (perm + primeStep) % totalCells;
       const gx = perm % cols;
       const gy = (perm / cols) | 0;
@@ -1786,6 +2749,7 @@ export function generatePastelChalk(
         dirY,
         halfLen,
         halfW,
+        stickIdx,
         pr,
         pg,
         pb,
@@ -1796,31 +2760,133 @@ export function generatePastelChalk(
     }
   }
 
-  // Dry pigment chamois smudging (soft-pastel & Neocolor II dry blending)
+  if (dryK && dryS && dryTint && dryErrR && dryErrG && dryErrB && dryStickState) {
+    if (mixBlendStrength > 0.05) {
+      const burnishScale = mixBlendStrength * (isOil ? 0.68 : isNeocolor ? 0.58 : 0.45);
+      for (let p = 0; p < n; p++) {
+        if (isKmMixMap[p] !== 1 || dryDeposit[p] < 0.03 || dryStickState[p] === -1) continue;
+        const s1 = stickMap[p];
+        const s2 = secondStickMap[p];
+        const r2 = secondStickProb[p] / 255;
+        if (s1 === s2 || r2 <= 0.01) continue;
+
+        const t1 = Math.max(0.15, stickTint[s1]);
+        const t2 = Math.max(0.15, stickTint[s2]);
+        const w1 = (1 - r2) * t1;
+        const w2 = r2 * t2;
+        const invW = 1 / (w1 + w2);
+        const a1 = w1 * invW;
+        const a2 = w2 * invW;
+
+        const bAmt = burnishScale;
+        const invB = 1 - bAmt;
+        const kOff = p * FAST_BANDS;
+        const o1 = s1 * FAST_BANDS;
+        const o2 = s2 * FAST_BANDS;
+
+        for (let b = 0; b < FAST_BANDS; b++) {
+          const targetK = stickK8[o1 + b] * a1 + stickK8[o2 + b] * a2;
+          dryK[kOff + b] = dryK[kOff + b] * invB + targetK * bAmt;
+        }
+        const targetS = stickS8[s1] * a1 + stickS8[s2] * a2;
+        dryS[p] = dryS[p] * invB + targetS * bAmt;
+        dryErrR[p] = dryErrR[p] * invB + (stickErrR[s1] * a1 + stickErrR[s2] * a2) * bAmt;
+        dryErrG[p] = dryErrG[p] * invB + (stickErrG[s1] * a1 + stickErrG[s2] * a2) * bAmt;
+        dryErrB[p] = dryErrB[p] * invB + (stickErrB[s1] * a1 + stickErrB[s2] * a2) * bAmt;
+        dryStickState[p] = -2;
+      }
+    }
+
+    for (let p = 0; p < n; p++) {
+      if (dryStickState[p] !== -2) continue;
+      const [mr, mg, mb] = ks8ToSrgbBytes(dryK, p * FAST_BANDS, dryS[p]);
+      dryPigmentR[p] = clamp(mr + dryErrR[p], 0, 255);
+      dryPigmentG[p] = clamp(mg + dryErrG[p], 0, 255);
+      dryPigmentB[p] = clamp(mb + dryErrB[p], 0, 255);
+    }
+  }
+
   const dryPigmentRgb = new Uint8ClampedArray(n * 3);
 
   if (!isOil && params.smudgeAmount > 0.01) {
     const smudge = clamp(params.smudgeAmount, 0, 1) * (isNeocolor ? 0.65 : 1.0);
     const smudgeDist = 1.5 + smudge * 4.5;
+    const taps: Array<[number, number]> = [
+      [-1.0, 0.12],
+      [-0.5, 0.2],
+      [0.5, 0.2],
+      [1.0, 0.12],
+    ];
+    const tmpSmudgeK = dryK ? new Float32Array(FAST_BANDS) : null;
 
     for (let y = 0; y < safeH; y++) {
       const row = y * safeW;
       for (let x = 0; x < safeW; x++) {
         const p = row + x;
+        const j = p * 3;
         const dx = smudgeTx[p] * smudgeDist;
         const dy = smudgeTy[p] * smudgeDist;
+
+        if (dryK && dryS && dryErrR && dryErrG && dryErrB && dryStickState && tmpSmudgeK && dryStickState[p] !== -1) {
+          const baseState = dryStickState[p];
+          let allSameStick = baseState >= 0;
+          const kOff = p * FAST_BANDS;
+          for (let b = 0; b < FAST_BANDS; b++) tmpSmudgeK[b] = dryK[kOff + b] * 0.36;
+          let accS = dryS[p] * 0.36;
+          let accER = dryErrR[p] * 0.36;
+          let accEG = dryErrG[p] * 0.36;
+          let accEB = dryErrB[p] * 0.36;
+          let wSum = 0.36;
+
+          for (let t = 0; t < taps.length; t++) {
+            const sx = clamp(Math.round(x + dx * taps[t][0]), 0, safeW - 1);
+            const sy = clamp(Math.round(y + dy * taps[t][0]), 0, safeH - 1);
+            const sp = sy * safeW + sx;
+            if (dryDeposit[sp] < 0.03 || dryStickState[sp] === -1) continue;
+            if (dryStickState[sp] !== baseState) allSameStick = false;
+            const colorDiff =
+              Math.abs(dryPigmentR[sp] - dryPigmentR[p]) +
+              Math.abs(dryPigmentG[sp] - dryPigmentG[p]) +
+              Math.abs(dryPigmentB[sp] - dryPigmentB[p]);
+            const edgeKeep = colorDiff < 140 ? 1 : 0.22;
+            const wt = taps[t][1] * edgeKeep;
+            const spOff = sp * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) tmpSmudgeK[b] += dryK[spOff + b] * wt;
+            accS += dryS[sp] * wt;
+            accER += dryErrR[sp] * wt;
+            accEG += dryErrG[sp] * wt;
+            accEB += dryErrB[sp] * wt;
+            wSum += wt;
+          }
+
+          if (allSameStick) {
+            dryPigmentRgb[j] = clamp(Math.round(dryPigmentR[p]), 0, 255);
+            dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentG[p]), 0, 255);
+            dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentB[p]), 0, 255);
+          } else {
+            const blend = smudge * 0.78 * (0.35 + 0.65 * dryDeposit[p]);
+            const invB = 1 - blend;
+            const invSum = 1 / wSum;
+            for (let b = 0; b < FAST_BANDS; b++) {
+              tmpSmudgeK[b] = dryK[kOff + b] * invB + tmpSmudgeK[b] * invSum * blend;
+            }
+            const sMix = dryS[p] * invB + accS * invSum * blend;
+            const erMix = dryErrR[p] * invB + accER * invSum * blend;
+            const egMix = dryErrG[p] * invB + accEG * invSum * blend;
+            const ebMix = dryErrB[p] * invB + accEB * invSum * blend;
+            const [mr, mg, mb] = ks8ToSrgbBytes(tmpSmudgeK, 0, sMix);
+            dryPigmentRgb[j] = clamp(Math.round(mr + erMix), 0, 255);
+            dryPigmentRgb[j + 1] = clamp(Math.round(mg + egMix), 0, 255);
+            dryPigmentRgb[j + 2] = clamp(Math.round(mb + ebMix), 0, 255);
+          }
+          continue;
+        }
 
         let accR = dryPigmentR[p] * 0.36;
         let accG = dryPigmentG[p] * 0.36;
         let accB = dryPigmentB[p] * 0.36;
         let wSum = 0.36;
 
-        const taps: Array<[number, number]> = [
-          [-1.0, 0.12],
-          [-0.5, 0.2],
-          [0.5, 0.2],
-          [1.0, 0.12],
-        ];
         for (let t = 0; t < taps.length; t++) {
           const sx = clamp(Math.round(x + dx * taps[t][0]), 0, safeW - 1);
           const sy = clamp(Math.round(y + dy * taps[t][0]), 0, safeH - 1);
@@ -1840,7 +2906,6 @@ export function generatePastelChalk(
 
         const blend = smudge * 0.78 * (0.35 + 0.65 * dryDeposit[p]);
         const invB = 1 - blend;
-        const j = p * 3;
         dryPigmentRgb[j] = clamp(Math.round(dryPigmentR[p] * invB + (accR / wSum) * blend), 0, 255);
         dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentG[p] * invB + (accG / wSum) * blend), 0, 255);
         dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentB[p] * invB + (accB / wSum) * blend), 0, 255);
@@ -1854,13 +2919,492 @@ export function generatePastelChalk(
     }
   }
 
-  // Wet / dissolved wash buffers (separate from dry pigment so manual wet-brush painting & global washes layer naturally)
+  emitWetPreview(
+    !isOil && params.smudgeAmount > 0.01 ? 'Blended & smudged dry strokes…' : 'Burnishing pigment mixes…',
+    effectiveWaterWash > 0.01 ? 84 : 94,
+    dryDeposit,
+    impastoHeight,
+    { dryResolved: dryPigmentRgb }
+  );
+
+  return {
+    dryPigmentRgb,
+    dryDeposit,
+    impastoHeight,
+    flowAngle: effectiveFlowAngle,
+    strokeCount,
+  };
+}
+
+/** Main DSP entry point: synthesize Neocolor II, Soft/Chalk Pastel, or Oil Pastel artwork. */
+export function generatePastelChalk(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: PastelChalkParams,
+  options?: PastelGenerateOptions
+): PastelChalkResult {
+  const safeW = Math.max(0, Math.floor(width));
+  const safeH = Math.max(0, Math.floor(height));
+  const n = safeW * safeH;
+  const nowMs = (): number =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+  const onProgress = options?.onProgress;
+  const minInitialDelayMs = options?.minInitialDelayMs ?? 100;
+  const minIntervalMs = options?.minIntervalMs ?? 120;
+  const maxPreviewDim = Math.max(64, Math.round(options?.maxPreviewDimension ?? 640));
+  const startTimeMs = nowMs();
+  const progressState = { lastEmitMs: -Infinity, hasEmittedProgress: false };
+  const cache = options?.cache;
+  const imageKey = options?.imageKey ?? '';
+
+  if (n === 0) {
+    return {
+      width: 0,
+      height: 0,
+      medium: params.medium,
+      compositeRgba: new Uint8ClampedArray(0),
+      pigmentRgb: new Uint8ClampedArray(0),
+      dryPigmentRgb: new Uint8ClampedArray(0),
+      dryDeposit: new Float32Array(0),
+      wetPigmentRgb: new Uint8ClampedArray(0),
+      wetDeposit: new Float32Array(0),
+      waterMap: new Float32Array(0),
+      wetEdgeRing: new Float32Array(0),
+      paperHeight: new Float32Array(0),
+      depositMap: new Float32Array(0),
+      impastoHeight: new Float32Array(0),
+      flowAngle: new Float32Array(0),
+      stickMap: new Uint8Array(0),
+      sticks: [],
+      mixRecipes: [],
+      preflight: {
+        medium: params.medium,
+        paperType: params.paperType,
+        physicalWidthMm: Math.round(params.drawingWidthIn * 254) / 10,
+        physicalHeightMm: Math.round(params.drawingWidthIn * 254) / 10,
+        effectiveStrokeWidthPx: params.strokeWidth,
+        effectiveStrokeLengthPx: params.strokeLength,
+        stickWidthMm: params.stickTipWidthMm,
+        strokeLengthMm: params.strokeLengthMm,
+        pigmentCoveragePct: 0,
+        wetWashCoveragePct: 0,
+        paperShowThroughPct: 100,
+        strokeCount: 0,
+        stickCount: 0,
+        fugitiveStickCount: 0,
+        status: 'safe',
+        warnings: [],
+      },
+    };
+  }
+
+  const physMetrics = resolvePhysicalStrokeMetrics(safeW, params);
+  const isOil = params.medium === 'oil-pastel';
+  const isNeocolor = params.medium === 'neocolor-ii';
+  const pressure = clamp(params.pressure, 0.2, 1.0);
+  const toothStrength = clamp(params.toothStrength, 0, 1);
+  const effectiveWaterWash =
+    isOil ? 0 : clamp(params.waterWash ?? 0, 0, 1);
+  const useSubtractive = params.subtractiveMixing !== false;
+  const allowStickMixes = params.allowStickMixes !== false;
+  const mixBlendStrength = clamp(params.mixBlendStrength ?? 0.6, 0, 1);
+
+  // Stage 1: Paper heightmap (cached by substrate geometry & seed)
+  const paperKey = `${safeW}x${safeH}|${params.paperType}|${physMetrics.effectivePaperScale.toFixed(4)}|${params.seed}`;
+  let paperHeight: Float32Array;
+  if (cache && cache.paperKey === paperKey && cache.paperHeight && cache.paperHeight.length === n) {
+    paperHeight = cache.paperHeight;
+  } else {
+    paperHeight = buildPaperHeightmap(
+      safeW,
+      safeH,
+      params.paperType,
+      physMetrics.effectivePaperScale,
+      params.seed
+    );
+    if (cache) {
+      cache.paperKey = paperKey;
+      cache.paperHeight = paperHeight;
+    }
+  }
+
+  // Stage 2: Stick matching + tunedRgb (waterWash only affects Lab matching when a calibratedPalette is active)
+  const hasCalibration = Boolean(params.calibratedPalette && Object.keys(params.calibratedPalette).length > 0);
+  const calKey = hasCalibration
+    ? Object.keys(params.calibratedPalette!)
+        .sort()
+        .map((code) => {
+          const e = params.calibratedPalette![code];
+          return `${code}:${e.dryHex}:${e.wetHex ?? ''}`;
+        })
+        .join(',')
+    : '';
+  const disabledKey = (params.disabledStickCodes ?? []).slice().sort().join(',');
+  const stickMatchKey = `${imageKey}|${safeW}x${safeH}|${params.stickCount}|${disabledKey}|${params.medium}|${params.vibrancy}|${params.chalkiness}|${hasCalibration ? effectiveWaterWash.toFixed(3) : '0'}|${allowStickMixes ? 1 : 0}|${calKey}`;
+
+  let stickMatch: StickMatchStageResult;
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.stickMatchKey === stickMatchKey &&
+    cache.stickMatch &&
+    cache.stickMatch.stickMap.length === n
+  ) {
+    stickMatch = cache.stickMatch;
+  } else {
+    stickMatch = matchNeocolorStickBox(
+      rgba,
+      safeW,
+      safeH,
+      params.stickCount,
+      params.disabledStickCodes ?? [],
+      params.medium,
+      params.vibrancy,
+      params.chalkiness,
+      effectiveWaterWash,
+      params.calibratedPalette,
+      allowStickMixes
+    );
+    if (cache && imageKey !== '') {
+      cache.stickMatchKey = stickMatchKey;
+      cache.stickMatch = stickMatch;
+    }
+  }
+
+  const { sticks, stickMap, secondStickMap, secondStickProb, isKmMixMap, tunedRgb, mixRecipes } = stickMatch;
+
+  // Stage 3: Structure tensor (depends only on tunedRgb / image + medium + vibrancy + chalkiness)
+  const tensorKey = `${imageKey}|${safeW}x${safeH}|${params.medium}|${params.vibrancy}|${params.chalkiness}`;
+  let tensor: StructureTensorStageResult;
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.tensorKey === tensorKey &&
+    cache.tensor &&
+    cache.tensor.gradMag.length === n
+  ) {
+    tensor = cache.tensor;
+  } else {
+    tensor = computeStructureTensor(tunedRgb, safeW, safeH);
+    if (cache && imageKey !== '') {
+      cache.tensorKey = tensorKey;
+      cache.tensor = tensor;
+    }
+  }
+
+  const paperRgb = hexToRgb(params.paperHex);
+  const previewStride = Math.max(1, Math.ceil(Math.max(safeW, safeH) / maxPreviewDim));
+  const previewW = Math.max(1, Math.ceil(safeW / previewStride));
+  const previewH = Math.max(1, Math.ceil(safeH / previewStride));
+  const previewRelief = isOil
+    ? clamp(params.impastoRelief, 0, 1)
+    : isNeocolor
+      ? clamp(params.impastoRelief, 0, 1) * 0.55
+      : 0;
+  const previewUseDirectional = isOil || (isNeocolor && previewRelief > 0.01);
+  const previewPaperReliefW = (isOil ? 0.55 : 0.35) * toothStrength;
+
+  const emitProgressPreview = (
+    stage: string,
+    percent: number,
+    dryDeposit: Float32Array,
+    impastoHeight: Float32Array,
+    opts?: {
+      dryPigmentR?: Float32Array;
+      dryPigmentG?: Float32Array;
+      dryPigmentB?: Float32Array;
+      dryK?: Float32Array | null;
+      dryS?: Float32Array | null;
+      dryErrR?: Float32Array | null;
+      dryErrG?: Float32Array | null;
+      dryErrB?: Float32Array | null;
+      dryStickState?: Int16Array | null;
+      dryResolved?: Uint8ClampedArray;
+      wet?: {
+        wetPigmentRgb: Uint8ClampedArray;
+        wetDeposit: Float32Array;
+        wetEdgeRing: Float32Array;
+      };
+    },
+    force = false
+  ): void => {
+    if (!onProgress) return;
+    const now = nowMs();
+    if (!progressState.hasEmittedProgress) {
+      if (!force && now - startTimeMs < minInitialDelayMs) return;
+    } else if (!force && now - progressState.lastEmitMs < minIntervalMs) {
+      return;
+    }
+
+    const out = new Uint8ClampedArray(previewW * previewH * 4);
+    const dryResolved = opts?.dryResolved;
+    const wetBuf = opts?.wet;
+    const dryPigmentR = opts?.dryPigmentR;
+    const dryPigmentG = opts?.dryPigmentG;
+    const dryPigmentB = opts?.dryPigmentB;
+    const dryK = opts?.dryK;
+    const dryS = opts?.dryS;
+    const dryErrR = opts?.dryErrR;
+    const dryErrG = opts?.dryErrG;
+    const dryErrB = opts?.dryErrB;
+    const dryStickState = opts?.dryStickState;
+
+    for (let py = 0; py < previewH; py++) {
+      const sy = Math.min(safeH - 1, py * previewStride);
+      const row = sy * safeW;
+      const yPrev = Math.max(0, sy - 1) * safeW;
+      const yNext = Math.min(safeH - 1, sy + 1) * safeW;
+      const outRow = py * previewW;
+
+      for (let px = 0; px < previewW; px++) {
+        const sx = Math.min(safeW - 1, px * previewStride);
+        const p = row + sx;
+        const i = (outRow + px) * 4;
+        const ph = paperHeight[p];
+        const paperShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+        const pr = clamp(paperRgb.r * paperShade, 0, 255);
+        const pg = clamp(paperRgb.g * paperShade, 0, 255);
+        const pb = clamp(paperRgb.b * paperShade, 0, 255);
+
+        let surfaceR = pr;
+        let surfaceG = pg;
+        let surfaceB = pb;
+        if (wetBuf) {
+          const wDepRaw = wetBuf.wetDeposit[p];
+          if (wDepRaw > 0.002) {
+            const j = p * 3;
+            const wDep = clamp(wDepRaw, 0, 0.96);
+            const edgeDark = 1 - wetBuf.wetEdgeRing[p] * 0.34;
+            const valleyGran = 1 - (1 - ph) * 0.14 * clamp(wDepRaw, 0, 1.2);
+            const wr = wetBuf.wetPigmentRgb[j] * edgeDark * valleyGran;
+            const wg = wetBuf.wetPigmentRgb[j + 1] * edgeDark * valleyGran;
+            const wb = wetBuf.wetPigmentRgb[j + 2] * edgeDark * valleyGran;
+            const stainR = pr * (wr / 255) * 0.44 + wr * 0.56;
+            const stainG = pg * (wg / 255) * 0.44 + wg * 0.56;
+            const stainB = pb * (wb / 255) * 0.44 + wb * 0.56;
+            const invW = 1 - wDep;
+            surfaceR = pr * invW + stainR * wDep;
+            surfaceG = pg * invW + stainG * wDep;
+            surfaceB = pb * invW + stainB * wDep;
+          }
+        }
+
+        const dDep = clamp(dryDeposit[p], 0, 1);
+        let dr: number;
+        let dg: number;
+        let db: number;
+        if (dryResolved) {
+          const j = p * 3;
+          dr = dryResolved[j];
+          dg = dryResolved[j + 1];
+          db = dryResolved[j + 2];
+        } else if (
+          dDep > 0.002 &&
+          dryStickState &&
+          dryStickState[p] === -2 &&
+          dryK &&
+          dryS &&
+          dryErrR &&
+          dryErrG &&
+          dryErrB
+        ) {
+          const [mr, mg, mb] = ks8ToSrgbBytes(dryK, p * FAST_BANDS, dryS[p]);
+          dr = clamp(mr + dryErrR[p], 0, 255);
+          dg = clamp(mg + dryErrG[p], 0, 255);
+          db = clamp(mb + dryErrB[p], 0, 255);
+        } else if (dryPigmentR && dryPigmentG && dryPigmentB) {
+          dr = dryPigmentR[p];
+          dg = dryPigmentG[p];
+          db = dryPigmentB[p];
+        } else {
+          dr = pr;
+          dg = pg;
+          db = pb;
+        }
+
+        const invD = 1 - dDep;
+        const baseR = surfaceR * invD + dr * dDep;
+        const baseG = surfaceG * invD + dg * dDep;
+        const baseB = surfaceB * invD + db * dDep;
+
+        if (previewUseDirectional) {
+          let shade = (ph - 0.5) * (isOil ? 20 : 14) * toothStrength;
+          if (previewRelief > 0.01 || toothStrength > 0.01) {
+            const xPrev = Math.max(0, sx - 1);
+            const xNext = Math.min(safeW - 1, sx + 1);
+            const hL = impastoHeight[row + xPrev] * previewRelief + paperHeight[row + xPrev] * previewPaperReliefW;
+            const hR = impastoHeight[row + xNext] * previewRelief + paperHeight[row + xNext] * previewPaperReliefW;
+            const hU = impastoHeight[yPrev + sx] * previewRelief + paperHeight[yPrev + sx] * previewPaperReliefW;
+            const hD = impastoHeight[yNext + sx] * previewRelief + paperHeight[yNext + sx] * previewPaperReliefW;
+            const directional = -((hR - hL) * 0.72 + (hD - hU) * 0.72);
+            shade += directional * (isOil ? 36 : 26);
+          }
+          out[i] = clamp(Math.round(baseR + shade * 1.02), 0, 255);
+          out[i + 1] = clamp(Math.round(baseG + shade), 0, 255);
+          out[i + 2] = clamp(Math.round(baseB + shade * 0.94), 0, 255);
+          out[i + 3] = 255;
+        } else {
+          const dustScale = isNeocolor ? 16 : 28;
+          const dust = (ph - 0.5) * dustScale * toothStrength * (0.45 + 0.55 * dDep);
+          out[i] = clamp(Math.round(baseR + dust), 0, 255);
+          out[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
+          out[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
+          out[i + 3] = 255;
+        }
+      }
+    }
+
+    progressState.lastEmitMs = nowMs();
+    progressState.hasEmittedProgress = true;
+    onProgress({
+      width: previewW,
+      height: previewH,
+      rgba: out,
+      stage,
+      percent: clamp(Math.round(percent), 0, 99),
+    });
+  };
+
+  // Stage 4: Dry stroke synthesis + K-M burnish + chamois smudge (cached so waterWash/waterLoad tweaks are fast!)
+  const stickAnglesKey = params.stickAngles
+    ? Object.keys(params.stickAngles)
+        .sort()
+        .map((c) => `${c}:${params.stickAngles![c]}`)
+        .join(',')
+    : '';
+  const dryStageKey = [
+    paperKey,
+    stickMatchKey,
+    physMetrics.effectiveStrokeWidthPx.toFixed(3),
+    physMetrics.effectiveStrokeLengthPx.toFixed(3),
+    pressure.toFixed(3),
+    toothStrength.toFixed(3),
+    params.contourFollow.toFixed(3),
+    params.strokeAngleDeg,
+    params.colorAngleSpreadDeg ?? 0,
+    stickAnglesKey,
+    params.smudgeAmount.toFixed(3),
+    params.trueStickColor ? 1 : 0,
+    useSubtractive ? 1 : 0,
+    mixBlendStrength.toFixed(3),
+  ].join('|');
+
+  let dryPigmentRgb: Uint8ClampedArray;
+  let dryDeposit: Float32Array;
+  let impastoHeight: Float32Array;
+  let effectiveFlowAngle: Float32Array;
+  let strokeCount: number;
+
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.dryStageKey === dryStageKey &&
+    cache.dryStage &&
+    cache.dryStage.dryDeposit.length === n
+  ) {
+    // Clone cached post-smudge dry buffers because wet wash mutates dryDeposit & impastoHeight in-place
+    dryPigmentRgb = new Uint8ClampedArray(cache.dryStage.dryPigmentRgb);
+    dryDeposit = new Float32Array(cache.dryStage.dryDeposit);
+    impastoHeight = new Float32Array(cache.dryStage.impastoHeight);
+    effectiveFlowAngle = new Float32Array(cache.dryStage.flowAngle);
+    strokeCount = cache.dryStage.strokeCount;
+  } else {
+    const { tx, ty, gradMag, flowAngle } = resolveStrokeFlowField(
+      tensor,
+      n,
+      params.contourFollow,
+      params.strokeAngleDeg
+    );
+    const dryRes = runDryStrokeAndSmudgeStage({
+      safeW,
+      safeH,
+      params,
+      physMetrics,
+      paperHeight,
+      stickMatch,
+      tx,
+      ty,
+      gradMag,
+      flowAngle,
+      effectiveWaterWash,
+      useSubtractive,
+      mixBlendStrength,
+      onProgress,
+      minInitialDelayMs,
+      minIntervalMs,
+      maxPreviewDim,
+      startTimeMs,
+      progressState,
+      emitWetPreview: emitProgressPreview,
+    });
+    dryPigmentRgb = dryRes.dryPigmentRgb;
+    dryDeposit = dryRes.dryDeposit;
+    impastoHeight = dryRes.impastoHeight;
+    effectiveFlowAngle = dryRes.flowAngle;
+    strokeCount = dryRes.strokeCount;
+
+    if (cache && imageKey !== '') {
+      cache.dryStageKey = dryStageKey;
+      cache.dryStage = {
+        dryPigmentRgb: new Uint8ClampedArray(dryPigmentRgb),
+        dryDeposit: new Float32Array(dryDeposit),
+        impastoHeight: new Float32Array(impastoHeight),
+        flowAngle: new Float32Array(effectiveFlowAngle),
+        strokeCount,
+      };
+    }
+  }
+
+  // Stage 5: Global wet-brush wash (only allocate wetColorHintRgb when wet wash is actually active!)
   const wetPigmentRgb = new Uint8ClampedArray(n * 3);
   const wetDeposit = new Float32Array(n);
   const waterMap = new Float32Array(n);
   const wetEdgeRing = new Float32Array(n);
 
   if (effectiveWaterWash > 0.01) {
+    const stickWetRenderRgb: Array<[number, number, number]> = params.trueStickColor
+      ? sticks.map((st) => [st.wetR, st.wetG, st.wetB])
+      : sticks.map((st) =>
+          tunePigmentRgb(st.wetR, st.wetG, st.wetB, params.medium, params.vibrancy, params.chalkiness * 0.4)
+        );
+
+    const wetColorHintRgb = new Uint8ClampedArray(n * 3);
+    for (let p = 0, j = 0; p < n; p++, j += 3) {
+      const s1 = stickMap[p];
+      const wRgb1 = stickWetRenderRgb[s1] ?? stickWetRenderRgb[0];
+      if (!wRgb1) continue;
+      const prob2 = secondStickProb[p] / 255;
+      if (useSubtractive && isKmMixMap[p] === 1 && prob2 > 0.02) {
+        const s2 = secondStickMap[p];
+        const wRgb2 = stickWetRenderRgb[s2] ?? wRgb1;
+        const st1 = sticks[s1];
+        const st2 = sticks[s2];
+        const [mr, mg, mb] = mixRgbSubtractiveFast(
+          wRgb1[0],
+          wRgb1[1],
+          wRgb1[2],
+          wRgb2[0],
+          wRgb2[1],
+          wRgb2[2],
+          prob2,
+          st1?.tintStrength ?? 1,
+          st2?.tintStrength ?? 1,
+          computePastelScatteringScale(st1?.opacityFactor ?? 0.75, params.medium, true),
+          computePastelScatteringScale(st2?.opacityFactor ?? 0.75, params.medium, true)
+        );
+        wetColorHintRgb[j] = mr;
+        wetColorHintRgb[j + 1] = mg;
+        wetColorHintRgb[j + 2] = mb;
+      } else {
+        wetColorHintRgb[j] = clamp(Math.round(wRgb1[0]), 0, 255);
+        wetColorHintRgb[j + 1] = clamp(Math.round(wRgb1[1]), 0, 255);
+        wetColorHintRgb[j + 2] = clamp(Math.round(wRgb1[2]), 0, 255);
+      }
+    }
+
     // Organic brush-wash field modulated by low-frequency noise so global wash has authentic hand-brushed puddles & edges
     const noiseScale = 0.022 / Math.max(0.5, physMetrics.effectivePaperScale * 0.65);
     for (let y = 0; y < safeH; y++) {
@@ -1891,6 +3435,18 @@ export function generatePastelChalk(
       medium: params.medium,
       waterLoad: params.waterLoad ?? 0.55,
       wetColorHintRgb,
+      subtractiveMixing: useSubtractive,
+      onDissolved: () => {
+        emitProgressPreview('Dissolving water wash…', 89, dryDeposit, impastoHeight, {
+          dryResolved: dryPigmentRgb,
+          wet: { wetPigmentRgb, wetDeposit, wetEdgeRing },
+        });
+      },
+    });
+
+    emitProgressPreview('Flowing wash blooms…', 96, dryDeposit, impastoHeight, {
+      dryResolved: dryPigmentRgb,
+      wet: { wetPigmentRgb, wetDeposit, wetEdgeRing },
     });
   }
 
@@ -1966,6 +3522,10 @@ export function generatePastelChalk(
     status = 'caution';
   }
 
+  // When a persistent worker cache is active, return owned copies of cached buffers so Transferable postMessage never detaches cache entries
+  const outPaperHeight = cache ? new Float32Array(paperHeight) : paperHeight;
+  const outStickMap = cache ? new Uint8Array(stickMap) : stickMap;
+
   return {
     width: safeW,
     height: safeH,
@@ -1978,12 +3538,18 @@ export function generatePastelChalk(
     wetDeposit,
     waterMap,
     wetEdgeRing,
-    paperHeight,
+    paperHeight: outPaperHeight,
     depositMap,
     impastoHeight,
     flowAngle: effectiveFlowAngle,
-    stickMap,
+    stickMap: outStickMap,
     sticks,
+    mixRecipes,
+    compositedWith: {
+      paperHex: params.paperHex,
+      toothStrength,
+      impastoRelief: params.impastoRelief,
+    },
     preflight: {
       medium: params.medium,
       paperType: params.paperType,
@@ -2011,11 +3577,19 @@ export interface WetCompositeBuffers {
   wetEdgeRing: Float32Array;
 }
 
+export interface PastelCompositeRect {
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
 /**
- * Fast surface compositing pass: layers dissolved wet wash (with valley granulation
- * and drying backrun edge darkening) under dry pastel pigment over toned paper + raking-light relief.
+ * Dirty-rectangle surface compositing pass: writes directly into `targetRgba` strictly
+ * within `rect` (expanded by 1px for directional relief shading) so manual touch-up
+ * brush drags and undo/redo repaint in < 1 ms even on 4068px canvases.
  */
-export function compositePastelSurface(
+export function compositePastelSurfaceRect(
   dryPigmentRgb: Uint8ClampedArray,
   paperHeight: Float32Array,
   dryDeposit: Float32Array,
@@ -2026,11 +3600,14 @@ export function compositePastelSurface(
   paperHex: string,
   toothStrengthRaw: number,
   impastoReliefRaw: number,
+  targetRgba: Uint8ClampedArray,
+  rect: PastelCompositeRect,
   wetBuffers?: WetCompositeBuffers
-): Uint8ClampedArray {
+): PastelCompositeRect {
   const n = width * height;
-  const out = new Uint8ClampedArray(n * 4);
-  if (n === 0) return out;
+  if (n === 0 || targetRgba.length < n * 4) {
+    return { x0: 0, y0: 0, x1: 0, y1: 0 };
+  }
 
   const paperRgb = hexToRgb(paperHex);
   const toothStrength = clamp(toothStrengthRaw, 0, 1);
@@ -2051,12 +3628,18 @@ export function compositePastelSurface(
       : 0;
   const useDirectionalRelief = isOil || (isNeocolor && relief > 0.01);
   const paperReliefW = (isOil ? 0.55 : 0.35) * toothStrength;
+  const pad = useDirectionalRelief ? 1 : 0;
 
-  for (let y = 0; y < height; y++) {
+  const x0 = clamp(Math.floor(rect.x0) - pad, 0, width - 1);
+  const y0 = clamp(Math.floor(rect.y0) - pad, 0, height - 1);
+  const x1 = clamp(Math.ceil(rect.x1) + pad, x0, width - 1);
+  const y1 = clamp(Math.ceil(rect.y1) + pad, y0, height - 1);
+
+  for (let y = y0; y <= y1; y++) {
     const row = y * width;
     const yPrev = Math.max(0, y - 1) * width;
     const yNext = Math.min(height - 1, y + 1) * width;
-    for (let x = 0; x < width; x++) {
+    for (let x = x0; x <= x1; x++) {
       const p = row + x;
       const i = p * 4;
       const j = p * 3;
@@ -2080,9 +3663,9 @@ export function compositePastelSurface(
           const wg = wetPigmentRgb[j + 1] * edgeDark * valleyGran;
           const wb = wetPigmentRgb[j + 2] * edgeDark * valleyGran;
           // Semi-translucent watercolor stain blends paper luminance with dissolved pigment
-          const stainR = (pr * (wr / 255)) * 0.44 + wr * 0.56;
-          const stainG = (pg * (wg / 255)) * 0.44 + wg * 0.56;
-          const stainB = (pb * (wb / 255)) * 0.44 + wb * 0.56;
+          const stainR = pr * (wr / 255) * 0.44 + wr * 0.56;
+          const stainG = pg * (wg / 255) * 0.44 + wg * 0.56;
+          const stainB = pb * (wb / 255) * 0.44 + wb * 0.56;
           const invW = 1 - wDep;
           surfaceR = pr * invW + stainR * wDep;
           surfaceG = pg * invW + stainG * wDep;
@@ -2109,21 +3692,146 @@ export function compositePastelSurface(
           const directional = -((hR - hL) * 0.72 + (hD - hU) * 0.72);
           shade += directional * (isOil ? 36 : 26);
         }
-        out[i] = clamp(Math.round(baseR + shade * 1.02), 0, 255);
-        out[i + 1] = clamp(Math.round(baseG + shade), 0, 255);
-        out[i + 2] = clamp(Math.round(baseB + shade * 0.94), 0, 255);
-        out[i + 3] = 255;
+        targetRgba[i] = clamp(Math.round(baseR + shade * 1.02), 0, 255);
+        targetRgba[i + 1] = clamp(Math.round(baseG + shade), 0, 255);
+        targetRgba[i + 2] = clamp(Math.round(baseB + shade * 0.94), 0, 255);
+        targetRgba[i + 3] = 255;
       } else {
         const dustScale = isNeocolor ? 16 : 28;
         const dust = (ph - 0.5) * dustScale * toothStrength * (0.45 + 0.55 * dDep);
-        out[i] = clamp(Math.round(baseR + dust), 0, 255);
-        out[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
-        out[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
-        out[i + 3] = 255;
+        targetRgba[i] = clamp(Math.round(baseR + dust), 0, 255);
+        targetRgba[i + 1] = clamp(Math.round(baseG + dust), 0, 255);
+        targetRgba[i + 2] = clamp(Math.round(baseB + dust), 0, 255);
+        targetRgba[i + 3] = 255;
       }
     }
   }
+  return { x0, y0, x1, y1 };
+}
+
+/**
+ * Fast surface compositing pass: layers dissolved wet wash (with valley granulation
+ * and drying backrun edge darkening) under dry pastel pigment over toned paper + raking-light relief.
+ */
+export function compositePastelSurface(
+  dryPigmentRgb: Uint8ClampedArray,
+  paperHeight: Float32Array,
+  dryDeposit: Float32Array,
+  impastoHeight: Float32Array,
+  width: number,
+  height: number,
+  medium: PastelMedium,
+  paperHex: string,
+  toothStrengthRaw: number,
+  impastoReliefRaw: number,
+  wetBuffers?: WetCompositeBuffers
+): Uint8ClampedArray {
+  const n = width * height;
+  const out = new Uint8ClampedArray(n * 4);
+  if (n === 0) return out;
+  compositePastelSurfaceRect(
+    dryPigmentRgb,
+    paperHeight,
+    dryDeposit,
+    impastoHeight,
+    width,
+    height,
+    medium,
+    paperHex,
+    toothStrengthRaw,
+    impastoReliefRaw,
+    out,
+    { x0: 0, y0: 0, x1: width - 1, y1: height - 1 },
+    wetBuffers
+  );
   return out;
+}
+
+/**
+ * Dirty-rectangle view renderer writing directly into an existing `targetRgba` buffer
+ * (supports `'composite'` and `'wet-wash'` live touch-up repaints without scanning the full canvas).
+ */
+export function renderPastelViewRectRgba(
+  result: PastelChalkResult,
+  viewMode: PastelViewMode,
+  paperHex: string,
+  targetRgba: Uint8ClampedArray,
+  rect: PastelCompositeRect,
+  finishOpts?: { toothStrength: number; impastoRelief: number }
+): PastelCompositeRect {
+  const {
+    width,
+    height,
+    dryPigmentRgb,
+    dryDeposit,
+    wetPigmentRgb,
+    wetDeposit,
+    waterMap,
+    wetEdgeRing,
+    paperHeight,
+    impastoHeight,
+  } = result;
+  const n = width * height;
+  if (n === 0 || targetRgba.length < n * 4) return { x0: 0, y0: 0, x1: 0, y1: 0 };
+
+  if (viewMode === 'composite') {
+    return compositePastelSurfaceRect(
+      dryPigmentRgb,
+      paperHeight,
+      dryDeposit,
+      impastoHeight,
+      width,
+      height,
+      result.medium,
+      paperHex,
+      finishOpts?.toothStrength ?? 0.62,
+      finishOpts?.impastoRelief ?? 0.42,
+      targetRgba,
+      rect,
+      { wetPigmentRgb, wetDeposit, wetEdgeRing }
+    );
+  }
+
+  const x0 = clamp(Math.floor(rect.x0), 0, width - 1);
+  const y0 = clamp(Math.floor(rect.y0), 0, height - 1);
+  const x1 = clamp(Math.ceil(rect.x1), x0, width - 1);
+  const y1 = clamp(Math.ceil(rect.y1), y0, height - 1);
+
+  if (viewMode === 'wet-wash') {
+    const paper = hexToRgb(paperHex);
+    for (let y = y0; y <= y1; y++) {
+      const row = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const p = row + x;
+        const i = p * 4;
+        const j = p * 3;
+        const wDep = clamp(wetDeposit[p], 0, 1);
+        const water = clamp(waterMap[p], 0, 1);
+        const ring = wetEdgeRing[p];
+        if (wDep > 0.005) {
+          const edgeDark = 1 - ring * 0.48;
+          const wr = wetPigmentRgb[j] * edgeDark;
+          const wg = wetPigmentRgb[j + 1] * edgeDark;
+          const wb = wetPigmentRgb[j + 2] * edgeDark;
+          targetRgba[i] = clamp(Math.round(paper.r * (1 - wDep) + wr * wDep), 0, 255);
+          targetRgba[i + 1] = clamp(Math.round(paper.g * (1 - wDep) + wg * wDep), 0, 255);
+          targetRgba[i + 2] = clamp(Math.round(paper.b * (1 - wDep) + wb * wDep), 0, 255);
+        } else {
+          const tint = water * 0.14;
+          targetRgba[i] = clamp(Math.round(paper.r * (1 - tint) + 160 * tint), 0, 255);
+          targetRgba[i + 1] = clamp(Math.round(paper.g * (1 - tint) + 200 * tint), 0, 255);
+          targetRgba[i + 2] = clamp(Math.round(paper.b * (1 - tint) + 235 * tint), 0, 255);
+        }
+        targetRgba[i + 3] = 255;
+      }
+    }
+    return { x0, y0, x1, y1 };
+  }
+
+  // Fallback for static diagnostic views ('paper-tooth', 'stroke-flow', 'stick-map')
+  const full = renderPastelViewRgba(result, viewMode, paperHex, finishOpts);
+  targetRgba.set(full);
+  return { x0: 0, y0: 0, x1: width - 1, y1: height - 1 };
 }
 
 /** Render the active diagnostic or proof view to an RGBA pixel buffer. */
@@ -2155,6 +3863,17 @@ export function renderPastelViewRgba(
 
   if (viewMode === 'composite') {
     if (finishOpts && dryPigmentRgb.length === n * 3 && impastoHeight.length === n) {
+      // Zero-cost fast path: reuse worker-rendered compositeRgba when finish parameters match identically
+      const cw = result.compositedWith;
+      if (
+        cw &&
+        compositeRgba.length === n * 4 &&
+        cw.paperHex.toLowerCase() === paperHex.toLowerCase() &&
+        Math.abs(cw.toothStrength - clamp(finishOpts.toothStrength, 0, 1)) < 1e-4 &&
+        Math.abs(cw.impastoRelief - finishOpts.impastoRelief) < 1e-4
+      ) {
+        return compositeRgba;
+      }
       return compositePastelSurface(
         dryPigmentRgb,
         paperHeight,
@@ -2283,6 +4002,17 @@ export function buildPastelRecipeNotes(
       const stars = formatLightfastnessStars(st.lightfastness).padEnd(3, ' ');
       lines.push(
         `  • ${st.code} ${st.name.padEnd(16, ' ')} ${st.hex.toUpperCase()} ${stars} [Box ${st.minSetSize}] (${st.coveragePct.toFixed(1)}%)${st.isCalibrated ? ' *Calibrated' : ''}`
+      );
+    }
+  }
+
+  if (result.mixRecipes && result.mixRecipes.length > 0) {
+    lines.push('', '2-STICK SUBTRACTIVE MIX RECIPES (KUBELKA-MUNK):');
+    for (const mx of result.mixRecipes) {
+      const p1 = Math.round(mx.primaryRatio * 100);
+      const p2 = Math.round(mx.secondaryRatio * 100);
+      lines.push(
+        `  • ${mx.primaryCode} ${mx.primaryName} (${p1}%) + ${mx.secondaryCode} ${mx.secondaryName} (${p2}%) -> ${mx.mixedHex.toUpperCase()} (${mx.coveragePct.toFixed(1)}% area)${mx.note ? ` — ${mx.note}` : ''}`
       );
     }
   }
