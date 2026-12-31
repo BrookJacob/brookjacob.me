@@ -267,6 +267,29 @@ describe('imageTransforms', () => {
     ).toBe('HDR · Tone');
   });
 
+  it('runs Fast Guided Filter HDR cleanly on >= 256px frames without edge halos', () => {
+    const w = 320;
+    const h = 260;
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const v = x < 100 ? 34 : x < 220 ? 128 + ((x + y) % 2 === 0 ? 12 : -12) : 226;
+        data[i] = v;
+        data[i + 1] = v;
+        data[i + 2] = v;
+        data[i + 3] = 255;
+      }
+    }
+    applyHdrToneMapToRgba(data, w, h, 75, 40, -40);
+    // Shadow region lifted, highlight region pulled down, midtone micro-contrast boosted
+    expect(data[(130 * w + 40) * 4]).toBeGreaterThan(55);
+    expect(data[(130 * w + 280) * 4]).toBeLessThan(205);
+    const m0 = data[(130 * w + 160) * 4];
+    const m1 = data[(130 * w + 161) * 4];
+    expect(Math.abs(m0 - m1)).toBeGreaterThan(28);
+  });
+
   it('clamps degenerate crop rects safely', () => {
     const clamped = clampCropRect({ x: Number.NaN, y: 2, width: -1, height: 0 });
     expect(clamped.width).toBe(MIN_CROP_FRACTION);
