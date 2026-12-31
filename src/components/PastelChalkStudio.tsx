@@ -195,6 +195,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 1.0,
       toothStrength: 0.62,
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+      strokeLengthMm: 28,
       pressure: 0.78,
       contourFollow: 0.82,
       smudgeAmount: 0.18,
@@ -219,6 +220,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 1.0,
       toothStrength: 0.66,
       stickTipWidthMm: 5.5,
+      strokeLengthMm: 20,
       pressure: 0.76,
       contourFollow: 0.8,
       smudgeAmount: 0.2,
@@ -243,6 +245,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 1.0,
       toothStrength: 0.72,
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+      strokeLengthMm: 26,
       pressure: 0.7,
       contourFollow: 0.8,
       smudgeAmount: 0.36,
@@ -266,6 +269,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 1.05,
       toothStrength: 0.48,
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+      strokeLengthMm: 30,
       pressure: 0.84,
       contourFollow: 0.85,
       impastoRelief: 0.72,
@@ -288,6 +292,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 0.95,
       toothStrength: 0.65,
       stickTipWidthMm: 6.0,
+      strokeLengthMm: 22,
       pressure: 0.82,
       contourFollow: 0.75,
       smudgeAmount: 0.16,
@@ -311,6 +316,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       paperScale: 1.1,
       toothStrength: 0.8,
       stickTipWidthMm: 7.0,
+      strokeLengthMm: 24,
       pressure: 0.64,
       contourFollow: 0.72,
       smudgeAmount: 0.3,
@@ -393,6 +399,14 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
   merged.stickTipWidthMm = Math.min(
     18,
     Math.max(2.5, Number(merged.stickTipWidthMm) || NEOCOLOR_II_DIAMETER_MM)
+  );
+  merged.strokeLengthMm = Math.min(
+    80,
+    Math.max(4, Number(merged.strokeLengthMm) || DEFAULT_PASTEL_PARAMS.strokeLengthMm)
+  );
+  merged.strokeLength = Math.min(
+    80,
+    Math.max(6, Math.round(Number(merged.strokeLength) || DEFAULT_PASTEL_PARAMS.strokeLength))
   );
   merged.waterWash = Math.min(1, Math.max(0, Number(merged.waterWash) || 0));
   merged.waterLoad = Math.min(1, Math.max(0.1, Number(merged.waterLoad) || 0.55));
@@ -1241,8 +1255,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     return [
       { label: 'Sheet Size', value: `${pf.physicalWidthMm} × ${pf.physicalHeightMm} mm` },
       {
-        label: 'Stick Scale',
-        value: `${physicalMetrics.stickWidthMm.toFixed(1)} mm → ${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px`,
+        label: 'Stick / Stroke',
+        value: `${physicalMetrics.stickWidthMm.toFixed(1)}×${Math.round(physicalMetrics.strokeLengthMm)} mm (${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×${physicalMetrics.effectiveStrokeLengthPx.toFixed(1)} px)`,
       },
       {
         label: 'Pigment / Wash',
@@ -1554,8 +1568,9 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
               {result && (
                 <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
                   {viewLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot; (Ø
-                  {physicalMetrics.stickWidthMm.toFixed(1)}mm →{' '}
-                  {physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}px) · Neocolor II (
+                  {physicalMetrics.stickWidthMm.toFixed(1)}×{Math.round(physicalMetrics.strokeLengthMm)}
+                  mm → {physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×
+                  {physicalMetrics.effectiveStrokeLengthPx.toFixed(1)}px) · Neocolor II (
                   {result.sticks.length}/30)
                   {activeCalibrationProfile ? ` · Cal: ${activeCalibrationProfile.name}` : ''}
                 </div>
@@ -1614,6 +1629,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 hint={`Ø ${physicalMetrics.stickWidthMm.toFixed(1)} mm stick resolves at ${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)} px.`}
                 onChange={(v) => updateParams({ drawingWidthIn: v }, 'drawingWidthIn')}
               />
+              {params.physicalScaleLock ? (
+                <SliderField
+                  label="Stroke Length"
+                  value={params.strokeLengthMm}
+                  min={4}
+                  max={80}
+                  step={1}
+                  valueDisplay={`${Math.round(params.strokeLengthMm)} mm`}
+                  onChange={(v) => updateParams({ strokeLengthMm: v }, 'strokeLengthMm')}
+                />
+              ) : (
+                <SliderField
+                  label="Stroke Length"
+                  value={params.strokeLength}
+                  min={6}
+                  max={80}
+                  step={2}
+                  valueDisplay={`${params.strokeLength} px`}
+                  onChange={(v) => updateParams({ strokeLength: v }, 'strokeLength')}
+                />
+              )}
               <SliderField
                 label="Hand Pressure"
                 value={Math.round(params.pressure * 100)}
@@ -1717,7 +1753,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       </label>
                       <StudioHelpTip
                         label="Real Ø 8.65 mm Neocolor II Scale"
-                        body="Derives pixel stroke width, length, and paper grain pitch directly from Physical Sheet Width (in) so 8×8″ vs 16×16″ accurately reflects what a real stick can resolve."
+                        body="Derives pixel stroke width, stroke length, and paper grain pitch from Physical Sheet Width (in) and real millimeter measurements so 8×8″ vs 16×16″ accurately reflects what a real stick can resolve."
                       />
                     </div>
                     <input
@@ -1767,6 +1803,16 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                         hint={`At ${params.drawingWidthIn.toFixed(1)} in wide, fine detail resolves to ~${physicalMetrics.minResolvableDetailMm} mm.`}
                         onChange={(v) => updateParams({ stickTipWidthMm: v }, 'stickTipWidthMm')}
                       />
+                      <SliderField
+                        label="Stroke Length"
+                        value={params.strokeLengthMm}
+                        min={4}
+                        max={80}
+                        step={1}
+                        valueDisplay={`${Math.round(params.strokeLengthMm)} mm (${physicalMetrics.effectiveStrokeLengthPx.toFixed(1)} px)`}
+                        hint="Short marks (4–12 mm) dab & stipple; longer marks (35–80 mm) sweep gesturally."
+                        onChange={(v) => updateParams({ strokeLengthMm: v }, 'strokeLengthMm')}
+                      />
                     </>
                   ) : (
                     <>
@@ -1782,8 +1828,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       <SliderField
                         label="Stroke Length (px)"
                         value={params.strokeLength}
-                        min={8}
-                        max={44}
+                        min={6}
+                        max={80}
                         step={2}
                         valueDisplay={`${params.strokeLength} px`}
                         onChange={(v) => updateParams({ strokeLength: v }, 'strokeLength')}
