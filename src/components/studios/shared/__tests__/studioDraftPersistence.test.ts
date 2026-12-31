@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
+  clearOutputPreview,
   clearPhotoDraft,
+  createInMemoryOutputPreviewStore,
   createInMemoryPhotoDraftStore,
+  isValidOutputPreviewRecord,
   isValidPhotoDraftRecord,
+  loadOutputPreview,
   loadPhotoDraft,
   saveFilePhotoDraft,
+  saveOutputPreview,
   savePresetPhotoDraft,
 } from '../studioPhotoDraftDb';
+import { computePreviewDimensions } from '../useStudioPreviewCache';
 import { createSnapshotHistoryReducer } from '../useSnapshotHistory';
 import {
   INITIAL_DOT_MATRIX_SNAPSHOT,
@@ -105,6 +111,68 @@ describe('studioPhotoDraftDb', () => {
     await expect(saveFilePhotoDraft('rgb-dot-matrix', blob, 'photo.png')).resolves.toBeUndefined();
     await expect(loadPhotoDraft('rgb-dot-matrix')).resolves.toBeNull();
     await expect(clearPhotoDraft('rgb-dot-matrix')).resolves.toBeUndefined();
+    await expect(saveOutputPreview('rgb-dot-matrix', blob, 800, 600)).resolves.toBeUndefined();
+    await expect(loadOutputPreview('rgb-dot-matrix')).resolves.toBeNull();
+    await expect(clearOutputPreview('rgb-dot-matrix')).resolves.toBeUndefined();
+  });
+
+  it('validates, isolates, overwrites, and clears output preview records', async () => {
+    const blob = new Blob([new Uint8Array([82, 73, 70, 70])], { type: 'image/webp' });
+
+    expect(
+      isValidOutputPreviewRecord({
+        studioKey: 'pastel-chalk',
+        blob,
+        width: 1200,
+        height: 900,
+        updatedAt: Date.now(),
+      })
+    ).toBe(true);
+
+    expect(isValidOutputPreviewRecord(null)).toBe(false);
+    expect(
+      isValidOutputPreviewRecord({
+        studioKey: 'pastel-chalk',
+        blob: new Blob([]),
+        width: 800,
+        height: 600,
+        updatedAt: Date.now(),
+      })
+    ).toBe(false);
+    expect(
+      isValidOutputPreviewRecord({
+        studioKey: 'pastel-chalk',
+        blob,
+        width: 0,
+        height: 600,
+        updatedAt: Date.now(),
+      })
+    ).toBe(false);
+
+    const store = createInMemoryOutputPreviewStore();
+    expect(await store.load('pastel-chalk')).toBeNull();
+
+    await store.save('pastel-chalk', blob, 1600, 1200);
+    await store.save('quantization', blob, 800, 600);
+
+    const pastelRec = await store.load('pastel-chalk');
+    expect(pastelRec?.width).toBe(1600);
+    expect(pastelRec?.height).toBe(1200);
+    expect(pastelRec?.blob.size).toBe(4);
+
+    await store.clear('pastel-chalk');
+    expect(await store.load('pastel-chalk')).toBeNull();
+    expect(await store.load('quantization')).not.toBeNull();
+  });
+});
+
+describe('computePreviewDimensions', () => {
+  it('keeps dimensions unchanged when within maxDim and scales proportionally when larger', () => {
+    expect(computePreviewDimensions(800, 600, 1200)).toEqual({ width: 800, height: 600 });
+    expect(computePreviewDimensions(2400, 1600, 1200)).toEqual({ width: 1200, height: 800 });
+    expect(computePreviewDimensions(1500, 3000, 1200)).toEqual({ width: 600, height: 1200 });
+    expect(computePreviewDimensions(0, 500, 1200)).toEqual({ width: 0, height: 0 });
+    expect(computePreviewDimensions(-10, 500, 1200)).toEqual({ width: 0, height: 0 });
   });
 });
 
