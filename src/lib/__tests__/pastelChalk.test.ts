@@ -6,12 +6,16 @@ import {
   applyWetBrushSimulation,
   buildPaperHeightmap,
   buildPastelRecipeNotes,
+  compositePastelSurface,
+  compositePastelSurfaceRect,
   generatePastelChalk,
   renderPastelViewRgba,
   resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
+  type PastelEngineCache,
   type PastelMedium,
   type PastelPaperType,
+  type PastelProgressFrame,
   type PastelViewMode,
 } from '../pastelChalk';
 
@@ -638,5 +642,159 @@ describe('pastelChalk engine', () => {
     expect(resolveEffectiveStickAngleDeg(0, 2, 90, 60)).toBeCloseTo(60, 1);
     expect(resolveEffectiveStickAngleDeg(1, 2, 90, 60)).toBeCloseTo(120, 1);
     expect(resolveEffectiveStickAngleDeg(0, 2, 90, 60, 15)).toBeCloseTo(15, 1);
+  });
+
+  it('streams progressive preview frames across passes and water wash without altering final pixels', () => {
+    const w = 96;
+    const h = 72;
+    const rgba = makeColorTestImage(w, h);
+    const params = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      waterWash: 0.45,
+      strokeWidth: 4,
+      strokeLength: 14,
+      seed: 19,
+    };
+
+    const frames: PastelProgressFrame[] = [];
+    const withProgress = generatePastelChalk(rgba, w, h, params, {
+      onProgress: (frame) => frames.push(frame),
+      minInitialDelayMs: 0,
+      minIntervalMs: 0,
+      maxPreviewDimension: 64,
+    });
+    const baseline = generatePastelChalk(rgba, w, h, params);
+
+    // Must emit multiple distinct progressive frames including stroke passes and wet wash
+    expect(frames.length).toBeGreaterThanOrEqual(4);
+
+    // Dimensions respect maxPreviewDimension while maintaining valid opaque RGBA buffers
+    for (const f of frames) {
+      expect(f.width).toBeGreaterThan(0);
+      expect(f.height).toBeGreaterThan(0);
+      expect(Math.max(f.width, f.height)).toBeLessThanOrEqual(64);
+      expect(f.rgba.length).toBe(f.width * f.height * 4);
+      expect(f.rgba[3]).toBe(255);
+      expect(f.stage.length).toBeGreaterThan(0);
+      expect(f.percent).toBeGreaterThanOrEqual(0);
+      expect(f.percent).toBeLessThanOrEqual(99);
+    }
+
+    // Progress percentages are non-decreasing and visual output evolves from bare paper to layered strokes
+    for (let i = 1; i < frames.length; i++) {
+      expect(frames[i].percent).toBeGreaterThanOrEqual(frames[i - 1].percent);
+    }
+    const firstFrame = frames[0].rgba;
+    const lastFrame = frames[frames.length - 1].rgba;
+    let deltaSum = 0;
+    for (let i = 0; i < firstFrame.length; i += 4) {
+      deltaSum +=
+        Math.abs(firstFrame[i] - lastFrame[i]) +
+        Math.abs(firstFrame[i + 1] - lastFrame[i + 1]) +
+        Math.abs(firstFrame[i + 2] - lastFrame[i + 2]);
+    }
+    expect(deltaSum / (frames[0].width * frames[0].height)).toBeGreaterThan(5);
+
+    // Streaming progress previews must not alter the final synthesized result at all
+    expect(withProgress.compositeRgba).toEqual(baseline.compositeRgba);
+  });
+
+  it('reuses PastelEngineCache identically across parameter tweaks and supports O(1) compositeRgba fast path & dirty-rect compositing', () => {
+    const w = 72;
+    const h = 56;
+    const rgba = makeColorTestImage(w, h);
+    const cache: PastelEngineCache = {};
+
+    const p1 = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 18,
+      waterWash: 0.35,
+      waterLoad: 0.55,
+      impastoRelief: 0.5,
+    };
+    const p2 = { ...p1, waterWash: 0.7, waterLoad: 0.8 };
+    const p3 = { ...p1, strokeAngleDeg: 115, contourFollow: 0.3 };
+
+    const cached1 = generatePastelChalk(rgba, w, h, p1, { cache, imageKey: 'img1' });
+    const fresh1 = generatePastelChalk(rgba, w, h, p1);
+    expect(cached1.compositeRgba).toEqual(fresh1.compositeRgba);
+
+    // Stage 4 dry-cache hit (only waterWash/waterLoad changed) matches fresh run bit-for-bit
+    const cached2 = generatePastelChalk(rgba, w, h, p2, { cache, imageKey: 'img1' });
+    const fresh2 = generatePastelChalk(rgba, w, h, p2);
+    expect(cached2.compositeRgba).toEqual(fresh2.compositeRgba);
+    expect(cached2.wetDeposit).toEqual(fresh2.wetDeposit);
+
+    // Stage 1-3 cache hit (strokeAngleDeg & contourFollow changed) matches fresh run bit-for-bit
+    const cached3 = generatePastelChalk(rgba, w, h, p3, { cache, imageKey: 'img1' });
+    const fresh3 = generatePastelChalk(rgba, w, h, p3);
+    expect(cached3.compositeRgba).toEqual(fresh3.compositeRgba);
+
+    // Zero-cost fast path returns the exact compositeRgba reference when finish params match
+    const sameRef = renderPastelViewRgba(cached1, 'composite', p1.paperHex, {
+      toothStrength: p1.toothStrength,
+      impastoRelief: p1.impastoRelief,
+    });
+    expect(sameRef).toBe(cached1.compositeRgba);
+
+    // Changing paperHex triggers fresh recompositing
+    const darkRecomp = renderPastelViewRgba(cached1, 'composite', '#282c34', {
+      toothStrength: p1.toothStrength,
+      impastoRelief: p1.impastoRelief,
+    });
+    expect(darkRecomp).not.toBe(cached1.compositeRgba);
+
+    // Dirty-rect compositing matches full-canvas compositePastelSurface bit-for-bit inside the rect
+    const fullSurf = compositePastelSurface(
+      cached1.dryPigmentRgb,
+      cached1.paperHeight,
+      cached1.dryDeposit,
+      cached1.impastoHeight,
+      w,
+      h,
+      cached1.medium,
+      '#d8c5a3',
+      p1.toothStrength,
+      0.85,
+      {
+        wetPigmentRgb: cached1.wetPigmentRgb,
+        wetDeposit: cached1.wetDeposit,
+        wetEdgeRing: cached1.wetEdgeRing,
+      }
+    );
+    const partialTarget = new Uint8ClampedArray(w * h * 4);
+    const rect = { x0: 14, y0: 10, x1: 42, y1: 38 };
+    compositePastelSurfaceRect(
+      cached1.dryPigmentRgb,
+      cached1.paperHeight,
+      cached1.dryDeposit,
+      cached1.impastoHeight,
+      w,
+      h,
+      cached1.medium,
+      '#d8c5a3',
+      p1.toothStrength,
+      0.85,
+      partialTarget,
+      rect,
+      {
+        wetPigmentRgb: cached1.wetPigmentRgb,
+        wetDeposit: cached1.wetDeposit,
+        wetEdgeRing: cached1.wetEdgeRing,
+      }
+    );
+    for (let y = rect.y0; y <= rect.y1; y++) {
+      for (let x = rect.x0; x <= rect.x1; x++) {
+        const idx = (y * w + x) * 4;
+        expect(partialTarget[idx]).toBe(fullSurf[idx]);
+        expect(partialTarget[idx + 1]).toBe(fullSurf[idx + 1]);
+        expect(partialTarget[idx + 2]).toBe(fullSurf[idx + 2]);
+        expect(partialTarget[idx + 3]).toBe(255);
+      }
+    }
   });
 });
