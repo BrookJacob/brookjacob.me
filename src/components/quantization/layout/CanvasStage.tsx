@@ -6,9 +6,16 @@
  * split comparison wipe, and floating eyedropper / paint-options overlays.
  */
 import { useRef, useState, type FC, type PointerEvent as ReactPointerEvent } from 'react';
+import * as Slider from '@radix-ui/react-slider';
+import {
+  keyBlockLineWidthMm,
+  MAX_KEY_BLOCK_LINE_WIDTH_PX,
+  MIN_KEY_BLOCK_LINE_WIDTH_PX,
+} from '../../../lib/keyBlock';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useStudio } from '../state/useStudio';
 import { CanvasViewport, PIXELATED_ZOOM_THRESHOLD } from '../../studios/shared/CanvasViewport';
+import { IconCheck, IconExport } from '../../studios/shared/StudioIcons';
 import { ViewHeader } from './ViewHeader';
 import { ToolOptionsBar } from './ToolOptionsBar';
 
@@ -17,11 +24,17 @@ export interface CanvasStageProps {
 }
 
 export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
-  const { refs, snapshot, passes, view, worker, paint } = useStudio();
+  const { refs, snapshot, passes, view, ui, worker, paint, io } = useStudio();
   const { isMirrored } = snapshot;
-  const { hasOutput, imageSize } = worker;
+  const { hasOutput, isProcessing, imageSize } = worker;
   const viewMode = view.canvasViewMode;
   const splitCompareBase = view.splitCompareBase;
+  const physicalWidthMm = Math.round(ui.printWidthIn * 254) / 10;
+  const keyBlockStrokeMm = keyBlockLineWidthMm(
+    view.keyBlockLineWidth,
+    imageSize.width,
+    physicalWidthMm
+  );
 
   const [splitPercent, setSplitPercent] = useState<number>(50);
   const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
@@ -60,12 +73,14 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
   };
 
   const isPaintToolActive = paint.paintTool !== 'none';
+  const isPaintView = viewMode === 'output' || viewMode === 'split';
   const isToolInteractive =
-    view.isEyedropperActive || (isPaintToolActive && viewMode !== 'source' && hasOutput);
+    (view.isEyedropperActive && viewMode !== 'key-block') ||
+    (isPaintToolActive && isPaintView && hasOutput);
 
   const handleToolPointerDown = (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
     if (view.isEyedropperActive) {
-      if (!coord.inBounds) return;
+      if (!coord.inBounds || viewMode === 'key-block') return;
       if (viewMode === 'source') {
         view.handleEyedropperSample(coord, 'source');
         return;
@@ -85,23 +100,25 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
       return;
     }
 
-    if (isPaintToolActive && viewMode !== 'source') {
+    if (isPaintToolActive && isPaintView) {
       paint.handlePaintPointerDown(coord, e);
     }
   };
 
   const isBrushCursorTool =
-    paint.paintTool === 'brush' ||
-    paint.paintTool === 'restore' ||
-    (paint.paintTool === 'carve' && paint.carveMode === 'brush');
+    isPaintView &&
+    (paint.paintTool === 'brush' ||
+      paint.paintTool === 'restore' ||
+      (paint.paintTool === 'carve' && paint.carveMode === 'brush'));
 
-  const toolCursorClass = view.isEyedropperActive
-    ? 'cursor-crosshair ring-2 ring-inset ring-paper-accent dark:ring-carbon-accent'
-    : isBrushCursorTool
-    ? 'cursor-none'
-    : isPaintToolActive
-    ? 'cursor-crosshair'
-    : undefined;
+  const toolCursorClass =
+    view.isEyedropperActive && viewMode !== 'key-block'
+      ? 'cursor-crosshair ring-2 ring-inset ring-paper-accent dark:ring-carbon-accent'
+      : isBrushCursorTool
+      ? 'cursor-none'
+      : isPaintToolActive && isPaintView
+      ? 'cursor-crosshair'
+      : undefined;
 
   return (
     <section
@@ -113,8 +130,74 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
       {/* Floating View Header Bar */}
       <ViewHeader />
 
+      {/* Contextual Key Block Thickness & Quick Export Bar */}
+      {viewMode === 'key-block' && (
+        <div
+          role="toolbar"
+          aria-label="Key block controls"
+          className="px-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0"
+        >
+          <div className="max-w-full flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/92 dark:bg-carbon-bg/92 backdrop-blur-sm shadow-xs text-[11px]">
+            <span className="font-semibold text-paper-text dark:text-carbon-text shrink-0">
+              Line Width
+            </span>
+            <Slider.Root
+              value={[view.keyBlockLineWidth]}
+              min={MIN_KEY_BLOCK_LINE_WIDTH_PX}
+              max={MAX_KEY_BLOCK_LINE_WIDTH_PX}
+              step={0.5}
+              onValueChange={([next]) => {
+                if (typeof next === 'number') view.setKeyBlockLineWidth(next);
+              }}
+              className="relative flex items-center select-none touch-none w-28 h-5 cursor-pointer"
+            >
+              <Slider.Track className="relative grow h-1.5 rounded-full bg-paper-border dark:bg-carbon-border overflow-hidden">
+                <Slider.Range className="absolute h-full rounded-full bg-paper-accent dark:bg-carbon-accent" />
+              </Slider.Track>
+              <Slider.Thumb
+                aria-label="Key block line thickness in pixels"
+                className="block w-3.5 h-3.5 rounded-full bg-paper-bg dark:bg-carbon-bg border-2 border-paper-accent dark:border-carbon-accent shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent pointer-coarse:w-5 pointer-coarse:h-5"
+              />
+            </Slider.Root>
+            <span className="font-mono text-[10px] text-paper-muted dark:text-carbon-muted shrink-0">
+              {view.keyBlockLineWidth}px
+              {keyBlockStrokeMm > 0 ? ` · ${keyBlockStrokeMm.toFixed(2)}mm` : ''}
+            </span>
+            <span
+              role="separator"
+              aria-orientation="vertical"
+              className="w-px h-4 border-l border-paper-border dark:border-carbon-border shrink-0"
+            />
+            <div className="inline-flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={!hasOutput || isProcessing}
+                onClick={() => void io.handleDownloadKeyBlockPng()}
+                className="min-h-[26px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+              >
+                {io.keyBlockPngFeedback ? (
+                  <IconCheck className="w-3 h-3" />
+                ) : (
+                  <IconExport className="w-3 h-3" />
+                )}
+                <span>PNG</span>
+              </button>
+              <button
+                type="button"
+                disabled={!hasOutput || isProcessing}
+                onClick={() => io.handleDownloadKeyBlockSvg(physicalWidthMm)}
+                className="min-h-[26px] inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text font-semibold hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 cursor-pointer"
+              >
+                <IconExport className="w-3 h-3" />
+                <span>SVG</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Contextual Paint Tool Options Bar (Pro mode only) */}
-      <ToolOptionsBar />
+      {viewMode !== 'key-block' && <ToolOptionsBar />}
 
       {/* Stage Area */}
       <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
@@ -143,7 +226,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
           apiRef={refs.viewportApiRef}
           toolCursorClass={toolCursorClass}
           brushCursor={
-            viewMode !== 'source' && !view.isEyedropperActive && !view.isZoomToolActive
+            isPaintView && !view.isEyedropperActive && !view.isZoomToolActive
               ? {
                   diameterPx: paint.brushSize,
                   colorHex:
@@ -156,12 +239,12 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
           }
           onToolPointerDown={handleToolPointerDown}
           onToolPointerMove={
-            isPaintToolActive && !view.isEyedropperActive && viewMode !== 'source'
+            isPaintToolActive && !view.isEyedropperActive && isPaintView
               ? paint.handlePaintPointerMove
               : undefined
           }
           onToolPointerUp={
-            isPaintToolActive && !view.isEyedropperActive && viewMode !== 'source'
+            isPaintToolActive && !view.isEyedropperActive && isPaintView
               ? paint.handlePaintPointerUp
               : undefined
           }
@@ -219,6 +302,18 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
               />
             </div>
 
+            {/* Key Block Canvas (all smoothed color-change boundaries uniformly black) */}
+            <canvas
+              ref={refs.keyBlockCanvasRef}
+              style={{ imageRendering: canvasImageRendering }}
+              aria-label={`Key Block Color Boundaries (${view.keyBlockLineWidth}px${
+                isMirrored ? ', Mirrored for Block Transfer' : ''
+              })`}
+              className={`w-full h-full rounded-md shadow-sm ${
+                isMirrored ? '-scale-x-100' : ''
+              } ${viewMode === 'key-block' && hasOutput ? 'block' : 'hidden'}`}
+            />
+
             {/* Diagnostic / Lasso / Contrast Overlay Canvas */}
             <canvas
               ref={refs.overlayCanvasRef}
@@ -226,7 +321,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
               aria-hidden="true"
               className={`pointer-events-none absolute inset-0 w-full h-full rounded-md ${
                 isMirrored ? '-scale-x-100' : ''
-              } ${viewMode !== 'source' && hasOutput ? 'block' : 'hidden'}`}
+              } ${isPaintView && hasOutput ? 'block' : 'hidden'}`}
             />
 
             {/* Split Divider Handle */}
@@ -269,7 +364,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
             )}
 
             {/* Loading placeholder */}
-            {!hasOutput && viewMode === 'output' && (
+            {!hasOutput && (viewMode === 'output' || viewMode === 'key-block') && (
               <div className="absolute inset-0 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center justify-center text-center gap-2">
                 <span
                   className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin"
@@ -286,6 +381,8 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
           <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
             {viewMode === 'source'
               ? `${imageSize.width}×${imageSize.height}`
+              : viewMode === 'key-block'
+              ? `Key Block · ${view.keyBlockLineWidth}px${isMirrored ? ' · Mirrored' : ''}`
               : `Pass ${passes.currentStep} of ${passes.totalPasses}`}
           </div>
         )}

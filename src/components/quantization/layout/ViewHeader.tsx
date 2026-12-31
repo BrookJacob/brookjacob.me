@@ -25,12 +25,17 @@ export const ViewHeader: FC = () => {
         aria-label="Canvas view controls"
         className="max-w-full flex items-center gap-1.5 px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
       >
-        {/* Source | Output | Split */}
+        {/* Source | Output | Key Block | Split */}
         <ToggleGroup.Root
           type="single"
           value={view.canvasViewMode}
           onValueChange={(next) => {
-            if (next === 'source' || next === 'output' || next === 'split') {
+            if (
+              next === 'source' ||
+              next === 'output' ||
+              next === 'key-block' ||
+              next === 'split'
+            ) {
               view.setCanvasViewMode(next as CanvasViewMode);
             }
           }}
@@ -41,6 +46,7 @@ export const ViewHeader: FC = () => {
             [
               { id: 'source', label: 'Source' },
               { id: 'output', label: 'Output' },
+              { id: 'key-block', label: 'Key Block' },
               { id: 'split', label: 'Split' },
             ] as const
           ).map((item) => (
