@@ -450,23 +450,80 @@ describe('pastelChalk engine', () => {
     expect(edgeRingMax).toBeGreaterThan(0.2);
   });
 
-  it('scales stroke width and paper grain physically from drawingWidthIn when physicalScaleLock is on', () => {
+  it('scales stroke width, stroke length, and paper grain physically from drawingWidthIn when physicalScaleLock is on', () => {
     const smallMetrics = resolvePhysicalStrokeMetrics(640, {
       ...DEFAULT_PASTEL_PARAMS,
       physicalScaleLock: true,
       stickTipWidthMm: 8.65,
+      strokeLengthMm: 27,
       drawingWidthIn: 8,
     });
     const largeMetrics = resolvePhysicalStrokeMetrics(640, {
       ...DEFAULT_PASTEL_PARAMS,
       physicalScaleLock: true,
       stickTipWidthMm: 8.65,
+      strokeLengthMm: 27,
       drawingWidthIn: 16,
     });
+    const shortStrokeMetrics = resolvePhysicalStrokeMetrics(640, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      stickTipWidthMm: 8.65,
+      strokeLengthMm: 10,
+      drawingWidthIn: 11,
+    });
+    const longStrokeMetrics = resolvePhysicalStrokeMetrics(640, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      stickTipWidthMm: 8.65,
+      strokeLengthMm: 50,
+      drawingWidthIn: 11,
+    });
 
-    // At 8" wide, an 8.65mm stick spans ~2x as many working pixels as at 16" wide
+    // At 8" wide, an 8.65mm stick and 27mm stroke span ~2x as many working pixels as at 16" wide
     expect(smallMetrics.effectiveStrokeWidthPx).toBeCloseTo(largeMetrics.effectiveStrokeWidthPx * 2, 1);
+    expect(smallMetrics.effectiveStrokeLengthPx).toBeCloseTo(largeMetrics.effectiveStrokeLengthPx * 2, 1);
     expect(smallMetrics.effectivePaperScale).toBeGreaterThan(largeMetrics.effectivePaperScale * 1.5);
+
+    // Changing strokeLengthMm adjusts stroke length independently of stick contact width
+    expect(longStrokeMetrics.effectiveStrokeWidthPx).toBeCloseTo(shortStrokeMetrics.effectiveStrokeWidthPx, 3);
+    expect(longStrokeMetrics.effectiveStrokeLengthPx).toBeCloseTo(
+      shortStrokeMetrics.effectiveStrokeLengthPx * 5,
+      1
+    );
+    expect(shortStrokeMetrics.strokeLengthMm).toBe(10);
+    expect(longStrokeMetrics.strokeLengthMm).toBe(50);
+
+    // Changing strokeLengthMm visibly changes synthesized strokes in physical scale mode
+    const w = 72;
+    const h = 54;
+    const rgba = makeColorTestImage(w, h);
+    const shortRes = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      strokeLengthMm: 6,
+      waterWash: 0,
+    });
+    const longRes = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: true,
+      strokeLengthMm: 60,
+      waterWash: 0,
+    });
+    let diffSum = 0;
+    for (let i = 0; i < shortRes.compositeRgba.length; i += 4) {
+      diffSum +=
+        (Math.abs(shortRes.compositeRgba[i] - longRes.compositeRgba[i]) +
+          Math.abs(shortRes.compositeRgba[i + 1] - longRes.compositeRgba[i + 1]) +
+          Math.abs(shortRes.compositeRgba[i + 2] - longRes.compositeRgba[i + 2])) /
+        3;
+    }
+    expect(diffSum / (w * h)).toBeGreaterThan(2);
+    expect(shortRes.preflight.strokeLengthMm).toBe(6);
+    expect(longRes.preflight.strokeLengthMm).toBe(60);
+    expect(longRes.preflight.effectiveStrokeLengthPx).toBeGreaterThan(
+      shortRes.preflight.effectiveStrokeLengthPx * 3
+    );
   });
 
   it('uses calibrated dry and wet swatch profiles for CIELAB matching and rendering', () => {
