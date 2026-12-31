@@ -35,6 +35,8 @@ import {
   NEOCOLOR_II_BY_CODE,
   NEOCOLOR_II_DIAMETER_MM,
   PAPER_TYPE_OPTIONS,
+  PASTEL_LAYERS_MAX,
+  PASTEL_LAYERS_MIN,
   PASTEL_PAPER_PRESETS,
   STICK_GRIP_WIDTH_MM,
   analyzeNeocolorShopping,
@@ -43,6 +45,7 @@ import {
   formatLightfastnessStars,
   getDisabledCodesForSetSize,
   getNonArchivalStickCodes,
+  getPaperToothCapacity,
   renderPastelViewRectRgba,
   renderPastelViewRgba,
   resolveEffectiveStickAngleDeg,
@@ -97,6 +100,7 @@ import {
 import { getStudioUrl } from '../lib/urls';
 import { rgbToHex } from '../lib/colorMath';
 import { PastelMixLab, type ActiveMixBrushSelection } from './pastel/PastelMixLab';
+import { LayerDiminishingReturnsChart } from './pastel/LayerDiminishingReturnsChart';
 import type { ImageCoord } from '../lib/viewport';
 import {
   GooglePhotosExportButton,
@@ -212,6 +216,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
       strokeLengthMm: 28,
       pressure: 0.78,
+      layers: 4,
       contourFollow: 0.82,
       smudgeAmount: 0.18,
       impastoRelief: 0.38,
@@ -237,6 +242,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       stickTipWidthMm: 5.5,
       strokeLengthMm: 20,
       pressure: 0.76,
+      layers: 3,
       contourFollow: 0.8,
       smudgeAmount: 0.2,
       impastoRelief: 0.48,
@@ -262,6 +268,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
       strokeLengthMm: 26,
       pressure: 0.7,
+      layers: 3,
       contourFollow: 0.8,
       smudgeAmount: 0.36,
       chalkiness: 0.34,
@@ -286,6 +293,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
       strokeLengthMm: 30,
       pressure: 0.84,
+      layers: 4,
       contourFollow: 0.85,
       impastoRelief: 0.72,
       waterWash: 0,
@@ -296,10 +304,10 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
   },
   {
     id: 'uart-sanded-landscape',
-    label: 'Sanded Board Pastel',
-    badge: 'Grit',
+    label: 'UArt 400 Sanded Pastel',
+    badge: '400 Grit',
     description:
-      'Vibrant multi-layer strokes packed tightly into UArt mineral-sanded ochre board.',
+      'Vibrant 5-layer build-up packed cleanly into UArt 400-grit mineral-sanded ochre board (4–6 layer sweet spot).',
     payload: {
       medium: 'neocolor-ii',
       paperType: 'sanded',
@@ -308,7 +316,8 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       toothStrength: 0.65,
       stickTipWidthMm: 6.0,
       strokeLengthMm: 22,
-      pressure: 0.82,
+      pressure: 0.78,
+      layers: 5,
       contourFollow: 0.75,
       smudgeAmount: 0.16,
       waterWash: 0.18,
@@ -333,6 +342,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       stickTipWidthMm: 7.0,
       strokeLengthMm: 24,
       pressure: 0.64,
+      layers: 3,
       contourFollow: 0.72,
       smudgeAmount: 0.3,
       chalkiness: 0.42,
@@ -352,7 +362,7 @@ const SHORTCUTS: ReadonlyArray<StudioShortcutItem> = [
   { keys: 'B / S / W / I', action: 'Pastel Stick / Smudge / Wet Brush / Pick Stick' },
   { keys: '[ / ]', action: 'Decrease / increase manual brush size' },
   { keys: 'M', action: 'Toggle Mirror' },
-  { keys: '1 – 5', action: 'Pastel / Wet Wash / Paper Tooth / Flow / Stick Map' },
+  { keys: '1 – 6', action: 'Pastel / Wet Wash / Paper Tooth / Tooth Fill / Flow / Stick Map' },
   { keys: '+ / − / 0', action: 'Zoom in, zoom out, fit to screen' },
   { keys: '?', action: 'Toggle keyboard shortcuts' },
   { keys: 'Esc', action: 'Exit full screen' },
@@ -362,6 +372,7 @@ const VIEW_MODES: Array<{ id: PastelViewMode; label: string }> = [
   { id: 'composite', label: 'Pastel' },
   { id: 'wet-wash', label: 'Wet Wash' },
   { id: 'paper-tooth', label: 'Tooth' },
+  { id: 'tooth-fill', label: 'Tooth Fill' },
   { id: 'stroke-flow', label: 'Flow' },
   { id: 'stick-map', label: 'Stick Map' },
 ];
@@ -504,6 +515,7 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     p.stickTipWidthMm === q.stickTipWidthMm &&
     p.strokeLengthMm === q.strokeLengthMm &&
     p.pressure === q.pressure &&
+    p.layers === q.layers &&
     p.contourFollow === q.contourFollow &&
     p.strokeAngleDeg === q.strokeAngleDeg &&
     (p.colorAngleSpreadDeg ?? 0) === (q.colorAngleSpreadDeg ?? 0) &&
@@ -559,6 +571,13 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
   merged.strokeLength = Math.min(
     80,
     Math.max(6, Math.round(Number(merged.strokeLength) || DEFAULT_PASTEL_PARAMS.strokeLength))
+  );
+  merged.layers = Math.min(
+    PASTEL_LAYERS_MAX,
+    Math.max(
+      PASTEL_LAYERS_MIN,
+      Math.round(Number(merged.layers) || DEFAULT_PASTEL_PARAMS.layers)
+    )
   );
   merged.strokeAngleDeg = Math.min(
     180,
@@ -800,8 +819,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       } else if (key === '3') {
         setViewMode('paper-tooth');
       } else if (key === '4') {
-        setViewMode('stroke-flow');
+        setViewMode('tooth-fill');
       } else if (key === '5') {
+        setViewMode('stroke-flow');
+      } else if (key === '6') {
         setViewMode('stick-map');
       } else if (key === 'b') {
         wsRef.current.setActiveRailTool?.('paint');
@@ -1616,6 +1637,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         value: `${physicalMetrics.stickWidthMm.toFixed(1)}×${Math.round(physicalMetrics.strokeLengthMm)} mm (${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×${physicalMetrics.effectiveStrokeLengthPx.toFixed(1)} px)`,
       },
       {
+        label: 'Layers / Tooth',
+        value: `${pf.layers}L (Rec ${pf.recommendedLayers}L) · ${pf.meanToothFillPct.toFixed(0)}% fill · ${pf.cloggedAreaPct.toFixed(0)}% clogged`,
+      },
+      {
         label: 'Pigment / Wash',
         value: `${pf.pigmentCoveragePct.toFixed(1)}% total · ${pf.wetWashCoveragePct.toFixed(1)}% wet`,
       },
@@ -1664,15 +1689,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       ? 'WET WASH'
       : viewMode === 'paper-tooth'
         ? 'PAPER TOOTH'
-        : viewMode === 'stroke-flow'
-          ? 'STROKE FLOW'
-          : viewMode === 'stick-map'
-            ? 'STICK MAP'
-            : params.medium === 'oil-pastel'
-              ? 'OIL PASTEL'
-              : params.medium === 'neocolor-ii'
-                ? 'NEOCOLOR II'
-                : 'SOFT PASTEL';
+        : viewMode === 'tooth-fill'
+          ? 'TOOTH FILL'
+          : viewMode === 'stroke-flow'
+            ? 'STROKE FLOW'
+            : viewMode === 'stick-map'
+              ? 'STICK MAP'
+              : params.medium === 'oil-pastel'
+                ? 'OIL PASTEL'
+                : params.medium === 'neocolor-ii'
+                  ? 'NEOCOLOR II'
+                  : 'SOFT PASTEL';
+
+  const paperCapacity = useMemo(
+    () =>
+      getPaperToothCapacity(
+        params.paperType,
+        params.medium,
+        params.medium === 'oil-pastel' ? 0 : params.waterWash
+      ),
+    [params.paperType, params.medium, params.waterWash]
+  );
 
   const mediumShortLabel =
     params.medium === 'oil-pastel'
@@ -2008,9 +2045,29 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   )}
                 </div>
               )}
+              {result && viewMode === 'tooth-fill' && (
+                <div className="pointer-events-none absolute bottom-10 left-2.5 z-10 flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs text-[10px] font-mono">
+                  <span className="font-semibold text-paper-text dark:text-carbon-text">
+                    Tooth Fill ({result.preflight.substrateLabel})
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span
+                      className="w-24 h-2 rounded-full border border-black/15 inline-block"
+                      style={{
+                        background:
+                          'linear-gradient(90deg, #e2eef7 0%, #2dd4bf 28%, #84cc16 54%, #f59e0b 72%, #ef4444 86%, #9f1239 100%)',
+                      }}
+                    />
+                  </span>
+                  <span className="text-paper-muted dark:text-carbon-muted">
+                    Open → Sweet Spot → Clogged · Mean {result.preflight.meanToothFillPct.toFixed(0)}% ({result.preflight.cloggedAreaPct.toFixed(0)}% full)
+                  </span>
+                </div>
+              )}
               {result && (
                 <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                  {viewLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot; (Ø
+                  {viewLabel} · {result.preflight.substrateLabel} · {params.layers}L (Rec{' '}
+                  {result.preflight.recommendedLayers}L) · {params.drawingWidthIn.toFixed(1)}&quot; (Ø
                   {physicalMetrics.stickWidthMm.toFixed(1)}×{Math.round(physicalMetrics.strokeLengthMm)}
                   mm → {physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×
                   {physicalMetrics.effectiveStrokeLengthPx.toFixed(1)}px) · Neocolor II (
@@ -2111,6 +2168,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 valueDisplay={`${Math.round(params.pressure * 100)}%`}
                 onChange={(v) => updateParams({ pressure: v / 100 }, 'pressure')}
               />
+              <SliderField
+                label="Pastel Layers"
+                value={params.layers}
+                min={PASTEL_LAYERS_MIN}
+                max={PASTEL_LAYERS_MAX}
+                step={1}
+                valueDisplay={`${params.layers} layer${params.layers === 1 ? '' : 's'}`}
+                hint={`${paperCapacity.substrateLabel}: ${paperCapacity.sweetSpotRange[0]}–${paperCapacity.sweetSpotRange[1]} layer sweet spot${result ? ` · Rec: ${result.layerAnalysis.recommendedLayers}L` : ''}`}
+                onChange={(v) => updateParams({ layers: v }, 'layers')}
+              />
+              {result && result.layerAnalysis.points.length > 0 && (
+                <LayerDiminishingReturnsChart
+                  analysis={result.layerAnalysis}
+                  currentLayers={params.layers}
+                  isToothFillView={viewMode === 'tooth-fill'}
+                  onSelectLayers={(next) => updateParams({ layers: next }, 'layers')}
+                  onToggleToothFillView={() =>
+                    setViewMode((prev) => (prev === 'tooth-fill' ? 'composite' : 'tooth-fill'))
+                  }
+                />
+              )}
               {params.medium !== 'oil-pastel' ? (
                 <SliderField
                   label="Wet Brush Wash"
@@ -2338,6 +2416,33 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   valueDisplay={`${Math.round(params.pressure * 100)}%`}
                   onChange={(v) => updateParams({ pressure: v / 100 }, 'pressure')}
                 />
+                <SliderField
+                  label="Pastel Layers"
+                  helpSlot={
+                    <StudioHelpTip
+                      label="Progressive Layers & Paper Tooth Capacity"
+                      body="Builds the drawing pass-by-pass from broad underpainting to fine accents. UArt 400 sanded paper takes 4–6 layers well before grit fills up and extra strokes burnish or muddy."
+                    />
+                  }
+                  value={params.layers}
+                  min={PASTEL_LAYERS_MIN}
+                  max={PASTEL_LAYERS_MAX}
+                  step={1}
+                  valueDisplay={`${params.layers} layer${params.layers === 1 ? '' : 's'}`}
+                  hint={`${paperCapacity.substrateLabel} capacity ~${paperCapacity.effectiveLayers.toFixed(1)}L (${paperCapacity.sweetSpotRange[0]}–${paperCapacity.sweetSpotRange[1]} sweet spot).`}
+                  onChange={(v) => updateParams({ layers: v }, 'layers')}
+                />
+                {result && result.layerAnalysis.points.length > 0 && (
+                  <LayerDiminishingReturnsChart
+                    analysis={result.layerAnalysis}
+                    currentLayers={params.layers}
+                    isToothFillView={viewMode === 'tooth-fill'}
+                    onSelectLayers={(next) => updateParams({ layers: next }, 'layers')}
+                    onToggleToothFillView={() =>
+                      setViewMode((prev) => (prev === 'tooth-fill' ? 'composite' : 'tooth-fill'))
+                    }
+                  />
+                )}
                 <SliderField
                   label="Overall Stroke Angle"
                   helpSlot={
