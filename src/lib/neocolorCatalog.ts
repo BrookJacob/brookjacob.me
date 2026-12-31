@@ -11,6 +11,8 @@ import { hexToRgb, rgbToLab } from './colorMath';
 
 export type NeocolorLightfastness = 1 | 2 | 3;
 
+export type NeocolorOpacityClass = 'opaque' | 'semi-opaque' | 'semi-transparent';
+
 export type NeocolorSetSize = 10 | 15 | 30;
 
 /** Official physical diameter of a Caran d'Ache Neocolor II wax pastel stick (mm). */
@@ -60,6 +62,12 @@ export interface NeocolorStickDefinition {
   lab: readonly [number, number, number];
   /** Official Caran d'Ache Blue Wool Scale lightfastness rating (1 = *, 2 = **, 3 = ***). */
   lightfastness: NeocolorLightfastness;
+  /** Physical pigment opacity class in dry wax / wet glaze behavior. */
+  opacity: NeocolorOpacityClass;
+  /** Normalized pigment hiding / scattering factor (0.45 = translucent glaze, 0.96 = opaque cover). */
+  opacityFactor: number;
+  /** Relative Kubelka-Munk tinting strength (0.55 = delicate yellow, 2.0+ = dominant Prussian blue / black). */
+  tintStrength: number;
   /** Smallest standard metal tin assortment containing this stick (10, 15, or 30). */
   minSetSize: NeocolorSetSize;
 }
@@ -72,42 +80,45 @@ export interface StickCoverageItem {
   lightfastness?: NeocolorLightfastness;
 }
 
-const RAW_NEOCOLOR_II_30: ReadonlyArray<readonly [string, string, string, NeocolorLightfastness]> = [
-  ['001', 'White', '#FFFFFF', 3],
-  ['003', 'Light Grey', '#D3D3D3', 3],
-  ['005', 'Grey', '#808080', 2],
-  ['009', 'Black', '#222222', 3],
-  ['010', 'Yellow', '#FFE000', 3],
-  ['030', 'Orange', '#F68127', 2],
-  ['035', 'Ochre', '#DA9544', 1],
-  ['049', 'Raw Umber', '#6F4A2E', 2],
-  ['051', 'Salmon', '#F49983', 3],
-  ['059', 'Brown', '#6E473B', 2],
-  ['060', 'Vermilion', '#EB4027', 3],
-  ['065', 'Russet', '#9E472A', 1],
-  ['070', 'Scarlet', '#E2242A', 3],
-  ['080', 'Carmine', '#CC264D', 1],
-  ['081', 'Pink', '#E87A90', 2],
-  ['090', 'Purple', '#7B3F93', 3],
-  ['110', 'Lilac', '#B388CE', 1],
-  ['120', 'Violet', '#433E9B', 1],
-  ['131', 'Periwinkle Blue', '#7B88C3', 1],
-  ['140', 'Ultramarine', '#24499A', 3],
-  ['159', 'Prussian Blue', '#18355E', 3],
-  ['160', 'Cobalt Blue', '#1E72B9', 3],
-  ['161', 'Light Blue', '#59B9EA', 3],
-  ['171', 'Turquoise Blue', '#0097A9', 2],
-  ['180', 'Malachite Green', '#00855A', 3],
-  ['210', 'Emerald Green', '#00965E', 2],
-  ['230', 'Yellow Green', '#8CC63F', 2],
-  ['240', 'Lemon Yellow', '#FFED00', 3],
-  ['245', 'Light Olive', '#A4B66B', 2],
-  ['249', 'Olive', '#6F743E', 2],
+const RAW_NEOCOLOR_II_30: ReadonlyArray<
+  readonly [string, string, string, NeocolorLightfastness, NeocolorOpacityClass, number, number]
+> = [
+  // [code, name, hex, lightfastness, opacity, opacityFactor, tintStrength]
+  ['001', 'White', '#FFFFFF', 3, 'opaque', 0.96, 0.85],
+  ['003', 'Light Grey', '#D3D3D3', 3, 'opaque', 0.92, 0.82],
+  ['005', 'Grey', '#808080', 2, 'opaque', 0.90, 1.05],
+  ['009', 'Black', '#222222', 3, 'opaque', 0.95, 2.1],
+  ['010', 'Yellow', '#FFE000', 3, 'semi-opaque', 0.78, 0.62],
+  ['030', 'Orange', '#F68127', 2, 'semi-opaque', 0.76, 0.95],
+  ['035', 'Ochre', '#DA9544', 1, 'opaque', 0.88, 0.78],
+  ['049', 'Raw Umber', '#6F4A2E', 2, 'opaque', 0.88, 1.2],
+  ['051', 'Salmon', '#F49983', 3, 'opaque', 0.88, 0.72],
+  ['059', 'Brown', '#6E473B', 2, 'opaque', 0.90, 1.25],
+  ['060', 'Vermilion', '#EB4027', 3, 'semi-opaque', 0.80, 1.18],
+  ['065', 'Russet', '#9E472A', 1, 'opaque', 0.88, 1.15],
+  ['070', 'Scarlet', '#E2242A', 3, 'semi-opaque', 0.76, 1.32],
+  ['080', 'Carmine', '#CC264D', 1, 'semi-transparent', 0.60, 1.48],
+  ['081', 'Pink', '#E87A90', 2, 'opaque', 0.86, 0.76],
+  ['090', 'Purple', '#7B3F93', 3, 'semi-transparent', 0.62, 1.42],
+  ['110', 'Lilac', '#B388CE', 1, 'opaque', 0.86, 0.78],
+  ['120', 'Violet', '#433E9B', 1, 'semi-transparent', 0.60, 1.48],
+  ['131', 'Periwinkle Blue', '#7B88C3', 1, 'opaque', 0.86, 0.84],
+  ['140', 'Ultramarine', '#24499A', 3, 'semi-transparent', 0.62, 1.45],
+  ['159', 'Prussian Blue', '#18355E', 3, 'semi-transparent', 0.56, 1.95],
+  ['160', 'Cobalt Blue', '#1E72B9', 3, 'semi-opaque', 0.74, 1.35],
+  ['161', 'Light Blue', '#59B9EA', 3, 'opaque', 0.86, 0.85],
+  ['171', 'Turquoise Blue', '#0097A9', 2, 'semi-transparent', 0.64, 1.55],
+  ['180', 'Malachite Green', '#00855A', 3, 'semi-transparent', 0.64, 1.58],
+  ['210', 'Emerald Green', '#00965E', 2, 'semi-transparent', 0.66, 1.48],
+  ['230', 'Yellow Green', '#8CC63F', 2, 'semi-opaque', 0.78, 0.78],
+  ['240', 'Lemon Yellow', '#FFED00', 3, 'semi-opaque', 0.74, 0.56],
+  ['245', 'Light Olive', '#A4B66B', 2, 'opaque', 0.84, 0.80],
+  ['249', 'Olive', '#6F743E', 2, 'semi-opaque', 0.82, 1.12],
 ];
 
 /** Official 30-color Caran d'Ache Neocolor II Assortment Tin (Ref. 7500.330). */
 export const NEOCOLOR_II_30_SET: ReadonlyArray<NeocolorStickDefinition> = RAW_NEOCOLOR_II_30.map(
-  ([code, name, hex, lightfastness]) => {
+  ([code, name, hex, lightfastness, opacity, opacityFactor, tintStrength]) => {
     const { r, g, b } = hexToRgb(hex);
     const minSetSize: NeocolorSetSize = NEOCOLOR_II_10_CODES.has(code)
       ? 10
@@ -123,6 +134,9 @@ export const NEOCOLOR_II_30_SET: ReadonlyArray<NeocolorStickDefinition> = RAW_NE
       b,
       lab: rgbToLab(r, g, b),
       lightfastness,
+      opacity,
+      opacityFactor,
+      tintStrength,
       minSetSize,
     };
   }
@@ -131,6 +145,13 @@ export const NEOCOLOR_II_30_SET: ReadonlyArray<NeocolorStickDefinition> = RAW_NE
 export const NEOCOLOR_II_BY_CODE: ReadonlyMap<string, NeocolorStickDefinition> = new Map(
   NEOCOLOR_II_30_SET.map((st) => [st.code, st])
 );
+
+/** Human-readable opacity label for stick tooltips & Mix Lab UI. */
+export function describeOpacity(opacity: NeocolorOpacityClass): string {
+  if (opacity === 'opaque') return 'Opaque';
+  if (opacity === 'semi-opaque') return 'Semi-Opaque';
+  return 'Semi-Transparent';
+}
 
 /** Format a lightfastness rating (1..3) as visual stars (`★`, `★★`, `★★★`). */
 export function formatLightfastnessStars(rating: NeocolorLightfastness): string {
