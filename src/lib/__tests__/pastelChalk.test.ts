@@ -3,6 +3,7 @@ import { rgbToLab } from '../colorMath';
 import {
   DEFAULT_PASTEL_PARAMS,
   NEOCOLOR_II_30_SET,
+  PASTEL_FORM_MODE_OPTIONS,
   applyWetBrushSimulation,
   buildPaperHeightmap,
   buildPastelRecipeNotes,
@@ -11,12 +12,15 @@ import {
   computeLayerDiminishingReturns,
   generatePastelChalk,
   getPaperToothCapacity,
+  getPastelFormModeLabel,
+  isValidPastelFormMode,
   renderPastelViewRectRgba,
   renderPastelViewRgba,
   resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
   sampleToothFillHeatmapRgb,
   type PastelEngineCache,
+  type PastelFormMode,
   type PastelMedium,
   type PastelPaperType,
   type PastelProgressFrame,
@@ -1056,5 +1060,181 @@ describe('pastelChalk engine', () => {
     const freshC2 = generatePastelChalk(rgba, w, h, { ...baseCfg, layers: 5, waterWash: 0.6, washAfterLayer: 1 });
     expect(c2.compositeRgba).toEqual(freshC2.compositeRgba);
     expect(c2.wetDeposit).toEqual(c1.wetDeposit);
+  });
+
+  it('supports all 7 form-shaping modes with distinct outputs, active sliders, caching, and recipe notes', () => {
+    const w = 96;
+    const h = 72;
+    // Structured multi-object scene: deep ultramarine sky, warm ochre ground, crisp scarlet orb + ivory block
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const horizon = h * 0.56 + Math.sin(x * 0.08) * 6;
+        let r = y < horizon ? 42 : 212;
+        let g = y < horizon ? 74 : 162;
+        let b = y < horizon ? 158 : 74;
+        const distOrb = Math.hypot(x - w * 0.34, y - h * 0.42);
+        if (distOrb < 18) {
+          r = 216;
+          g = 54;
+          b = 42;
+        } else if (x > w * 0.62 && x < w * 0.86 && y > h * 0.28 && y < h * 0.72) {
+          r = 242;
+          g = 236;
+          b = 214;
+        }
+        rgba[i] = r;
+        rgba[i + 1] = g;
+        rgba[i + 2] = b;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const meanDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let sum = 0;
+      const pixels = a.length / 4;
+      for (let i = 0; i < a.length; i += 4) {
+        sum +=
+          (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) /
+          3;
+      }
+      return sum / Math.max(1, pixels);
+    };
+
+    const base = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      physicalScaleLock: false,
+      strokeWidth: 7,
+      strokeLength: 22,
+      layers: 4,
+      waterWash: 0.25,
+      stickCount: 14,
+    };
+
+    expect(PASTEL_FORM_MODE_OPTIONS.length).toBe(7);
+    expect(isValidPastelFormMode('curved-ribbons')).toBe(true);
+    expect(isValidPastelFormMode('unknown-mode')).toBe(false);
+
+    const classic = generatePastelChalk(rgba, w, h, { ...base, formMode: 'classic-scatter' });
+    const modes: PastelFormMode[] = PASTEL_FORM_MODE_OPTIONS.map((o) => o.id);
+    const cache: PastelEngineCache = {};
+
+    for (const mode of modes) {
+      const res = generatePastelChalk(
+        rgba,
+        w,
+        h,
+        { ...base, formMode: mode },
+        { cache, imageKey: 'form-scene' }
+      );
+      expect(res.preflight.formMode).toBe(mode);
+      expect(res.preflight.strokeCount).toBeGreaterThan(20);
+      expect(res.preflight.pigmentCoveragePct).toBeGreaterThan(20);
+
+      // Cached run matches a fresh uncached run bit-for-bit
+      const fresh = generatePastelChalk(rgba, w, h, { ...base, formMode: mode });
+      expect(res.compositeRgba).toEqual(fresh.compositeRgba);
+
+      // Every non-classic mode produces measurably distinct shaping vs. classic-scatter
+      if (mode !== 'classic-scatter') {
+        expect(meanDiff(res.compositeRgba, classic.compositeRgba)).toBeGreaterThan(1.0);
+      }
+
+      const notes = buildPastelRecipeNotes('still-life', { ...base, formMode: mode }, res);
+      expect(notes).toContain(`Form: ${getPastelFormModeLabel(mode)}`);
+    }
+
+    // Error-guided mode skips quiet flat zones on upper passes -> fewer strokes & lower tooth fill
+    const guidedLow = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'error-guided',
+      errorFocus: 0.15,
+    });
+    const guidedHigh = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'error-guided',
+      errorFocus: 0.95,
+    });
+    expect(guidedHigh.preflight.strokeCount).toBeLessThan(guidedLow.preflight.strokeCount);
+    expect(meanDiff(guidedLow.compositeRgba, guidedHigh.compositeRgba)).toBeGreaterThan(0.5);
+
+    // Every shaping slider visibly affects its corresponding mode
+    const ribLow = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'curved-ribbons',
+      ribbonCurvature: 0.1,
+      edgeLockStrength: 0.2,
+    });
+    const ribHigh = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'curved-ribbons',
+      ribbonCurvature: 0.95,
+      edgeLockStrength: 0.95,
+    });
+    expect(meanDiff(ribLow.compositeRgba, ribHigh.compositeRgba)).toBeGreaterThan(1.0);
+
+    const planarNoLine = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'planar-regions',
+      regionScale: 0.7,
+      planarOutlineStrength: 0,
+    });
+    const planarWithLine = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'planar-regions',
+      regionScale: 0.7,
+      planarOutlineStrength: 0.9,
+    });
+    expect(planarWithLine.preflight.strokeCount).toBeGreaterThan(planarNoLine.preflight.strokeCount);
+    expect(meanDiff(planarNoLine.compositeRgba, planarWithLine.compositeRgba)).toBeGreaterThan(0.8);
+
+    const facetSmall = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'sculpted-facets',
+      regionScale: 0.6,
+      facetAngleSpreadDeg: 10,
+    });
+    const facetLarge = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'sculpted-facets',
+      regionScale: 1.8,
+      facetAngleSpreadDeg: 80,
+    });
+    expect(meanDiff(facetSmall.compositeRgba, facetLarge.compositeRgba)).toBeGreaterThan(1.0);
+
+    const lmLight = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'line-and-mass',
+      contourLineStrength: 0.15,
+      contourLineWidth: 0.55,
+    });
+    const lmDense = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'line-and-mass',
+      contourLineStrength: 0.95,
+      contourLineWidth: 0.55,
+    });
+    const lmWide = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'line-and-mass',
+      contourLineStrength: 0.75,
+      contourLineWidth: 1.25,
+    });
+    expect(lmDense.preflight.strokeCount).toBeGreaterThan(lmLight.preflight.strokeCount);
+    expect(meanDiff(lmLight.compositeRgba, lmDense.compositeRgba)).toBeGreaterThan(0.8);
+    expect(meanDiff(lmDense.compositeRgba, lmWide.compositeRgba)).toBeGreaterThan(0.8);
   });
 });
