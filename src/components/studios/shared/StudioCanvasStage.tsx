@@ -4,12 +4,30 @@
  * Composes StudioViewHeader + CanvasViewport + Source/Output canvases +
  * SplitCompareOverlay + loading spinner + bottom status HUD slot.
  */
-import type { FC, MutableRefObject, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
+import {
+  useEffect,
+  useRef,
+  type FC,
+  type MutableRefObject,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import { CanvasViewport, type CanvasViewportProps } from './CanvasViewport';
+import { createZeroCopyImageData } from '../../../lib/canvasUtils';
 import type { ImageCoord } from '../../../lib/viewport';
 import type { CanvasViewportHandle } from './types';
 import { SplitCompareOverlay } from './SplitCompareStage';
 import { StudioViewHeader, type BoilerplateCompareMode } from './StudioViewHeader';
+import type { CachedStudioPreview } from './useStudioPreviewCache';
+
+export interface StudioProgressivePreview {
+  rgba: Uint8ClampedArray;
+  width: number;
+  height: number;
+  stage: string;
+  percent: number;
+}
 
 export interface StudioCanvasStageProps {
   ariaLabel: string;
@@ -27,6 +45,10 @@ export interface StudioCanvasStageProps {
   imageWidth: number;
   imageHeight: number;
   hasOutput: boolean;
+  /** Instant cached output preview from IndexedDB shown while `!hasOutput` and worker computes. */
+  cachedPreview?: CachedStudioPreview | null;
+  /** Optional live progressive preview frames streamed from a long-running worker. */
+  progressivePreview?: StudioProgressivePreview | null;
   loadingLabel?: string;
   outputAriaLabel: string;
   splitRightLabel: string;
@@ -67,6 +89,8 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   imageWidth,
   imageHeight,
   hasOutput,
+  cachedPreview = null,
+  progressivePreview = null,
   loadingLabel = 'Processing…',
   outputAriaLabel,
   splitRightLabel,
@@ -89,6 +113,12 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   onToolPointerUp,
   onToolPointerCancel,
 }) => {
+  const progressiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const showProgressive = Boolean(progressivePreview) && compareMode !== 'source';
+  const showCachedPreview =
+    !hasOutput && !showProgressive && Boolean(cachedPreview) && compareMode !== 'source';
+  const viewportWidth = showCachedPreview && cachedPreview ? cachedPreview.width : imageWidth;
+  const viewportHeight = showCachedPreview && cachedPreview ? cachedPreview.height : imageHeight;
   const canSplit = allowSplit && hasOutput;
   const isSourceVisible = compareMode === 'source' || (compareMode === 'split' && canSplit);
   const isOutputVisible = compareMode === 'output' || (compareMode === 'split' && canSplit);
@@ -96,6 +126,25 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   const imageRendering =
     isPixelatedZoom && zoom >= pixelatedThreshold ? ('pixelated' as const) : ('auto' as const);
   const mirrorCls = applyVisualMirror && isMirrored ? '-scale-x-100' : '';
+
+  useEffect(() => {
+    if (!showProgressive || !progressivePreview) return;
+    const canvas = progressiveCanvasRef.current;
+    if (!canvas || progressivePreview.width <= 0 || progressivePreview.height <= 0) return;
+    if (canvas.width !== progressivePreview.width) canvas.width = progressivePreview.width;
+    if (canvas.height !== progressivePreview.height) canvas.height = progressivePreview.height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.putImageData(
+      createZeroCopyImageData(
+        progressivePreview.rgba,
+        progressivePreview.width,
+        progressivePreview.height
+      ),
+      0,
+      0
+    );
+  }, [showProgressive, progressivePreview]);
 
   return (
     <section
@@ -122,8 +171,8 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
 
       <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
         <CanvasViewport
-          imageWidth={imageWidth}
-          imageHeight={imageHeight}
+          imageWidth={viewportWidth}
+          imageHeight={viewportHeight}
           isMirrored={applyVisualMirror ? isMirrored : false}
           isToolInteractive={isToolInteractive}
           isZoomToolActive={activeRailTool === 'zoom'}
@@ -169,6 +218,31 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
               />
             </div>
 
+            {showProgressive && (
+              <div
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                style={isSplitActive ? { clipPath: `inset(0 0 0 ${splitPercent}%)` } : undefined}
+              >
+                <canvas
+                  ref={progressiveCanvasRef}
+                  aria-label={`${outputAriaLabel} (live preview)`}
+                  style={{ imageRendering: 'auto' }}
+                  className={`w-full h-full rounded-md shadow-sm select-none ${mirrorCls}`}
+                />
+              </div>
+            )}
+
+            {showCachedPreview && cachedPreview && (
+              <img
+                src={cachedPreview.url}
+                alt={outputAriaLabel}
+                decoding="async"
+                draggable={false}
+                style={{ imageRendering }}
+                className={`absolute inset-0 w-full h-full rounded-md shadow-sm select-none pointer-events-none ${mirrorCls}`}
+              />
+            )}
+
             {isSplitActive && (
               <SplitCompareOverlay
                 containerRef={innerStageRef}
@@ -179,7 +253,7 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
               />
             )}
 
-            {!hasOutput && compareMode !== 'source' && (
+            {!hasOutput && !showCachedPreview && !showProgressive && compareMode !== 'source' && (
               <div className="absolute inset-0 text-xs text-paper-muted flex flex-col items-center justify-center gap-2">
                 <span
                   className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 border-t-paper-accent animate-spin"
@@ -190,6 +264,47 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
             )}
           </div>
         </CanvasViewport>
+
+        {showProgressive && progressivePreview && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute top-2.5 right-2.5 z-20 flex flex-col gap-1 min-w-[176px] max-w-[248px] px-2.5 py-1.5 rounded-lg bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border/80 dark:border-carbon-border/80 backdrop-blur-xs shadow-sm text-[10px] font-mono text-paper-text dark:text-carbon-text"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <span
+                  className="inline-block w-2.5 h-2.5 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{progressivePreview.stage}</span>
+              </span>
+              <span className="shrink-0 text-paper-muted dark:text-carbon-muted">
+                {Math.round(progressivePreview.percent)}%
+              </span>
+            </div>
+            <div className="w-full h-1 rounded-full bg-paper-border/50 dark:bg-carbon-border/50 overflow-hidden">
+              <div
+                className="h-full rounded-full bg-paper-accent dark:bg-carbon-accent transition-[width] duration-150 ease-out"
+                style={{ width: `${Math.max(4, Math.min(100, progressivePreview.percent))}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {showCachedPreview && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-paper-bg/90 dark:bg-carbon-bg/90 border border-paper-border/80 dark:border-carbon-border/80 backdrop-blur-xs shadow-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted"
+          >
+            <span
+              className="inline-block w-3 h-3 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin shrink-0"
+              aria-hidden="true"
+            />
+            <span>Cached preview · {loadingLabel}</span>
+          </div>
+        )}
 
         {statusSlot}
       </div>
