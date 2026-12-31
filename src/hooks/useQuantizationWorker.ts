@@ -50,6 +50,7 @@ import {
   type ComposedPreviewLabels,
 } from '../lib/keyBlock';
 import { quantizeImage, type SamplingMethod } from '../lib/quantization';
+import { getReusableImageData } from '../lib/canvasUtils';
 import type {
   QuantizeWorkerRequest,
   QuantizeWorkerResponse,
@@ -189,7 +190,7 @@ export const renderLutToCanvas = (
   if (canvas.width !== width) canvas.width = width;
   if (canvas.height !== height) canvas.height = height;
 
-  const outputImgData = ctx.createImageData(width, height);
+  const outputImgData = getReusableImageData(canvas, ctx, width, height);
   const outData = outputImgData.data;
 
   const { lutR, lutG, lutB, targetMap } = buildPassLuts(plan, step, cumulative, hiddenMask, soloIndex);
@@ -429,6 +430,7 @@ export const useQuantizationWorker = ({
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [hasOutput, setHasOutput] = useState<boolean>(false);
   const [revision, setRevision] = useState<number>(0);
+  const [outputPaintVersion, setOutputPaintVersion] = useState<number>(0);
   const [imageSize, setImageSize] = useState<{ width: number; height: number }>({
     width: 600,
     height: 400,
@@ -590,6 +592,7 @@ export const useQuantizationWorker = ({
       }
 
       setHasOutput(true);
+      setOutputPaintVersion((v) => v + 1);
       setIsProcessing(false);
     },
     [outputCanvasRef, rawOutputCanvasRef]
@@ -1533,6 +1536,7 @@ export const useQuantizationWorker = ({
     setIsProcessing,
     hasOutput,
     revision,
+    outputPaintVersion,
     imageSize,
     clusterAssignmentsRef,
     editLayerRef,
