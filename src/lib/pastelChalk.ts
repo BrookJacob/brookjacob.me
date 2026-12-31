@@ -196,10 +196,14 @@ export interface PastelChalkParams {
   strokeLengthMm: number;
   /** Hand pressure: lower = airy dry scumble showing paper, higher = full packed coverage (0.2..1.0). */
   pressure: number;
-  /** Contour-following alignment vs. uniform diagonal hatch angle (0..1). */
+  /** Contour-following alignment vs. uniform overall stroke angle (0..1). */
   contourFollow: number;
-  /** Base diagonal hatching angle in degrees when contourFollow < 1 (0..180). */
+  /** Overall base stroke angle in degrees (0..180). Controls uniform hatching at contourFollow=0 and flat regions + angle anchor when following contours. */
   strokeAngleDeg: number;
+  /** Automatic angular spread across distinct pastel sticks in degrees (0..90) for optical cross-hatching by color. */
+  colorAngleSpreadDeg: number;
+  /** Optional explicit per-stick angle overrides in degrees (0..180), keyed by 3-digit Neocolor II code (e.g. { '140': 0 }). */
+  stickAngles?: Record<string, number>;
   /** Soft pastel / Neocolor II: directional finger/chamois smudge blending (0..1). */
   smudgeAmount: number;
   /** Soft pastel: matte calcium-carbonate chalk lift (0..1). */
@@ -240,6 +244,8 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   pressure: 0.76,
   contourFollow: 0.8,
   strokeAngleDeg: 38,
+  colorAngleSpreadDeg: 0,
+  stickAngles: {},
   smudgeAmount: 0.22,
   chalkiness: 0.28,
   impastoRelief: 0.42,
@@ -317,8 +323,10 @@ export function resolvePhysicalStrokeMetrics(
       ? params.strokeLengthMm
       : stickWidthMm * 3.1;
   const strokeLengthMm = clamp(rawStrokeLenMm, 4.0, 80.0);
-  const effectiveStrokeWidthPx = clamp(stickWidthMm * pxPerMm, 1.8, 56);
-  const effectiveStrokeLengthPx = clamp(strokeLengthMm * pxPerMm, 4, 180);
+  const maxWidthPx = Math.max(56, safeW * 0.15);
+  const maxLenPx = Math.max(180, safeW * 0.45);
+  const effectiveStrokeWidthPx = clamp(stickWidthMm * pxPerMm, 1.8, maxWidthPx);
+  const effectiveStrokeLengthPx = clamp(strokeLengthMm * pxPerMm, 4, maxLenPx);
 
   const pitchMm = PAPER_TOOTH_PITCH_MM[params.paperType];
   const refPitchPx = PAPER_REFERENCE_PITCH_PX[params.paperType];
@@ -392,6 +400,44 @@ export interface PastelChalkResult {
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
+}
+
+/** Normalize any angle in degrees into [0, 180). */
+export function normalizeStrokeAngleDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  const mod = ((deg % 180) + 180) % 180;
+  return mod;
+}
+
+/**
+ * Deterministic per-stick angular offset in degrees within [-spreadDeg/2, +spreadDeg/2].
+ * Uses golden-ratio ordering so neighboring tonal sticks cross-hatch at well-separated angles.
+ */
+export function computeAutoStickAngleOffsetDeg(
+  stickIndex: number,
+  totalSticks: number,
+  spreadDeg: number
+): number {
+  const spread = clamp(spreadDeg, 0, 90);
+  if (spread <= 0.01 || totalSticks <= 1) return 0;
+  if (totalSticks === 2) return stickIndex === 0 ? -spread * 0.5 : spread * 0.5;
+  const frac = ((stickIndex * 0.61803398875 + 0.25) % 1) - 0.5;
+  return frac * spread;
+}
+
+/** Compute the effective base stroke angle (0..180°) for a stick given global angle, color spread, and optional override. */
+export function resolveEffectiveStickAngleDeg(
+  stickIndex: number,
+  totalSticks: number,
+  strokeAngleDeg: number,
+  colorAngleSpreadDeg: number,
+  overrideDeg?: number
+): number {
+  if (typeof overrideDeg === 'number' && Number.isFinite(overrideDeg)) {
+    return normalizeStrokeAngleDeg(overrideDeg);
+  }
+  const offset = computeAutoStickAngleOffsetDeg(stickIndex, totalSticks, colorAngleSpreadDeg);
+  return normalizeStrokeAngleDeg(strokeAngleDeg + offset);
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -1439,12 +1485,12 @@ export function generatePastelChalk(
     }
   }
 
-  // Resolve pigment from the Caran d'Ache Neocolor II Box of 30 sticks with two-stick optical layering.
-  const getPigmentAt = (
+  // Resolve pigment & stick index from the Caran d'Ache Neocolor II Box of 30 sticks with two-stick optical layering.
+  const pickStickAt = (
     p: number,
     passIdx: number,
     jitterSeed: number
-  ): [number, number, number] => {
+  ): { stickIdx: number; r: number; g: number; b: number } => {
     const prob2 = secondStickProb[p] / 255;
     let useSecond = false;
     if (prob2 > 0.01) {
@@ -1452,11 +1498,66 @@ export function generatePastelChalk(
       const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
       useSecond = roll < threshold;
     }
-    const idx = useSecond ? secondStickMap[p] : stickMap[p];
-    const rgb = stickRenderRgb[idx] ?? stickRenderRgb[0];
-    if (!rgb) return [paperRgb.r, paperRgb.g, paperRgb.b];
-    return rgb;
+    const stickIdx = useSecond ? secondStickMap[p] : stickMap[p];
+    const rgb = stickRenderRgb[stickIdx] ?? stickRenderRgb[0];
+    if (!rgb) return { stickIdx: 0, r: paperRgb.r, g: paperRgb.g, b: paperRgb.b };
+    return { stickIdx, r: rgb[0], g: rgb[1], b: rgb[2] };
   };
+
+  // Precompute per-stick angle overrides and automatic color-spread rotations
+  const colorSpreadDeg = clamp(params.colorAngleSpreadDeg ?? 0, 0, 90);
+  const stickOverrides = params.stickAngles ?? {};
+  const stickHasAngleOverride = new Uint8Array(sticks.length);
+  const stickOverrideCos = new Float32Array(sticks.length);
+  const stickOverrideSin = new Float32Array(sticks.length);
+  const stickOffsetCos = new Float32Array(sticks.length).fill(1);
+  const stickOffsetSin = new Float32Array(sticks.length);
+  let hasPerStickAngles = colorSpreadDeg > 0.01 && sticks.length > 1;
+
+  for (let c = 0; c < sticks.length; c++) {
+    const overrideDeg = stickOverrides[sticks[c].code];
+    if (typeof overrideDeg === 'number' && Number.isFinite(overrideDeg)) {
+      const rad = (normalizeStrokeAngleDeg(overrideDeg) * Math.PI) / 180;
+      stickHasAngleOverride[c] = 1;
+      stickOverrideCos[c] = Math.cos(rad);
+      stickOverrideSin[c] = Math.sin(rad);
+      hasPerStickAngles = true;
+    } else if (colorSpreadDeg > 0.01 && sticks.length > 1) {
+      const offDeg = computeAutoStickAngleOffsetDeg(c, sticks.length, colorSpreadDeg);
+      const rad = (offDeg * Math.PI) / 180;
+      stickOffsetCos[c] = Math.cos(rad);
+      stickOffsetSin[c] = Math.sin(rad);
+    }
+  }
+
+  // Update flowAngle & smudge vectors when per-stick angles or color angle spread are active
+  let smudgeTx = tx;
+  let smudgeTy = ty;
+  let effectiveFlowAngle = flowAngle;
+  if (hasPerStickAngles && sticks.length > 0) {
+    smudgeTx = new Float32Array(n);
+    smudgeTy = new Float32Array(n);
+    effectiveFlowAngle = new Float32Array(n);
+    for (let p = 0; p < n; p++) {
+      const sIdx = stickMap[p];
+      let dx: number;
+      let dy: number;
+      if (stickHasAngleOverride[sIdx]) {
+        dx = stickOverrideCos[sIdx];
+        dy = stickOverrideSin[sIdx];
+      } else {
+        const oc = stickOffsetCos[sIdx];
+        const os = stickOffsetSin[sIdx];
+        dx = tx[p] * oc - ty[p] * os;
+        dy = tx[p] * os + ty[p] * oc;
+      }
+      smudgeTx[p] = dx;
+      smudgeTy[p] = dy;
+      let ang = Math.atan2(dy, dx);
+      if (ang < 0) ang += Math.PI;
+      effectiveFlowAngle[p] = ang;
+    }
+  }
 
   let strokeCount = 0;
 
@@ -1650,13 +1751,27 @@ export function generatePastelChalk(
         if (gradMag[p] < 0.22 && lum < 0.74) continue;
       }
 
-      const [pr, pg, pb] = getPigmentAt(p, passIdx, passIdx * 101 + idx);
+      const { stickIdx, r: pr, g: pg, b: pb } = pickStickAt(p, passIdx, passIdx * 101 + idx);
+
+      let baseDirX = tx[p];
+      let baseDirY = ty[p];
+      if (hasPerStickAngles && stickIdx < sticks.length) {
+        if (stickHasAngleOverride[stickIdx]) {
+          baseDirX = stickOverrideCos[stickIdx];
+          baseDirY = stickOverrideSin[stickIdx];
+        } else {
+          const oc = stickOffsetCos[stickIdx];
+          const os = stickOffsetSin[stickIdx];
+          baseDirX = tx[p] * oc - ty[p] * os;
+          baseDirY = tx[p] * os + ty[p] * oc;
+        }
+      }
 
       const jitterAng = (hash01(gx, gy, params.seed + passIdx * 53 + 19) - 0.5) * 0.16;
       const ca = Math.cos(jitterAng);
       const sa = Math.sin(jitterAng);
-      const dirX = tx[p] * ca - ty[p] * sa;
-      const dirY = tx[p] * sa + ty[p] * ca;
+      const dirX = baseDirX * ca - baseDirY * sa;
+      const dirY = baseDirX * sa + baseDirY * ca;
 
       const lenVar = 0.75 + hash01(gx, gy, params.seed + passIdx * 61 + 23) * 0.5;
       const wVar = 0.82 + hash01(gx, gy, params.seed + passIdx * 67 + 29) * 0.36;
@@ -1692,8 +1807,8 @@ export function generatePastelChalk(
       const row = y * safeW;
       for (let x = 0; x < safeW; x++) {
         const p = row + x;
-        const dx = tx[p] * smudgeDist;
-        const dy = ty[p] * smudgeDist;
+        const dx = smudgeTx[p] * smudgeDist;
+        const dy = smudgeTy[p] * smudgeDist;
 
         let accR = dryPigmentR[p] * 0.36;
         let accG = dryPigmentG[p] * 0.36;
@@ -1866,7 +1981,7 @@ export function generatePastelChalk(
     paperHeight,
     depositMap,
     impastoHeight,
-    flowAngle,
+    flowAngle: effectiveFlowAngle,
     stickMap,
     sticks,
     preflight: {
@@ -2149,7 +2264,7 @@ export function buildPastelRecipeNotes(
     `--- ${title.toUpperCase()} — PASTEL & CHALK STUDIO SHEET ---`,
     `Medium: ${mediumLabel} | Paper: ${params.paperType} (${params.paperHex})`,
     `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px) | Stroke Length: ${Math.round(result.preflight.strokeLengthMm)} mm (${result.preflight.effectiveStrokeLengthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
-    `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}%`,
+    `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}% | Angle: ${Math.round(params.strokeAngleDeg)}°${(params.colorAngleSpreadDeg ?? 0) > 0 ? ` (±${Math.round((params.colorAngleSpreadDeg ?? 0) / 2)}° color spread)` : ''}${params.stickAngles && Object.keys(params.stickAngles).length > 0 ? ` | ${Object.keys(params.stickAngles).length} custom stick angle(s)` : ''}`,
     params.medium === 'oil-pastel'
       ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
       : params.medium === 'neocolor-ii'
