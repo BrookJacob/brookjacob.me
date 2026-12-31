@@ -2309,16 +2309,31 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
   const dryErrB = useSubtractive ? new Float32Array(n) : null;
   const dryStickState = useSubtractive ? new Int16Array(n).fill(-1) : null;
 
+  const strokeK8 = new Float32Array(FAST_BANDS);
   const pickStickAt = (
     p: number,
     passIdx: number,
     jitterSeed: number
-  ): { stickIdx: number; r: number; g: number; b: number } => {
+  ): {
+    stickIdx: number;
+    isMixed: boolean;
+    r: number;
+    g: number;
+    b: number;
+    sVal: number;
+    tint: number;
+    errR: number;
+    errG: number;
+    errB: number;
+  } => {
+    const s1 = stickMap[p];
+    const s2 = secondStickMap[p];
     const prob2 = secondStickProb[p] / 255;
+    const isKm = isKmMixMap[p] === 1;
     let useSecond = false;
     if (prob2 > 0.01) {
       const roll = hash01(p, jitterSeed, 211);
-      if (isKmMixMap[p] === 1) {
+      if (isKm) {
         const threshold =
           passIdx === 0
             ? clamp(prob2 * 0.65, 0, 0.35)
@@ -2331,10 +2346,101 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         useSecond = roll < threshold;
       }
     }
-    const stickIdx = useSecond ? secondStickMap[p] : stickMap[p];
+    const stickIdx = useSecond ? s2 : s1;
     const rgb = stickRenderRgb[stickIdx] ?? stickRenderRgb[0];
-    if (!rgb) return { stickIdx: 0, r: paperRgb.r, g: paperRgb.g, b: paperRgb.b };
-    return { stickIdx, r: rgb[0], g: rgb[1], b: rgb[2] };
+    if (!rgb) {
+      return {
+        stickIdx: 0,
+        isMixed: false,
+        r: paperRgb.r,
+        g: paperRgb.g,
+        b: paperRgb.b,
+        sVal: 1,
+        tint: 1,
+        errR: 0,
+        errG: 0,
+        errB: 0,
+      };
+    }
+
+    // Per-stroke Kubelka-Munk burnishing: fuse a stroke in a 2-stick K-M mix region partway toward
+    // the stroke center's 2-stick mix so burnishing stays strictly inside real pastel stroke shapes
+    // instead of stenciling pixel-exact source edges onto the canvas.
+    if (isKm && s1 !== s2 && prob2 > 0.01 && mixBlendStrength > 0.05) {
+      const mediumScale = isOil ? 0.92 : isNeocolor ? 0.85 : 0.75;
+      const passScale = passIdx === 1 ? 1.0 : 0.82;
+      const bAmt = clamp(mixBlendStrength * mediumScale * passScale, 0, 1);
+      const invB = 1 - bAmt;
+
+      if (useSubtractive) {
+        const t1 = Math.max(0.15, stickTint[s1]);
+        const t2 = Math.max(0.15, stickTint[s2]);
+        const w1 = (1 - prob2) * t1;
+        const w2 = prob2 * t2;
+        const invW = 1 / Math.max(1e-6, w1 + w2);
+        const a1 = w1 * invW;
+        const a2 = w2 * invW;
+
+        const oChosen = stickIdx * FAST_BANDS;
+        const o1 = s1 * FAST_BANDS;
+        const o2 = s2 * FAST_BANDS;
+        for (let b = 0; b < FAST_BANDS; b++) {
+          const targetK = stickK8[o1 + b] * a1 + stickK8[o2 + b] * a2;
+          strokeK8[b] = stickK8[oChosen + b] * invB + targetK * bAmt;
+        }
+        const targetS = stickS8[s1] * a1 + stickS8[s2] * a2;
+        const sVal = stickS8[stickIdx] * invB + targetS * bAmt;
+        const targetTint = t1 * (1 - prob2) + t2 * prob2;
+        const tint = stickTint[stickIdx] * invB + targetTint * bAmt;
+        const errR = stickErrR[stickIdx] * invB + (stickErrR[s1] * a1 + stickErrR[s2] * a2) * bAmt;
+        const errG = stickErrG[stickIdx] * invB + (stickErrG[s1] * a1 + stickErrG[s2] * a2) * bAmt;
+        const errB = stickErrB[stickIdx] * invB + (stickErrB[s1] * a1 + stickErrB[s2] * a2) * bAmt;
+        const [mr, mg, mb] = ks8ToSrgbBytes(strokeK8, 0, sVal);
+        return {
+          stickIdx,
+          isMixed: true,
+          r: clamp(mr + errR, 0, 255),
+          g: clamp(mg + errG, 0, 255),
+          b: clamp(mb + errB, 0, 255),
+          sVal,
+          tint,
+          errR,
+          errG,
+          errB,
+        };
+      }
+
+      const rgb1 = stickRenderRgb[s1] ?? rgb;
+      const rgb2 = stickRenderRgb[s2] ?? rgb;
+      const targetR = rgb1[0] * (1 - prob2) + rgb2[0] * prob2;
+      const targetG = rgb1[1] * (1 - prob2) + rgb2[1] * prob2;
+      const targetB = rgb1[2] * (1 - prob2) + rgb2[2] * prob2;
+      return {
+        stickIdx,
+        isMixed: true,
+        r: rgb[0] * invB + targetR * bAmt,
+        g: rgb[1] * invB + targetG * bAmt,
+        b: rgb[2] * invB + targetB * bAmt,
+        sVal: stickS8[stickIdx],
+        tint: stickTint[stickIdx],
+        errR: stickErrR[stickIdx],
+        errG: stickErrG[stickIdx],
+        errB: stickErrB[stickIdx],
+      };
+    }
+
+    return {
+      stickIdx,
+      isMixed: false,
+      r: rgb[0],
+      g: rgb[1],
+      b: rgb[2],
+      sVal: stickS8[stickIdx],
+      tint: stickTint[stickIdx],
+      errR: stickErrR[stickIdx],
+      errG: stickErrG[stickIdx],
+      errB: stickErrB[stickIdx],
+    };
   };
 
   const colorSpreadDeg = clamp(params.colorAngleSpreadDeg ?? 0, 0, 90);
@@ -2395,9 +2501,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
   const depositPigmentAtPixel = (
     p: number,
     stickIdx: number,
+    isMixed: boolean,
     pr: number,
     pg: number,
     pb: number,
+    strokeS: number,
+    strokeTintVal: number,
+    strokeErrRVal: number,
+    strokeErrGVal: number,
+    strokeErrBVal: number,
     prevDep: number,
     coverage: number
   ): void => {
@@ -2413,24 +2525,34 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     const state = dryStickState[p];
     if (prevDep < 0.02 || state === -1) {
       const kOff = p * FAST_BANDS;
-      const sOff = stickIdx * FAST_BANDS;
-      for (let b = 0; b < FAST_BANDS; b++) dryK[kOff + b] = stickK8[sOff + b];
-      dryS[p] = stickS8[stickIdx];
-      dryTint[p] = stickTint[stickIdx];
-      dryErrR[p] = stickErrR[stickIdx];
-      dryErrG[p] = stickErrG[stickIdx];
-      dryErrB[p] = stickErrB[stickIdx];
-      dryStickState[p] = stickIdx;
+      if (isMixed) {
+        for (let b = 0; b < FAST_BANDS; b++) dryK[kOff + b] = strokeK8[b];
+        dryS[p] = strokeS;
+        dryTint[p] = strokeTintVal;
+        dryErrR[p] = strokeErrRVal;
+        dryErrG[p] = strokeErrGVal;
+        dryErrB[p] = strokeErrBVal;
+        dryStickState[p] = -2;
+      } else {
+        const sOff = stickIdx * FAST_BANDS;
+        for (let b = 0; b < FAST_BANDS; b++) dryK[kOff + b] = stickK8[sOff + b];
+        dryS[p] = stickS8[stickIdx];
+        dryTint[p] = stickTint[stickIdx];
+        dryErrR[p] = stickErrR[stickIdx];
+        dryErrG[p] = stickErrG[stickIdx];
+        dryErrB[p] = stickErrB[stickIdx];
+        dryStickState[p] = stickIdx;
+      }
       dryPigmentR[p] = pr;
       dryPigmentG[p] = pg;
       dryPigmentB[p] = pb;
       return;
     }
 
-    if (state === stickIdx) return;
+    if (!isMixed && state === stickIdx) return;
 
     const prevT = Math.max(0.15, dryTint[p]);
-    const newT = Math.max(0.15, stickTint[stickIdx]);
+    const newT = Math.max(0.15, isMixed ? strokeTintVal : stickTint[stickIdx]);
     const wPrev = (1 - coverage) * prevT;
     const wNew = coverage * newT;
     const invW = 1 / Math.max(1e-6, wPrev + wNew);
@@ -2438,15 +2560,25 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     const aNew = wNew * invW;
 
     const kOff = p * FAST_BANDS;
-    const sOff = stickIdx * FAST_BANDS;
-    for (let b = 0; b < FAST_BANDS; b++) {
-      dryK[kOff + b] = dryK[kOff + b] * aPrev + stickK8[sOff + b] * aNew;
+    if (isMixed) {
+      for (let b = 0; b < FAST_BANDS; b++) {
+        dryK[kOff + b] = dryK[kOff + b] * aPrev + strokeK8[b] * aNew;
+      }
+      dryS[p] = dryS[p] * aPrev + strokeS * aNew;
+      dryErrR[p] = dryErrR[p] * aPrev + strokeErrRVal * aNew;
+      dryErrG[p] = dryErrG[p] * aPrev + strokeErrGVal * aNew;
+      dryErrB[p] = dryErrB[p] * aPrev + strokeErrBVal * aNew;
+    } else {
+      const sOff = stickIdx * FAST_BANDS;
+      for (let b = 0; b < FAST_BANDS; b++) {
+        dryK[kOff + b] = dryK[kOff + b] * aPrev + stickK8[sOff + b] * aNew;
+      }
+      dryS[p] = dryS[p] * aPrev + stickS8[stickIdx] * aNew;
+      dryErrR[p] = dryErrR[p] * aPrev + stickErrR[stickIdx] * aNew;
+      dryErrG[p] = dryErrG[p] * aPrev + stickErrG[stickIdx] * aNew;
+      dryErrB[p] = dryErrB[p] * aPrev + stickErrB[stickIdx] * aNew;
     }
-    dryS[p] = dryS[p] * aPrev + stickS8[stickIdx] * aNew;
     dryTint[p] = prevT * (1 - coverage) + newT * coverage;
-    dryErrR[p] = dryErrR[p] * aPrev + stickErrR[stickIdx] * aNew;
-    dryErrG[p] = dryErrG[p] * aPrev + stickErrG[stickIdx] * aNew;
-    dryErrB[p] = dryErrB[p] * aPrev + stickErrB[stickIdx] * aNew;
     dryStickState[p] = -2;
   };
 
@@ -2459,9 +2591,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     halfLen: number,
     halfW: number,
     stickIdx: number,
+    isMixed: boolean,
     pr: number,
     pg: number,
     pb: number,
+    strokeS: number,
+    strokeTintVal: number,
+    strokeErrRVal: number,
+    strokeErrGVal: number,
+    strokeErrBVal: number,
     strokePressure: number,
     strokeId: number
   ): void => {
@@ -2564,7 +2702,21 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           if (waxCoverage <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, waxCoverage);
+          depositPigmentAtPixel(
+            p,
+            stickIdx,
+            isMixed,
+            pr,
+            pg,
+            pb,
+            strokeS,
+            strokeTintVal,
+            strokeErrRVal,
+            strokeErrGVal,
+            strokeErrBVal,
+            prevDep,
+            waxCoverage
+          );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
 
@@ -2583,7 +2735,21 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           if (coverage <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, coverage);
+          depositPigmentAtPixel(
+            p,
+            stickIdx,
+            isMixed,
+            pr,
+            pg,
+            pb,
+            strokeS,
+            strokeTintVal,
+            strokeErrRVal,
+            strokeErrGVal,
+            strokeErrBVal,
+            prevDep,
+            coverage
+          );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * coverage * 0.76);
           const ridge = coverage * (0.65 + 0.35 * striation) * cap;
@@ -2604,7 +2770,21 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           if (dryOpacity <= 0.02) continue;
 
           const prevDep = dryDeposit[p];
-          depositPigmentAtPixel(p, stickIdx, pr, pg, pb, prevDep, dryOpacity);
+          depositPigmentAtPixel(
+            p,
+            stickIdx,
+            isMixed,
+            pr,
+            pg,
+            pb,
+            strokeS,
+            strokeTintVal,
+            strokeErrRVal,
+            strokeErrGVal,
+            strokeErrBVal,
+            prevDep,
+            dryOpacity
+          );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
           impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35 * cap);
@@ -2714,7 +2894,19 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         if (gradMag[p] < 0.22 && lum < 0.74) continue;
       }
 
-      const { stickIdx, r: pr, g: pg, b: pb } = pickStickAt(p, passIdx, passIdx * 101 + idx);
+      const picked = pickStickAt(p, passIdx, passIdx * 101 + idx);
+      const {
+        stickIdx,
+        isMixed,
+        r: pr,
+        g: pg,
+        b: pb,
+        sVal: strokeS,
+        tint: strokeTintVal,
+        errR: strokeErrRVal,
+        errG: strokeErrGVal,
+        errB: strokeErrBVal,
+      } = picked;
 
       let baseDirX = tx[p];
       let baseDirY = ty[p];
@@ -2750,9 +2942,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         halfLen,
         halfW,
         stickIdx,
+        isMixed,
         pr,
         pg,
         pb,
+        strokeS,
+        strokeTintVal,
+        strokeErrRVal,
+        strokeErrGVal,
+        strokeErrBVal,
         effPressure,
         strokeCount
       );
@@ -2760,43 +2958,7 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     }
   }
 
-  if (dryK && dryS && dryTint && dryErrR && dryErrG && dryErrB && dryStickState) {
-    if (mixBlendStrength > 0.05) {
-      const burnishScale = mixBlendStrength * (isOil ? 0.68 : isNeocolor ? 0.58 : 0.45);
-      for (let p = 0; p < n; p++) {
-        if (isKmMixMap[p] !== 1 || dryDeposit[p] < 0.03 || dryStickState[p] === -1) continue;
-        const s1 = stickMap[p];
-        const s2 = secondStickMap[p];
-        const r2 = secondStickProb[p] / 255;
-        if (s1 === s2 || r2 <= 0.01) continue;
-
-        const t1 = Math.max(0.15, stickTint[s1]);
-        const t2 = Math.max(0.15, stickTint[s2]);
-        const w1 = (1 - r2) * t1;
-        const w2 = r2 * t2;
-        const invW = 1 / (w1 + w2);
-        const a1 = w1 * invW;
-        const a2 = w2 * invW;
-
-        const bAmt = burnishScale;
-        const invB = 1 - bAmt;
-        const kOff = p * FAST_BANDS;
-        const o1 = s1 * FAST_BANDS;
-        const o2 = s2 * FAST_BANDS;
-
-        for (let b = 0; b < FAST_BANDS; b++) {
-          const targetK = stickK8[o1 + b] * a1 + stickK8[o2 + b] * a2;
-          dryK[kOff + b] = dryK[kOff + b] * invB + targetK * bAmt;
-        }
-        const targetS = stickS8[s1] * a1 + stickS8[s2] * a2;
-        dryS[p] = dryS[p] * invB + targetS * bAmt;
-        dryErrR[p] = dryErrR[p] * invB + (stickErrR[s1] * a1 + stickErrR[s2] * a2) * bAmt;
-        dryErrG[p] = dryErrG[p] * invB + (stickErrG[s1] * a1 + stickErrG[s2] * a2) * bAmt;
-        dryErrB[p] = dryErrB[p] * invB + (stickErrB[s1] * a1 + stickErrB[s2] * a2) * bAmt;
-        dryStickState[p] = -2;
-      }
-    }
-
+  if (dryK && dryS && dryErrR && dryErrG && dryErrB && dryStickState) {
     for (let p = 0; p < n; p++) {
       if (dryStickState[p] !== -2) continue;
       const [mr, mg, mb] = ks8ToSrgbBytes(dryK, p * FAST_BANDS, dryS[p]);
@@ -3074,7 +3236,7 @@ export function generatePastelChalk(
     }
   }
 
-  const { sticks, stickMap, secondStickMap, secondStickProb, isKmMixMap, tunedRgb, mixRecipes } = stickMatch;
+  const { sticks, stickMap, tunedRgb, mixRecipes } = stickMatch;
 
   // Stage 3: Structure tensor (depends only on tunedRgb / image + medium + vibrancy + chalkiness)
   const tensorKey = `${imageKey}|${safeW}x${safeH}|${params.medium}|${params.vibrancy}|${params.chalkiness}`;
@@ -3358,50 +3520,85 @@ export function generatePastelChalk(
     }
   }
 
-  // Stage 5: Global wet-brush wash (only allocate wetColorHintRgb when wet wash is actually active!)
+  // Stage 5: Global wet-brush wash.
+  // Dissolve strictly from the deposited dry pastel strokes (`dryPigmentRgb`) so water washes
+  // never re-introduce un-stroked pixel-sharp source edges behind the strokes. When a scanned
+  // dry/wet calibration profile is active, derive wet activation strictly from `dryPigmentRgb`.
   const wetPigmentRgb = new Uint8ClampedArray(n * 3);
   const wetDeposit = new Float32Array(n);
   const waterMap = new Float32Array(n);
   const wetEdgeRing = new Float32Array(n);
 
   if (effectiveWaterWash > 0.01) {
-    const stickWetRenderRgb: Array<[number, number, number]> = params.trueStickColor
-      ? sticks.map((st) => [st.wetR, st.wetG, st.wetB])
-      : sticks.map((st) =>
-          tunePigmentRgb(st.wetR, st.wetG, st.wetB, params.medium, params.vibrancy, params.chalkiness * 0.4)
-        );
+    let wetColorHintRgb: Uint8ClampedArray | undefined;
+    if (hasCalibration && sticks.some((st) => st.isCalibrated)) {
+      const stickDryRenderRgb: Array<[number, number, number]> = params.trueStickColor
+        ? sticks.map((st) => [st.r, st.g, st.b])
+        : sticks.map((st) =>
+            tunePigmentRgb(st.r, st.g, st.b, params.medium, params.vibrancy, params.chalkiness)
+          );
+      const stickWetRenderRgb: Array<[number, number, number]> = params.trueStickColor
+        ? sticks.map((st) => [st.wetR, st.wetG, st.wetB])
+        : sticks.map((st) =>
+            tunePigmentRgb(st.wetR, st.wetG, st.wetB, params.medium, params.vibrancy, params.chalkiness * 0.4)
+          );
+      const sCount = sticks.length;
+      wetColorHintRgb = new Uint8ClampedArray(n * 3);
+      for (let p = 0, j = 0; p < n; p++, j += 3) {
+        if (dryDeposit[p] <= 0.004) continue;
+        const dr = dryPigmentRgb[j];
+        const dg = dryPigmentRgb[j + 1];
+        const db = dryPigmentRgb[j + 2];
 
-    const wetColorHintRgb = new Uint8ClampedArray(n * 3);
-    for (let p = 0, j = 0; p < n; p++, j += 3) {
-      const s1 = stickMap[p];
-      const wRgb1 = stickWetRenderRgb[s1] ?? stickWetRenderRgb[0];
-      if (!wRgb1) continue;
-      const prob2 = secondStickProb[p] / 255;
-      if (useSubtractive && isKmMixMap[p] === 1 && prob2 > 0.02) {
-        const s2 = secondStickMap[p];
-        const wRgb2 = stickWetRenderRgb[s2] ?? wRgb1;
-        const st1 = sticks[s1];
-        const st2 = sticks[s2];
-        const [mr, mg, mb] = mixRgbSubtractiveFast(
-          wRgb1[0],
-          wRgb1[1],
-          wRgb1[2],
-          wRgb2[0],
-          wRgb2[1],
-          wRgb2[2],
-          prob2,
-          st1?.tintStrength ?? 1,
-          st2?.tintStrength ?? 1,
-          computePastelScatteringScale(st1?.opacityFactor ?? 0.75, params.medium, true),
-          computePastelScatteringScale(st2?.opacityFactor ?? 0.75, params.medium, true)
-        );
-        wetColorHintRgb[j] = mr;
-        wetColorHintRgb[j + 1] = mg;
-        wetColorHintRgb[j + 2] = mb;
-      } else {
-        wetColorHintRgb[j] = clamp(Math.round(wRgb1[0]), 0, 255);
-        wetColorHintRgb[j + 1] = clamp(Math.round(wRgb1[1]), 0, 255);
-        wetColorHintRgb[j + 2] = clamp(Math.round(wRgb1[2]), 0, 255);
+        let b1 = 0;
+        let d1 = Infinity;
+        let b2 = 0;
+        let d2 = Infinity;
+        for (let c = 0; c < sCount; c++) {
+          const sr = stickDryRenderRgb[c];
+          const er = dr - sr[0];
+          const eg = dg - sr[1];
+          const eb = db - sr[2];
+          const dist = er * er + eg * eg + eb * eb;
+          if (dist < d1) {
+            d2 = d1;
+            b2 = b1;
+            d1 = dist;
+            b1 = c;
+          } else if (dist < d2) {
+            d2 = dist;
+            b2 = c;
+          }
+        }
+
+        if (d1 <= 9) {
+          const w1 = stickWetRenderRgb[b1];
+          wetColorHintRgb[j] = clamp(Math.round(w1[0]), 0, 255);
+          wetColorHintRgb[j + 1] = clamp(Math.round(w1[1]), 0, 255);
+          wetColorHintRgb[j + 2] = clamp(Math.round(w1[2]), 0, 255);
+        } else if (sCount > 1 && d2 < Infinity) {
+          const inv1 = 1 / Math.max(1, d1);
+          const inv2 = 1 / Math.max(1, d2);
+          const wSum = inv1 + inv2;
+          const t1 = inv1 / wSum;
+          const t2 = inv2 / wSum;
+          const d1Rgb = stickDryRenderRgb[b1];
+          const w1Rgb = stickWetRenderRgb[b1];
+          const d2Rgb = stickDryRenderRgb[b2];
+          const w2Rgb = stickWetRenderRgb[b2];
+          const shiftR = (w1Rgb[0] - d1Rgb[0]) * t1 + (w2Rgb[0] - d2Rgb[0]) * t2;
+          const shiftG = (w1Rgb[1] - d1Rgb[1]) * t1 + (w2Rgb[1] - d2Rgb[1]) * t2;
+          const shiftB = (w1Rgb[2] - d1Rgb[2]) * t1 + (w2Rgb[2] - d2Rgb[2]) * t2;
+          wetColorHintRgb[j] = clamp(Math.round(dr + shiftR), 0, 255);
+          wetColorHintRgb[j + 1] = clamp(Math.round(dg + shiftG), 0, 255);
+          wetColorHintRgb[j + 2] = clamp(Math.round(db + shiftB), 0, 255);
+        } else {
+          const d1Rgb = stickDryRenderRgb[b1];
+          const w1Rgb = stickWetRenderRgb[b1];
+          wetColorHintRgb[j] = clamp(Math.round(dr + (w1Rgb[0] - d1Rgb[0])), 0, 255);
+          wetColorHintRgb[j + 1] = clamp(Math.round(dg + (w1Rgb[1] - d1Rgb[1])), 0, 255);
+          wetColorHintRgb[j + 2] = clamp(Math.round(db + (w1Rgb[2] - d1Rgb[2])), 0, 255);
+        }
       }
     }
 

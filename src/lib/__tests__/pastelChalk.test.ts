@@ -797,4 +797,83 @@ describe('pastelChalk engine', () => {
       }
     }
   });
+
+  it('does not stencil sub-stroke pixel-sharp source patterns behind pastel strokes during K-M burnishing or wet wash', () => {
+    const w = 96;
+    const h = 96;
+    // Fine 2x2 high-contrast checkerboard of two 2-stick K-M mix colors (teal vs terracotta).
+    // Broad 22px strokes should never reproduce a sharp 2px checkerboard underneath or inside strokes.
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const isA = (((x >> 1) + (y >> 1)) & 1) === 0;
+        const i = (y * w + x) * 4;
+        rgba[i] = isA ? 175 : 45;
+        rgba[i + 1] = isA ? 72 : 128;
+        rgba[i + 2] = isA ? 58 : 115;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const measureCheckerLeak = (out: Uint8ClampedArray): number => {
+      let sumA = 0;
+      let cntA = 0;
+      let sumB = 0;
+      let cntB = 0;
+      for (let y = 12; y < h - 12; y++) {
+        for (let x = 12; x < w - 12; x++) {
+          const i = (y * w + x) * 4;
+          const rgDiff = out[i] - out[i + 1];
+          if ((((x >> 1) + (y >> 1)) & 1) === 0) {
+            sumA += rgDiff;
+            cntA++;
+          } else {
+            sumB += rgDiff;
+            cntB++;
+          }
+        }
+      }
+      return Math.abs(sumA / cntA - sumB / cntB);
+    };
+
+    const baseParams = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      physicalScaleLock: false,
+      strokeWidth: 22,
+      strokeLength: 48,
+      contourFollow: 0,
+      smudgeAmount: 0,
+      pressure: 0.85,
+      toothStrength: 0.4,
+      allowStickMixes: true,
+      subtractiveMixing: true,
+    };
+
+    // 1. Dry strokes with maximum burnishing
+    const dryBurnished = generatePastelChalk(rgba, w, h, {
+      ...baseParams,
+      waterWash: 0,
+      mixBlendStrength: 1.0,
+    });
+    expect(measureCheckerLeak(dryBurnished.compositeRgba)).toBeLessThan(8);
+
+    // 2. Heavy global water wash with scumble (mixBlendStrength = 0)
+    const wetScumble = generatePastelChalk(rgba, w, h, {
+      ...baseParams,
+      waterWash: 0.9,
+      waterLoad: 0.65,
+      mixBlendStrength: 0,
+    });
+    expect(measureCheckerLeak(wetScumble.compositeRgba)).toBeLessThan(8);
+
+    // 3. Combined default-style burnishing + global water wash
+    const combined = generatePastelChalk(rgba, w, h, {
+      ...baseParams,
+      waterWash: 0.6,
+      waterLoad: 0.6,
+      mixBlendStrength: 0.8,
+    });
+    expect(measureCheckerLeak(combined.compositeRgba)).toBeLessThan(8);
+  });
 });
