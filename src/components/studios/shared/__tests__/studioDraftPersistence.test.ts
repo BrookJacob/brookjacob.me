@@ -145,7 +145,7 @@ describe('validateDotMatrixDraft', () => {
     expect(restored?.viewMode).toBe('k');
     expect(restored?.compareMode).toBe('split');
 
-    // Plates view cannot be split-compared; out-of-range maxDimension clamps to [400, 2000]
+    // Plates view cannot be split-compared; out-of-range maxDimension clamps to [200, 4068]
     const clamped = validateDotMatrixDraft({
       ...INITIAL_DOT_MATRIX_SNAPSHOT,
       maxDimension: 99999,
@@ -153,7 +153,7 @@ describe('validateDotMatrixDraft', () => {
       viewMode: 'plates',
       compareMode: 'split',
     });
-    expect(clamped?.maxDimension).toBe(2000);
+    expect(clamped?.maxDimension).toBe(4068);
     expect(clamped?.studioMode).toBe('pro');
     expect(clamped?.viewMode).toBe('plates');
     expect(clamped?.compareMode).toBe('output');
@@ -174,6 +174,7 @@ describe('validateQuantizationDraft', () => {
           motherMix: 12,
           motherHex: '#334455',
           colorSpace: 'false-lab',
+          samplingMethod: 'accent-wu-kmeans',
           overprintMode: 'multiply',
           inkOpacity: 85,
           paperHex: '#f8f5ee',
@@ -235,6 +236,7 @@ describe('validateQuantizationDraft', () => {
     expect(draft?.snapshot.settings.paletteSize).toBe(8);
     expect(draft?.snapshot.settings.maxDimension).toBe(1400);
     expect(draft?.snapshot.settings.colorSpace).toBe('false-lab');
+    expect(draft?.snapshot.settings.samplingMethod).toBe('accent-wu-kmeans');
     expect(draft?.snapshot.pinnedColors).toEqual(['#aabbcc', '#112233']);
     expect(draft?.snapshot.isCumulativeMode).toBe(false);
     expect(draft?.snapshot.isMirrored).toBe(true);

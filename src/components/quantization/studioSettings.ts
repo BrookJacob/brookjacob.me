@@ -1,6 +1,12 @@
 import type { ColorSpaceMode } from '../../lib/colorMath';
 import { DEFAULT_PAPER_HEX, type OverprintMode } from '../../lib/overprint';
 import type { PreFilterMode } from '../../lib/prefilter';
+import { isSamplingMethod, type SamplingMethod } from '../../lib/quantization';
+import {
+  STUDIO_WORKING_RES_DEFAULT,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
+} from '../studios/shared/useStudioImageSource';
 
 export interface StudioSettings {
   paletteSize: number;
@@ -12,6 +18,7 @@ export interface StudioSettings {
   motherMix: number;
   motherHex: string;
   colorSpace: ColorSpaceMode;
+  samplingMethod: SamplingMethod;
   overprintMode: OverprintMode;
   inkOpacity: number;
   paperHex: string;
@@ -28,10 +35,11 @@ export const DEFAULT_STUDIO_SETTINGS: StudioSettings = {
   motherMix: 0,
   motherHex: '#80828C',
   colorSpace: 'lab',
+  samplingMethod: 'wu-kmeans',
   overprintMode: 'opaque',
   inkOpacity: 100,
   paperHex: DEFAULT_PAPER_HEX,
-  maxDimension: 800,
+  maxDimension: STUDIO_WORKING_RES_DEFAULT,
 };
 
 export type StudioSettingsAction =
@@ -44,6 +52,7 @@ export type StudioSettingsAction =
   | { type: 'SET_MOTHER_MIX'; value: number }
   | { type: 'SET_MOTHER_HEX'; value: string }
   | { type: 'SET_COLOR_SPACE'; value: ColorSpaceMode }
+  | { type: 'SET_SAMPLING_METHOD'; value: SamplingMethod }
   | { type: 'SET_OVERPRINT_MODE'; value: OverprintMode }
   | { type: 'SET_INK_OPACITY'; value: number }
   | { type: 'SET_PAPER_HEX'; value: string }
@@ -82,6 +91,8 @@ export function studioSettingsReducer(
       return isValidHex(action.value) ? { ...state, motherHex: action.value } : state;
     case 'SET_COLOR_SPACE':
       return { ...state, colorSpace: action.value };
+    case 'SET_SAMPLING_METHOD':
+      return { ...state, samplingMethod: action.value };
     case 'SET_OVERPRINT_MODE':
       return { ...state, overprintMode: action.value };
     case 'SET_INK_OPACITY':
@@ -89,7 +100,10 @@ export function studioSettingsReducer(
     case 'SET_PAPER_HEX':
       return isValidHex(action.value) ? { ...state, paperHex: action.value } : state;
     case 'SET_MAX_DIMENSION':
-      return { ...state, maxDimension: clamp(Math.round(action.value), 200, 4068) };
+      return {
+        ...state,
+        maxDimension: clamp(Math.round(action.value), STUDIO_WORKING_RES_MIN, STUDIO_WORKING_RES_MAX),
+      };
     case 'LOAD_SETTINGS': {
       const s = action.settings;
       return {
@@ -123,6 +137,9 @@ export function studioSettingsReducer(
           s.colorSpace === 'lab' || s.colorSpace === 'false-lab' || s.colorSpace === 'rgb'
             ? s.colorSpace
             : state.colorSpace,
+        samplingMethod: isSamplingMethod(s.samplingMethod)
+          ? s.samplingMethod
+          : state.samplingMethod,
         overprintMode:
           s.overprintMode === 'opaque' ||
           s.overprintMode === 'lerp' ||
@@ -137,7 +154,7 @@ export function studioSettingsReducer(
         paperHex: isValidHex(s.paperHex) ? s.paperHex : state.paperHex,
         maxDimension:
           typeof s.maxDimension === 'number' && !Number.isNaN(s.maxDimension)
-            ? clamp(Math.round(s.maxDimension), 200, 4068)
+            ? clamp(Math.round(s.maxDimension), STUDIO_WORKING_RES_MIN, STUDIO_WORKING_RES_MAX)
             : state.maxDimension,
       };
     }
