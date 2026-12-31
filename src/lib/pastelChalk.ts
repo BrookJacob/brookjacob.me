@@ -186,12 +186,14 @@ export interface PastelChalkParams {
   toothStrength: number;
   /** Manual stroke width in working pixels (3..18) when physicalScaleLock is false. */
   strokeWidth: number;
-  /** Manual stroke length in working pixels (8..44) when physicalScaleLock is false. */
+  /** Manual stroke length in working pixels (6..80) when physicalScaleLock is false. */
   strokeLength: number;
-  /** When true, derive stroke width, stroke length, and paper grain pitch from drawingWidthIn & stickTipWidthMm. */
+  /** When true, derive pixel stroke width, stroke length, and paper grain pitch from drawingWidthIn, stickTipWidthMm & strokeLengthMm. */
   physicalScaleLock: boolean;
   /** Physical contact width of the stick tip in millimeters (2.5..18; Ø 8.65 mm is full Neocolor II stick). */
   stickTipWidthMm: number;
+  /** Physical stroke length on paper in millimeters (4..80) when physicalScaleLock is true. */
+  strokeLengthMm: number;
   /** Hand pressure: lower = airy dry scumble showing paper, higher = full packed coverage (0.2..1.0). */
   pressure: number;
   /** Contour-following alignment vs. uniform diagonal hatch angle (0..1). */
@@ -234,6 +236,7 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   strokeLength: 22,
   physicalScaleLock: true,
   stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
+  strokeLengthMm: 27,
   pressure: 0.76,
   contourFollow: 0.8,
   strokeAngleDeg: 38,
@@ -256,6 +259,7 @@ export interface PhysicalStrokeMetrics {
   effectiveStrokeLengthPx: number;
   effectivePaperScale: number;
   stickWidthMm: number;
+  strokeLengthMm: number;
   minResolvableDetailMm: number;
 }
 
@@ -277,15 +281,15 @@ const PAPER_REFERENCE_PITCH_PX: Record<PastelPaperType, number> = {
 
 /**
  * Derive working-pixel stroke width, stroke length, and paper grain scale from physical
- * sheet width (`drawingWidthIn`) and real stick tip width (`stickTipWidthMm`) when
- * `physicalScaleLock` is enabled.
+ * sheet width (`drawingWidthIn`), real stick tip width (`stickTipWidthMm`), and physical
+ * stroke length (`strokeLengthMm`) when `physicalScaleLock` is enabled.
  */
 export function resolvePhysicalStrokeMetrics(
   widthPx: number,
   params: Pick<
     PastelChalkParams,
     'drawingWidthIn' | 'physicalScaleLock' | 'stickTipWidthMm' | 'strokeWidth' | 'strokeLength' | 'paperType' | 'paperScale'
-  >
+  > & { strokeLengthMm?: number }
 ): PhysicalStrokeMetrics {
   const safeW = Math.max(1, widthPx);
   const physWidthMm = Math.max(20, params.drawingWidthIn * 25.4);
@@ -293,21 +297,28 @@ export function resolvePhysicalStrokeMetrics(
 
   if (!params.physicalScaleLock) {
     const sw = clamp(params.strokeWidth, 2, 48);
-    const sl = clamp(params.strokeLength, 6, 120);
+    const sl = clamp(params.strokeLength, 4, 160);
     const derivedStickMm = Math.round((sw / pxPerMm) * 10) / 10;
+    const derivedStrokeLengthMm = Math.round((sl / pxPerMm) * 10) / 10;
     return {
       pxPerMm,
       effectiveStrokeWidthPx: sw,
       effectiveStrokeLengthPx: sl,
       effectivePaperScale: clamp(params.paperScale, 0.45, 3.0),
       stickWidthMm: derivedStickMm,
+      strokeLengthMm: derivedStrokeLengthMm,
       minResolvableDetailMm: Math.round(derivedStickMm * 0.65 * 10) / 10,
     };
   }
 
   const stickWidthMm = clamp(params.stickTipWidthMm, 2.0, 22.0);
+  const rawStrokeLenMm =
+    typeof params.strokeLengthMm === 'number' && Number.isFinite(params.strokeLengthMm)
+      ? params.strokeLengthMm
+      : stickWidthMm * 3.1;
+  const strokeLengthMm = clamp(rawStrokeLenMm, 4.0, 80.0);
   const effectiveStrokeWidthPx = clamp(stickWidthMm * pxPerMm, 1.8, 56);
-  const effectiveStrokeLengthPx = clamp(stickWidthMm * 3.1 * pxPerMm, 6, 140);
+  const effectiveStrokeLengthPx = clamp(strokeLengthMm * pxPerMm, 4, 180);
 
   const pitchMm = PAPER_TOOTH_PITCH_MM[params.paperType];
   const refPitchPx = PAPER_REFERENCE_PITCH_PX[params.paperType];
@@ -320,6 +331,7 @@ export function resolvePhysicalStrokeMetrics(
     effectiveStrokeLengthPx,
     effectivePaperScale,
     stickWidthMm,
+    strokeLengthMm,
     minResolvableDetailMm: Math.round(stickWidthMm * 0.65 * 10) / 10,
   };
 }
@@ -330,7 +342,9 @@ export interface PastelPreflight {
   physicalWidthMm: number;
   physicalHeightMm: number;
   effectiveStrokeWidthPx: number;
+  effectiveStrokeLengthPx: number;
   stickWidthMm: number;
+  strokeLengthMm: number;
   pigmentCoveragePct: number;
   wetWashCoveragePct: number;
   paperShowThroughPct: number;
@@ -1311,7 +1325,9 @@ export function generatePastelChalk(
         physicalWidthMm: Math.round(params.drawingWidthIn * 254) / 10,
         physicalHeightMm: Math.round(params.drawingWidthIn * 254) / 10,
         effectiveStrokeWidthPx: params.strokeWidth,
+        effectiveStrokeLengthPx: params.strokeLength,
         stickWidthMm: params.stickTipWidthMm,
+        strokeLengthMm: params.strokeLengthMm,
         pigmentCoveragePct: 0,
         wetWashCoveragePct: 0,
         paperShowThroughPct: 100,
@@ -1460,11 +1476,12 @@ export function generatePastelChalk(
   ): void => {
     const perpX = -dirY;
     const perpY = dirX;
-    const pad = Math.ceil(Math.hypot(halfLen, halfW)) + 1;
-    const x0 = Math.max(0, Math.floor(cx - pad));
-    const x1 = Math.min(safeW - 1, Math.ceil(cx + pad));
-    const y0 = Math.max(0, Math.floor(cy - pad));
-    const y1 = Math.min(safeH - 1, Math.ceil(cy + pad));
+    const padX = Math.ceil((Math.abs(dirX) * halfLen + Math.abs(dirY) * halfW) * 1.03) + 1;
+    const padY = Math.ceil((Math.abs(dirY) * halfLen + Math.abs(dirX) * halfW) * 1.03) + 1;
+    const x0 = Math.max(0, Math.floor(cx - padX));
+    const x1 = Math.min(safeW - 1, Math.ceil(cx + padX));
+    const y0 = Math.max(0, Math.floor(cy - padY));
+    const y1 = Math.min(safeH - 1, Math.ceil(cy + padY));
 
     const invHalfLen = 1 / Math.max(1, halfLen);
     const invHalfW = 1 / Math.max(0.75, halfW);
@@ -1858,7 +1875,9 @@ export function generatePastelChalk(
       physicalWidthMm,
       physicalHeightMm,
       effectiveStrokeWidthPx: Math.round(physMetrics.effectiveStrokeWidthPx * 10) / 10,
+      effectiveStrokeLengthPx: Math.round(physMetrics.effectiveStrokeLengthPx * 10) / 10,
       stickWidthMm: physMetrics.stickWidthMm,
+      strokeLengthMm: physMetrics.strokeLengthMm,
       pigmentCoveragePct,
       wetWashCoveragePct,
       paperShowThroughPct,
@@ -2129,7 +2148,7 @@ export function buildPastelRecipeNotes(
   const lines: string[] = [
     `--- ${title.toUpperCase()} — PASTEL & CHALK STUDIO SHEET ---`,
     `Medium: ${mediumLabel} | Paper: ${params.paperType} (${params.paperHex})`,
-    `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
+    `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px) | Stroke Length: ${Math.round(result.preflight.strokeLengthMm)} mm (${result.preflight.effectiveStrokeLengthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
     `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}%`,
     params.medium === 'oil-pastel'
       ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
