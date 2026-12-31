@@ -13,8 +13,18 @@ import {
   smoothLabelMap,
   type SmoothingStats,
 } from './labelSmoothing';
+import {
+  computeAccentBinWeight,
+  wuQuantizeBins,
+  type WuHistogramBin,
+} from './wuQuantizer';
 
 export { buildLabBuffer, type ColorSpaceMode, type ColorSwatch };
+
+export type SamplingMethod = 'wu-kmeans' | 'accent-wu-kmeans' | 'kmeans';
+
+export const isSamplingMethod = (value: unknown): value is SamplingMethod =>
+  value === 'wu-kmeans' || value === 'accent-wu-kmeans' || value === 'kmeans';
 
 export interface QuantizeRequestPayload {
   pixels: Uint8ClampedArray;
@@ -25,6 +35,7 @@ export interface QuantizeRequestPayload {
   motherHex: string;
   pinnedColors: string[];
   colorSpace: ColorSpaceMode;
+  samplingMethod?: SamplingMethod;
   shapeSmoothing: number;
   minIslandArea: number;
   protectDarkestInk: boolean;
@@ -48,7 +59,7 @@ export interface QuantizeResultPayload {
   protectDarkestInk: boolean;
 }
 
-// Full quantization pipeline: 5-bit weighted histogram -> seeded K-Means++ -> weighted K-Means
+// Full quantization pipeline: 5-bit weighted histogram -> Wu/Celebi or K-Means++ seeding -> weighted K-Means
 // -> mother color harmony -> CIELAB L* sort -> pixel assignment -> Stage B/C label smoothing
 export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayload => {
   const {
@@ -60,6 +71,7 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     motherHex,
     pinnedColors,
     colorSpace,
+    samplingMethod = 'kmeans',
     shapeSmoothing,
     minIslandArea,
     protectDarkestInk,
@@ -104,20 +116,41 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     binSumB[binIdx] += b;
   }
 
+  const useAccentWeights = samplingMethod === 'accent-wu-kmeans';
+  const useWuInit = samplingMethod === 'wu-kmeans' || useAccentWeights;
+
   const weightedBins: { coord: [number, number, number]; weight: number }[] = [];
+  const wuBins: WuHistogramBin[] = [];
   let totalWeight = 0;
+
   for (let binIdx = 0; binIdx < 32768; binIdx++) {
     const count = binCounts[binIdx];
     if (count > 0) {
-      weightedBins.push({
-        coord: toClusterSpace(
-          binSumR[binIdx] / count,
-          binSumG[binIdx] / count,
-          binSumB[binIdx] / count
-        ),
-        weight: count,
-      });
-      totalWeight += count;
+      const avgR = binSumR[binIdx] / count;
+      const avgG = binSumG[binIdx] / count;
+      const avgB = binSumB[binIdx] / count;
+      const coord = toClusterSpace(avgR, avgG, avgB);
+
+      let weight = count;
+      if (useAccentWeights) {
+        const lab = colorSpace === 'lab' ? coord : rgbToLab(avgR, avgG, avgB);
+        weight = computeAccentBinWeight(count, lab[0], lab[1], lab[2]);
+      }
+
+      weightedBins.push({ coord, weight });
+      totalWeight += weight;
+
+      if (useWuInit) {
+        wuBins.push({
+          r5: (binIdx >> 10) & 31,
+          g5: (binIdx >> 5) & 31,
+          b5: binIdx & 31,
+          avgR,
+          avgG,
+          avgB,
+          weight,
+        });
+      }
     }
   }
 
@@ -128,16 +161,51 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     centroids.push(toClusterSpace(c.r, c.g, c.b));
   });
 
-  // Deterministic seeded PRNG (Mulberry32) for repeatable K-Means++ D^2 initialization
-  let rngState = 0x6d2b79f5;
-  const nextRand = () => {
-    rngState = (rngState + 0x6d2b79f5) | 0;
-    let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  if (useWuInit && weightedBins.length > 0 && centroids.length < paletteSize) {
+    const targetWuColors =
+      centroids.length === 0
+        ? paletteSize
+        : Math.min(32, paletteSize + centroids.length);
+    const wuCentroids = wuQuantizeBins(wuBins, targetWuColors);
+    const candidates = wuCentroids.map((c) => toClusterSpace(c.r, c.g, c.b));
 
-  if (weightedBins.length > 0 && centroids.length < paletteSize) {
+    if (centroids.length === 0) {
+      for (let i = 0; i < candidates.length && centroids.length < paletteSize; i++) {
+        centroids.push(candidates[i]);
+      }
+    } else {
+      // Greedily pick Wu candidates farthest from existing (pinned + selected) centroids
+      const used = new Uint8Array(candidates.length);
+      while (centroids.length < paletteSize) {
+        let bestIdx = -1;
+        let bestMinDist = -1;
+        for (let i = 0; i < candidates.length; i++) {
+          if (used[i]) continue;
+          let minDist = Infinity;
+          for (let j = 0; j < centroids.length; j++) {
+            const d = labDistSq(candidates[i], centroids[j]);
+            if (d < minDist) minDist = d;
+          }
+          if (minDist > bestMinDist) {
+            bestMinDist = minDist;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx < 0) break;
+        used[bestIdx] = 1;
+        centroids.push(candidates[bestIdx]);
+      }
+    }
+  } else if (weightedBins.length > 0 && centroids.length < paletteSize) {
+    // Deterministic seeded PRNG (Mulberry32) for repeatable K-Means++ D^2 initialization
+    let rngState = 0x6d2b79f5;
+    const nextRand = () => {
+      rngState = (rngState + 0x6d2b79f5) | 0;
+      let t = Math.imul(rngState ^ (rngState >>> 15), 1 | rngState);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+
     const numBins = weightedBins.length;
     const minDistSq = new Float64Array(numBins);
     minDistSq.fill(Infinity);
@@ -207,8 +275,9 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
   const sum1 = new Float64Array(kCount);
   const sum2 = new Float64Array(kCount);
   const weightSum = new Float64Array(kCount);
+  const maxIterations = useWuInit ? 20 : 10;
 
-  for (let iter = 0; iter < 10 && kCount > numPinned; iter++) {
+  for (let iter = 0; iter < maxIterations && kCount > numPinned; iter++) {
     sum0.fill(0);
     sum1.fill(0);
     sum2.fill(0);
