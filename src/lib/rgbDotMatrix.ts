@@ -19,6 +19,7 @@ import {
   type SpectralInkSpec,
 } from './inkBlending';
 import { hexToRgb } from './colorMath';
+import { createZeroCopyImageData } from './canvasUtils';
 
 export type ColorModel = 'rgb' | 'cmyk' | 'spot';
 export type DotShape = 'circle' | 'ellipse' | 'square' | 'diamond' | 'line' | 'crosshatch';
@@ -844,7 +845,8 @@ export function generateDotMatrix(
   pixels: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
-  params: DotGeometryParams
+  params: DotGeometryParams,
+  precomputedIntegral?: IntegralRgb | null
 ): DotMatrixResult {
   const safeW = Math.max(0, Math.floor(width));
   const safeH = Math.max(0, Math.floor(height));
@@ -914,7 +916,13 @@ export function generateDotMatrix(
 
   const normalizedParams: DotGeometryParams = { ...params, gridSpacing, scaleFactor, minRadius, maxRadius };
   const needsIntegral = params.samplingMode === 'cell-average' || params.placementMode === 'subsample';
-  const integral = needsIntegral ? buildIntegralRgb(pixels, safeW, safeH) : null;
+  const integral = needsIntegral
+    ? precomputedIntegral &&
+      precomputedIntegral.width === safeW &&
+      precomputedIntegral.height === safeH
+      ? precomputedIntegral
+      : buildIntegralRgb(pixels, safeW, safeH)
+    : null;
 
   const channels: Partial<Record<ChannelKey, DotChannelGeometry>> = {};
   const peakInkTracker = { value: 0 };
@@ -1464,8 +1472,8 @@ function buildPlateFooterText(layout: PrintLayout, label: string): string {
   return `${label} · ${artW}×${artH}${layout.unit} · ${layout.dpi}DPI${mirrorTag}`;
 }
 
-function drawChannelDots(
-  ctx: CanvasRenderingContext2D,
+export function drawChannelDots(
+  ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
   geom: DotChannelGeometry,
   color: string,
   dotShape: DotShape,
@@ -1725,8 +1733,7 @@ export function renderCompositeToCanvas(
         alphaMasks,
         targetW * targetH
       );
-      const imgData = new ImageData(new Uint8ClampedArray(rgba), targetW, targetH);
-      targetCtx.putImageData(imgData, 0, 0);
+      targetCtx.putImageData(createZeroCopyImageData(rgba, targetW, targetH), 0, 0);
     } else {
       targetCtx.globalCompositeOperation = 'source-over';
       targetCtx.globalAlpha = 1;

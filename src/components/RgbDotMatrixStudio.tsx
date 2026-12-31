@@ -23,6 +23,7 @@ import {
   type PlatePolarity,
 } from '../lib/rgbDotMatrix';
 import { useRgbDotMatrixWorker } from '../hooks/useRgbDotMatrixWorker';
+import { putRgbaToCanvas } from '../lib/canvasUtils';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
 } from '../lib/imageTransforms';
@@ -39,6 +40,7 @@ import {
   useDraftAutoSave,
   useSnapshotHistory,
   useStudioImageSource,
+  useStudioPreviewCache,
   useStudioWorkspace,
   type StudioRecipeItem,
 } from './studios/shared';
@@ -158,8 +160,11 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
 
   useDraftAutoSave(DOT_MATRIX_DRAFT_KEY, draftPayload, draftHydrated);
 
+  const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    clearPreviewRef.current();
   }, [ws.setImageTransforms]);
 
   const image = useStudioImageSource({
@@ -224,7 +229,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     [params]
   );
 
-  const { result, isProcessing, generateForExport } = useRgbDotMatrixWorker({
+  const { result, isProcessing, generateForExport, compositeSpectralAsync } = useRgbDotMatrixWorker({
     sourceCanvasRef,
     imageVersion: image.imageVersion,
     geometryParams,
@@ -233,6 +238,41 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result) return;
+    let cancelled = false;
+
+    if (viewMode === 'composite' && params.blendMode === 'spectral-km') {
+      void compositeSpectralAsync({
+        result,
+        substrateHex: params.substrateHex,
+        inkColors: params.inkColors,
+        inkThickness: params.inkThickness,
+        alphaEnabled: params.alphaEnabled,
+        opacityPercent: params.opacityPercent,
+      }).then((composited) => {
+        if (cancelled) return;
+        const targetCanvas = outputCanvasRef.current;
+        if (!targetCanvas) return;
+        if (composited && composited.width > 0 && composited.height > 0) {
+          putRgbaToCanvas(targetCanvas, composited.rgba, composited.width, composited.height);
+        } else {
+          renderCompositeToCanvas(targetCanvas, result, {
+            blendMode: params.blendMode,
+            substrateHex: params.substrateHex,
+            inkColors: params.inkColors,
+            inkThickness: params.inkThickness,
+            alphaEnabled: params.alphaEnabled,
+            opacityPercent: params.opacityPercent,
+            layerPool: layerPoolRef.current,
+          });
+        }
+        setHasOutput(true);
+        setOutputRenderVersion((v) => v + 1);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     if (viewMode === 'composite') {
       renderCompositeToCanvas(canvas, result, {
         blendMode: params.blendMode,
@@ -251,7 +291,20 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
       renderSingleChannelToCanvas(canvas, result, viewMode, params.inkColors[viewMode], params.substrateHex);
     }
     setHasOutput(true);
-  }, [result, viewMode, platePolarity, params.blendMode, params.substrateHex, params.inkColors, params.inkThickness, params.alphaEnabled, params.opacityPercent, params.tacLimitPercent]);
+    setOutputRenderVersion((v) => v + 1);
+    return () => {
+      cancelled = true;
+    };
+  }, [result, viewMode, platePolarity, params.blendMode, params.substrateHex, params.inkColors, params.inkThickness, params.alphaEnabled, params.opacityPercent, params.tacLimitPercent, compositeSpectralAsync]);
+
+  const previewCache = useStudioPreviewCache({
+    studioKey: initialImageSrc ? undefined : DOT_MATRIX_PHOTO_DRAFT_KEY,
+    outputCanvasRef,
+    hasLiveOutput: hasOutput,
+    isProcessing,
+    renderToken: outputRenderVersion,
+  });
+  clearPreviewRef.current = previewCache.clearPreview;
 
   const handleParamsChange = useCallback(
     (patch: Partial<HalftoneParams>) => {
@@ -306,12 +359,13 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   const handleReset = useCallback(() => {
     setActiveRecipeId(null);
     clearDraft(DOT_MATRIX_DRAFT_KEY);
+    previewCache.clearPreview();
     history.update(() => INITIAL_DOT_MATRIX_SNAPSHOT, null);
     ws.notify('Reset halftone parameters to defaults.', 'info', {
       label: 'Undo',
       onAction: handleUndo,
     });
-  }, [history.update, ws.notify, handleUndo]);
+  }, [history.update, ws.notify, handleUndo, previewCache.clearPreview]);
 
   const handleResolveExportResult = useCallback(
     async (useNative: boolean): Promise<DotMatrixResult | null> => {
@@ -463,6 +517,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           imageWidth={viewportWidth}
           imageHeight={viewportHeight}
           hasOutput={hasOutput}
+          cachedPreview={previewCache.cachedPreview}
           loadingLabel="Separating halftone plates…"
           outputAriaLabel={`Halftone output — ${viewMode} view`}
           splitRightLabel={viewMode === 'composite' ? params.colorModel.toUpperCase() : viewMode.toUpperCase()}
