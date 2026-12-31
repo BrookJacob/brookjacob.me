@@ -75,6 +75,8 @@ export function usePastelChalkWorker(
     pressure: params.pressure,
     contourFollow: params.contourFollow,
     strokeAngleDeg: params.strokeAngleDeg,
+    colorAngleSpreadDeg: params.colorAngleSpreadDeg ?? 0,
+    stickAngles: params.stickAngles ?? {},
     smudgeAmount: params.smudgeAmount,
     chalkiness: params.chalkiness,
     waterWash: params.waterWash,

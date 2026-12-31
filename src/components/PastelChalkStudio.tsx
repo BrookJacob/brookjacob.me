@@ -43,6 +43,7 @@ import {
   getDisabledCodesForSetSize,
   getNonArchivalStickCodes,
   renderPastelViewRgba,
+  resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
   type NeocolorSetSize,
   type PastelChalkParams,
@@ -97,6 +98,9 @@ import {
   IconWaterDrop,
   STUDIO_SEG_ITEM_CLS,
   STUDIO_SELECT_CLS,
+  STUDIO_WORKING_RES_DEFAULT,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
   SliderField,
   StudioArtworkSourcePanel,
   StudioCanvasStage,
@@ -111,6 +115,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  clampWorkingResolution,
   clearDraft,
   downloadBlob,
   getFilenameStem,
@@ -358,6 +363,89 @@ const TOUCHUP_RAIL_TOOLS: ReadonlyArray<StudioToolItem> = [
   { id: 'eyedropper', label: 'Pick Stick from Canvas', hotkey: 'I', icon: <IconEyedropper /> },
 ];
 
+const StickAngleInput: FC<{
+  code: string;
+  name: string;
+  value?: number;
+  autoAngleDeg: number;
+  onChange: (next?: number) => void;
+}> = ({ code, name, value, autoAngleDeg, onChange }) => {
+  const [draft, setDraft] = useState<string | null>(null);
+  const isCustom = typeof value === 'number' && Number.isFinite(value);
+
+  const commit = (raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed === '') {
+      if (isCustom) onChange(undefined);
+    } else {
+      const parsed = parseFloat(trimmed);
+      if (Number.isFinite(parsed)) {
+        const clamped = Math.min(180, Math.max(0, Math.round(parsed)));
+        if (clamped !== value) onChange(clamped);
+      }
+    }
+    setDraft(null);
+  };
+
+  return (
+    <span className="inline-flex items-center gap-0.5 shrink-0">
+      <input
+        type="number"
+        min={0}
+        max={180}
+        step={5}
+        value={draft ?? (isCustom ? String(Math.round(value)) : '')}
+        placeholder={`${Math.round(autoAngleDeg)}°`}
+        aria-label={`${code} ${name} stroke angle degrees`}
+        title={
+          isCustom
+            ? `Custom angle ${Math.round(value)}° for ${code} ${name} (clear to follow overall angle)`
+            : `Auto angle ~${Math.round(autoAngleDeg)}° — type 0–180° to lock ${code} ${name}`
+        }
+        onFocus={() => setDraft(isCustom ? String(Math.round(value)) : '')}
+        onChange={(e) => {
+          const raw = e.target.value;
+          setDraft(raw);
+          if (raw.trim() === '') {
+            if (isCustom) onChange(undefined);
+            return;
+          }
+          const parsed = parseFloat(raw);
+          if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 180) {
+            onChange(Math.round(parsed));
+          }
+        }}
+        onBlur={(e) => commit(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            commit(e.currentTarget.value);
+            e.currentTarget.blur();
+          } else if (e.key === 'Escape') {
+            setDraft(null);
+            e.currentTarget.blur();
+          }
+        }}
+        className={`w-11 px-1 py-0.5 text-[10px] text-center font-mono rounded border bg-paper-bg dark:bg-carbon-bg focus:outline-none focus-visible:ring-1 focus-visible:ring-paper-accent ${
+          isCustom
+            ? 'border-blue-500/60 text-blue-700 dark:text-blue-300 font-semibold'
+            : 'border-paper-border/70 dark:border-carbon-border/70 text-paper-muted dark:text-carbon-muted'
+        }`}
+      />
+      {isCustom && (
+        <button
+          type="button"
+          onClick={() => onChange(undefined)}
+          aria-label={`Reset ${code} ${name} angle to auto`}
+          title="Reset to automatic angle"
+          className="px-1 py-0.5 text-[10px] leading-none rounded text-paper-muted hover:text-paper-text dark:text-carbon-muted dark:hover:text-carbon-text cursor-pointer"
+        >
+          ×
+        </button>
+      )}
+    </span>
+  );
+};
+
 function stripCalibratedPalette(params: PastelChalkParams): PastelChalkParams {
   if (!params.calibratedPalette) return params;
   const { calibratedPalette: _omit, ...rest } = params;
@@ -408,6 +496,24 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
     80,
     Math.max(6, Math.round(Number(merged.strokeLength) || DEFAULT_PASTEL_PARAMS.strokeLength))
   );
+  merged.strokeAngleDeg = Math.min(
+    180,
+    Math.max(0, Math.round(Number(merged.strokeAngleDeg ?? DEFAULT_PASTEL_PARAMS.strokeAngleDeg)))
+  );
+  merged.colorAngleSpreadDeg = Math.min(
+    90,
+    Math.max(0, Math.round(Number(merged.colorAngleSpreadDeg ?? 0)))
+  );
+  const rawStickAngles = rawParams.stickAngles;
+  const cleanStickAngles: Record<string, number> = {};
+  if (rawStickAngles && typeof rawStickAngles === 'object' && !Array.isArray(rawStickAngles)) {
+    for (const [code, deg] of Object.entries(rawStickAngles as Record<string, unknown>)) {
+      if (validCodes.has(code) && typeof deg === 'number' && Number.isFinite(deg)) {
+        cleanStickAngles[code] = Math.min(180, Math.max(0, Math.round(deg)));
+      }
+    }
+  }
+  merged.stickAngles = cleanStickAngles;
   merged.waterWash = Math.min(1, Math.max(0, Number(merged.waterWash) || 0));
   merged.waterLoad = Math.min(1, Math.max(0.1, Number(merged.waterLoad) || 0.55));
   merged.stickCount = Math.min(30, Math.max(4, Math.round(Number(merged.stickCount) || 30)));
@@ -428,10 +534,7 @@ function validateDraft(raw: unknown): PastelDraft | null {
   return {
     ...snap,
     imageTransforms: validateImageTransforms(obj.imageTransforms),
-    maxDimension:
-      typeof obj.maxDimension === 'number' && Number.isFinite(obj.maxDimension)
-        ? Math.min(1200, Math.max(320, Math.round(obj.maxDimension)))
-        : 640,
+    maxDimension: clampWorkingResolution(obj.maxDimension, STUDIO_WORKING_RES_DEFAULT),
     studioMode: obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'pro',
     compareMode:
       obj.compareMode === 'output' || obj.compareMode === 'source' || obj.compareMode === 'split'
@@ -449,7 +552,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const { params: baseParams, isMirrored } = history.state;
 
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>('neocolor-water-wash');
-  const [maxDimension, setMaxDimension] = useState<number>(640);
+  const [maxDimension, setMaxDimension] = useState<number>(STUDIO_WORKING_RES_DEFAULT);
   const [viewMode, setViewMode] = useState<PastelViewMode>('composite');
   const [exportDpi, setExportDpi] = useState<number>(300);
   const [mirrorTransferLayers, setMirrorTransferLayers] = useState<boolean>(true);
@@ -1651,6 +1754,15 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 />
               )}
               <SliderField
+                label="Overall Stroke Angle"
+                value={params.strokeAngleDeg}
+                min={0}
+                max={180}
+                step={5}
+                valueDisplay={`${params.strokeAngleDeg}°`}
+                onChange={(v) => updateParams({ strokeAngleDeg: v }, 'strokeAngleDeg')}
+              />
+              <SliderField
                 label="Hand Pressure"
                 value={Math.round(params.pressure * 100)}
                 min={25}
@@ -1703,10 +1815,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 <SliderField
                   label="Working Resolution"
                   value={maxDimension}
-                  min={320}
-                  max={1200}
-                  step={80}
-                  valueDisplay={`${maxDimension} px`}
+                  min={STUDIO_WORKING_RES_MIN}
+                  max={STUDIO_WORKING_RES_MAX}
+                  step={50}
+                  showNumberInput
+                  numberSuffix="px"
                   hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
                   onChange={setMaxDimension}
                 />
@@ -1886,11 +1999,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   onChange={(v) => updateParams({ pressure: v / 100 }, 'pressure')}
                 />
                 <SliderField
+                  label="Overall Stroke Angle"
+                  helpSlot={
+                    <StudioHelpTip
+                      label="Overall Stroke Direction"
+                      body="Sets the primary stroke direction (0° horizontal, 90° vertical). At 0% Contour Alignment all strokes follow this angle; at higher values it sets flat areas and rotates coordinated color angle spreads."
+                    />
+                  }
+                  value={params.strokeAngleDeg}
+                  min={0}
+                  max={180}
+                  step={1}
+                  showNumberInput
+                  numberSuffix="°"
+                  onChange={(v) => updateParams({ strokeAngleDeg: v }, 'strokeAngleDeg')}
+                />
+                <SliderField
                   label="Contour Alignment"
                   helpSlot={
                     <StudioHelpTip
                       label="Structure-Tensor Flow"
-                      body="100% aligns strokes along local object contours; 0% lays down uniform diagonal hatching."
+                      body="100% aligns strokes along local object contours; 0% locks strokes to your Overall Stroke Angle for uniform directional hatching."
                     />
                   }
                   value={Math.round(params.contourFollow * 100)}
@@ -1900,16 +2029,46 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   valueDisplay={`${Math.round(params.contourFollow * 100)}%`}
                   onChange={(v) => updateParams({ contourFollow: v / 100 }, 'contourFollow')}
                 />
-                {params.contourFollow < 0.95 && (
-                  <SliderField
-                    label="Base Hatch Angle"
-                    value={params.strokeAngleDeg}
-                    min={0}
-                    max={180}
-                    step={5}
-                    valueDisplay={`${params.strokeAngleDeg}°`}
-                    onChange={(v) => updateParams({ strokeAngleDeg: v }, 'strokeAngleDeg')}
-                  />
+                <SliderField
+                  label="Per-Color Angle Spread"
+                  helpSlot={
+                    <StudioHelpTip
+                      label="Cross-Hatching by Stick Color"
+                      body="Automatically offsets each Neocolor II stick's stroke angle around the Overall Stroke Angle so overlapping colors cross-hatch optically. You can also lock individual sticks to exact angles in the Used Sticks list below."
+                    />
+                  }
+                  value={params.colorAngleSpreadDeg ?? 0}
+                  min={0}
+                  max={90}
+                  step={5}
+                  valueDisplay={
+                    (params.colorAngleSpreadDeg ?? 0) > 0
+                      ? `${params.colorAngleSpreadDeg}°`
+                      : 'Off'
+                  }
+                  hint={
+                    Object.keys(params.stickAngles ?? {}).length > 0
+                      ? `${Object.keys(params.stickAngles ?? {}).length} stick${Object.keys(params.stickAngles ?? {}).length === 1 ? '' : 's'} locked to custom angles in Used Sticks.`
+                      : 'Lock individual stick angles in Used Sticks below.'
+                  }
+                  onChange={(v) =>
+                    updateParams({ colorAngleSpreadDeg: v }, 'colorAngleSpreadDeg')
+                  }
+                />
+                {Object.keys(params.stickAngles ?? {}).length > 0 && (
+                  <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
+                    <span>
+                      {Object.keys(params.stickAngles ?? {}).length} custom stick angle
+                      {Object.keys(params.stickAngles ?? {}).length === 1 ? '' : 's'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateParams({ stickAngles: {} })}
+                      className="underline hover:text-paper-text dark:hover:text-carbon-text cursor-pointer"
+                    >
+                      Reset stick angles
+                    </button>
+                  </div>
                 )}
 
                 {params.medium === 'soft-pastel' && (
@@ -2270,52 +2429,87 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   </div>
                 </div>
 
-                {/* Used sticks with Lightfastness badges */}
+                {/* Used sticks with Lightfastness badges & per-stick angle overrides */}
                 {result && result.sticks.length > 0 && (
                   <div className="space-y-1 pt-1">
                     <div className="flex items-center justify-between text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                      <span>USED STICKS ({result.sticks.length})</span>
-                      <span>
-                        {shoppingReport.lightfastnessCounts.star3}★★★ ·{' '}
-                        {shoppingReport.lightfastnessCounts.star2}★★ ·{' '}
-                        {shoppingReport.lightfastnessCounts.star1}★
+                      <span>USED STICKS ({result.sticks.length}) · ANGLE</span>
+                      <span className="flex items-center gap-2">
+                        {Object.keys(params.stickAngles ?? {}).length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateParams({ stickAngles: {} })}
+                            className="underline text-blue-600 dark:text-blue-400 hover:opacity-80 cursor-pointer"
+                          >
+                            Reset angles
+                          </button>
+                        )}
+                        <span>
+                          {shoppingReport.lightfastnessCounts.star3}★★★ ·{' '}
+                          {shoppingReport.lightfastnessCounts.star2}★★ ·{' '}
+                          {shoppingReport.lightfastnessCounts.star1}★
+                        </span>
                       </span>
                     </div>
-                    <div className="max-h-36 overflow-y-auto space-y-1 pr-1">
+                    <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
                       {[...result.sticks]
                         .sort((a, b) => b.coveragePct - a.coveragePct)
-                        .map((st) => (
-                          <div
-                            key={st.code}
-                            className="flex items-center justify-between gap-2 text-[11px] font-mono px-1.5 py-0.5 rounded bg-paper-border/15 dark:bg-carbon-border/15"
-                          >
-                            <span className="flex items-center gap-1.5 truncate">
-                              <span
-                                className="w-3 h-3 rounded-xs border border-black/20 shrink-0"
-                                style={{ backgroundColor: st.hex }}
-                              />
-                              <span className="font-semibold">{st.code}</span>
-                              <span className="truncate text-paper-muted dark:text-carbon-muted">
-                                {st.name}
+                        .map((st) => {
+                          const customDeg = params.stickAngles?.[st.code];
+                          const autoDeg = resolveEffectiveStickAngleDeg(
+                            st.index,
+                            result.sticks.length,
+                            params.strokeAngleDeg,
+                            params.colorAngleSpreadDeg ?? 0
+                          );
+                          return (
+                            <div
+                              key={st.code}
+                              className="flex items-center justify-between gap-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-paper-border/15 dark:bg-carbon-border/15"
+                            >
+                              <span className="flex items-center gap-1.5 min-w-0 truncate">
+                                <span
+                                  className="w-3 h-3 rounded-xs border border-black/20 shrink-0"
+                                  style={{ backgroundColor: st.hex }}
+                                />
+                                <span className="font-semibold">{st.code}</span>
+                                <span className="truncate text-paper-muted dark:text-carbon-muted">
+                                  {st.name}
+                                </span>
                               </span>
-                            </span>
-                            <span className="flex items-center gap-1.5 shrink-0">
-                              <span
-                                title={describeLightfastness(st.lightfastness)}
-                                className={
-                                  st.lightfastness === 1
-                                    ? 'text-amber-600 dark:text-amber-400'
-                                    : st.lightfastness === 3
-                                      ? 'text-emerald-600 dark:text-emerald-400'
-                                      : 'text-paper-muted dark:text-carbon-muted'
-                                }
-                              >
-                                {formatLightfastnessStars(st.lightfastness)}
+                              <span className="flex items-center gap-1.5 shrink-0">
+                                <StickAngleInput
+                                  code={st.code}
+                                  name={st.name}
+                                  value={customDeg}
+                                  autoAngleDeg={autoDeg}
+                                  onChange={(nextDeg) => {
+                                    const nextMap = { ...(params.stickAngles ?? {}) };
+                                    if (typeof nextDeg === 'number') {
+                                      nextMap[st.code] = nextDeg;
+                                    } else {
+                                      delete nextMap[st.code];
+                                    }
+                                    updateParams({ stickAngles: nextMap }, `stickAngle:${st.code}`);
+                                  }}
+                                />
+                                <span
+                                  title={describeLightfastness(st.lightfastness)}
+                                  className={
+                                    st.lightfastness === 1
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : st.lightfastness === 3
+                                        ? 'text-emerald-600 dark:text-emerald-400'
+                                        : 'text-paper-muted dark:text-carbon-muted'
+                                  }
+                                >
+                                  {formatLightfastnessStars(st.lightfastness)}
+                                </span>
+                                <span>{st.coveragePct.toFixed(1)}%</span>
                               </span>
-                              <span>{st.coveragePct.toFixed(1)}%</span>
-                            </span>
-                          </div>
-                        ))}
+                            </div>
+                          );
+                        })}
                     </div>
                   </div>
                 )}
