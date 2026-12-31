@@ -37,6 +37,9 @@ import {
   IconExport,
   STUDIO_SEG_ITEM_CLS,
   STUDIO_SELECT_CLS,
+  STUDIO_WORKING_RES_DEFAULT,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
   SliderField,
   StudioArtworkSourcePanel,
   StudioCanvasStage,
@@ -51,6 +54,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  clampWorkingResolution,
   clearDraft,
   downloadBlob,
   getFilenameStem,
@@ -247,7 +251,7 @@ function validateDraft(raw: unknown): EngravingDraft | null {
   return {
     ...snap,
     imageTransforms: validateImageTransforms(obj.imageTransforms),
-    maxDimension: typeof obj.maxDimension === 'number' && Number.isFinite(obj.maxDimension) ? Math.min(1200, Math.max(320, Math.round(obj.maxDimension))) : 640,
+    maxDimension: clampWorkingResolution(obj.maxDimension, STUDIO_WORKING_RES_DEFAULT),
     studioMode: obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'pro',
     compareMode: obj.compareMode === 'output' || obj.compareMode === 'source' || obj.compareMode === 'split' ? obj.compareMode : 'output',
   };
@@ -258,7 +262,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   const { params, isMirrored } = history.state;
 
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>('contour-woodcut');
-  const [maxDimension, setMaxDimension] = useState<number>(640);
+  const [maxDimension, setMaxDimension] = useState<number>(STUDIO_WORKING_RES_DEFAULT);
   const [exportDpi, setExportDpi] = useState(300);
   const [includeSvgBg, setIncludeSvgBg] = useState(true);
   const [draftHydrated, setDraftHydrated] = useState(false);
@@ -644,7 +648,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
             <Accordion.Root type="multiple" defaultValue={['source', 'recipes', 'pattern', 'preflight']} className="flex-1 min-h-0 overflow-y-auto">
               <StudioSection value="source" title="Image" badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}>
                 {artworkSourcePanel}
-                <SliderField label="Working Resolution" value={maxDimension} min={320} max={1200} step={80} valueDisplay={`${maxDimension} px`} hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`} onChange={setMaxDimension} />
+                <SliderField label="Working Resolution" value={maxDimension} min={STUDIO_WORKING_RES_MIN} max={STUDIO_WORKING_RES_MAX} step={50} showNumberInput numberSuffix="px" hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`} onChange={setMaxDimension} />
               </StudioSection>
 
               <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>

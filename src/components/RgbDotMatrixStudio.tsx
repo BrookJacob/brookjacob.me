@@ -28,6 +28,7 @@ import {
 } from '../lib/imageTransforms';
 import {
   STUDIO_VIEW_TAB_CLS,
+  STUDIO_WORKING_RES_DEFAULT,
   StudioCanvasStage,
   StudioCoachMarks,
   StudioHeader,
@@ -101,7 +102,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
 
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<DotViewMode>('composite');
-  const [maxDimension, setMaxDimension] = useState<number>(800);
+  const [maxDimension, setMaxDimension] = useState<number>(STUDIO_WORKING_RES_DEFAULT);
   const [hasOutput, setHasOutput] = useState(false);
   const [draftHydrated, setDraftHydrated] = useState(false);
 

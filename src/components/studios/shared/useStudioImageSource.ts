@@ -33,6 +33,19 @@ import {
 const PRESET_WIDTH = 600;
 const PRESET_HEIGHT = 400;
 
+/** Unified working-resolution bounds across all interactive studios (matches Quantization Studio's max). */
+export const STUDIO_WORKING_RES_MIN = 200;
+export const STUDIO_WORKING_RES_MAX = 4068;
+export const STUDIO_WORKING_RES_DEFAULT = 800;
+
+export function clampWorkingResolution(
+  value: unknown,
+  fallback: number = STUDIO_WORKING_RES_DEFAULT
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(STUDIO_WORKING_RES_MAX, Math.max(STUDIO_WORKING_RES_MIN, Math.round(value)));
+}
+
 export type StudioPresetId = 'sunset' | 'wave' | 'forest';
 
 export interface UseStudioImageSourceParams {
