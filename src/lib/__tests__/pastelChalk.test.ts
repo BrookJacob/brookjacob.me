@@ -986,4 +986,75 @@ describe('pastelChalk engine', () => {
       }
     }
   });
+
+  it('applies global wet wash at base (L1) or early-midtone (L2) stage before upper dry layers', () => {
+    const w = 80;
+    const h = 60;
+    const rgba = makeColorTestImage(w, h);
+    const meanVal = (buf: Float32Array): number => {
+      let s = 0;
+      for (let i = 0; i < buf.length; i++) s += buf[i];
+      return s / Math.max(1, buf.length);
+    };
+
+    const baseCfg = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      paperType: 'sanded' as const,
+      paperHex: '#d8c5a3',
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 18,
+      pressure: 0.78,
+      waterLoad: 0.75,
+    };
+
+    // Pure dry 5-layer reference vs. L1 base-wash 5-layer vs. L2 early-midtone wash 5-layer vs. L1 wash-only
+    const dry5 = generatePastelChalk(rgba, w, h, { ...baseCfg, layers: 5, waterWash: 0 });
+    const washOnlyL1 = generatePastelChalk(rgba, w, h, {
+      ...baseCfg,
+      layers: 1,
+      waterWash: 0.9,
+      washAfterLayer: 1,
+    });
+    const baseWash5 = generatePastelChalk(rgba, w, h, {
+      ...baseCfg,
+      layers: 5,
+      waterWash: 0.9,
+      washAfterLayer: 1,
+    });
+    const midtoneWash5 = generatePastelChalk(rgba, w, h, {
+      ...baseCfg,
+      layers: 5,
+      waterWash: 0.9,
+      washAfterLayer: 2,
+    });
+
+    // Wash-only L1 dissolves most of Layer 1 into the wet wash buffer, leaving low dryDeposit
+    expect(meanVal(washOnlyL1.wetDeposit)).toBeGreaterThan(0.2);
+    // Upper dry layers (L2-L5) rebuild substantial crisp dry pastel on top of the dried L1 wash
+    expect(meanVal(baseWash5.dryDeposit)).toBeGreaterThan(meanVal(washOnlyL1.dryDeposit) + 0.25);
+    expect(meanVal(baseWash5.wetDeposit)).toBeGreaterThan(0.2);
+
+    // Washing L1+L2 dissolves more base pigment into the wet underpainting than washing L1 alone
+    expect(meanVal(midtoneWash5.wetDeposit)).toBeGreaterThan(meanVal(baseWash5.wetDeposit));
+
+    // Early wash frees surface tooth, keeping 5-layer mean tooth fill lower than pure-dry 5 layers
+    expect(baseWash5.preflight.meanToothFillPct).toBeLessThan(dry5.preflight.meanToothFillPct);
+
+    // Diminishing-returns analysis records exact wash stage & labels
+    expect(dry5.layerAnalysis.washAppliedAfterLayer).toBeNull();
+    expect(baseWash5.layerAnalysis.washAppliedAfterLayer).toBe(1);
+    expect(baseWash5.layerAnalysis.points[0].label).toBe('Base + Wash');
+    expect(midtoneWash5.layerAnalysis.washAppliedAfterLayer).toBe(2);
+    expect(midtoneWash5.layerAnalysis.points[1].label).toBe('Forms + Wash');
+
+    // Stage cache stays bit-for-bit identical when changing layers or washAfterLayer with wet wash active
+    const cache: PastelEngineCache = {};
+    const c1 = generatePastelChalk(rgba, w, h, { ...baseCfg, layers: 4, waterWash: 0.6, washAfterLayer: 1 }, { cache, imageKey: 'wash-order' });
+    const c2 = generatePastelChalk(rgba, w, h, { ...baseCfg, layers: 5, waterWash: 0.6, washAfterLayer: 1 }, { cache, imageKey: 'wash-order' });
+    const freshC2 = generatePastelChalk(rgba, w, h, { ...baseCfg, layers: 5, waterWash: 0.6, washAfterLayer: 1 });
+    expect(c2.compositeRgba).toEqual(freshC2.compositeRgba);
+    expect(c2.wetDeposit).toEqual(c1.wetDeposit);
+  });
 });
