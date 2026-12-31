@@ -24,6 +24,7 @@ import {
   type MordantPresetId,
 } from '../lib/aquatintMezzotint';
 import { useAquatintMezzotintWorker } from '../hooks/useAquatintMezzotintWorker';
+import { putRgbaToCanvas } from '../lib/canvasUtils';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
   validateImageTransforms,
@@ -68,6 +69,7 @@ import {
   useDraftAutoSave,
   useSnapshotHistory,
   useStudioImageSource,
+  useStudioPreviewCache,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -411,10 +413,12 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
   );
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
-  const handleSourceReplaced = useCallback(
-    () => ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS),
-    [ws.setImageTransforms]
-  );
+  const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const clearPreviewRef = useRef<() => void>(() => {});
+  const handleSourceReplaced = useCallback(() => {
+    ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    clearPreviewRef.current();
+  }, [ws.setImageTransforms]);
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
@@ -463,20 +467,22 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result: rawResult, isProcessing, error: workerError } = useAquatintMezzotintWorker(
-    sourceCanvasRef,
-    image.imageVersion,
-    params
-  );
+  const { result: rawResult, progress: liveProgress, isProcessing, error: workerError } =
+    useAquatintMezzotintWorker(sourceCanvasRef, image.imageVersion, params);
+
+  const stageCounts = useMemo(() => {
+    if (!rawResult || rawResult.width === 0) return null;
+    const counts = new Uint32Array(rawResult.biteSteps + 1);
+    for (let p = 0; p < rawResult.stageMap.length; p++) {
+      const s = rawResult.stageMap[p];
+      if (s < counts.length) counts[s]++;
+    }
+    return counts;
+  }, [rawResult]);
 
   // Recompute physical mm dimensions & mordant bath schedule instantaneously on the main thread
   const result = useMemo(() => {
-    if (!rawResult || rawResult.width === 0) return rawResult;
-    const stageCounts = new Uint32Array(rawResult.biteSteps + 1);
-    for (let p = 0; p < rawResult.stageMap.length; p++) {
-      const s = rawResult.stageMap[p];
-      if (s < stageCounts.length) stageCounts[s]++;
-    }
+    if (!rawResult || rawResult.width === 0 || !stageCounts) return rawResult;
     const schedule = buildEtchingSchedule(
       stageCounts,
       rawResult.width * rawResult.height,
@@ -509,10 +515,6 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result || result.width === 0 || result.height === 0) return;
-    canvas.width = result.width;
-    canvas.height = result.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
     const rgba = renderIntaglioPreviewRgba(result, {
       viewMode,
       activeStage,
@@ -524,7 +526,8 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
       paperTooth: params.paperTooth,
       showPlatemark: params.showPlatemark,
     });
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), result.width, result.height), 0, 0);
+    putRgbaToCanvas(canvas, rgba, result.width, result.height);
+    setOutputRenderVersion((v) => v + 1);
   }, [
     result,
     viewMode,
@@ -537,6 +540,15 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     params.paperTooth,
     params.showPlatemark,
   ]);
+
+  const previewCache = useStudioPreviewCache({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    outputCanvasRef,
+    hasLiveOutput: Boolean(result && result.width > 0),
+    isProcessing,
+    renderToken: outputRenderVersion,
+  });
+  clearPreviewRef.current = previewCache.clearPreview;
 
   const handleApplyRecipe = useCallback(
     (recipe: StudioRecipeItem<Partial<AquatintMezzotintParams>>) => {
@@ -807,6 +819,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           onRedo={history.redo}
           onReset={() => {
             clearDraft(DRAFT_KEY);
+            previewCache.clearPreview();
             history.update(() => INITIAL_SNAPSHOT, null);
             setActiveRecipeId('goya-aquatint');
             setViewMode('composite');
@@ -845,6 +858,8 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           imageWidth={image.workingSize.width}
           imageHeight={image.workingSize.height}
           hasOutput={Boolean(result && result.width > 0)}
+          cachedPreview={previewCache.cachedPreview}
+          progressivePreview={viewMode === 'composite' ? liveProgress : null}
           loadingLabel="Etching copper plate…"
           outputAriaLabel={`Intaglio output — ${stageLabel}`}
           splitRightLabel={stageLabel}

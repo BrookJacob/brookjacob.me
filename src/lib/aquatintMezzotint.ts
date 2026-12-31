@@ -439,17 +439,91 @@ export function buildEtchingSchedule(
   return schedule;
 }
 
+export interface RosinFieldCache {
+  dist: Float32Array;
+  radiusVar: Float32Array;
+  fragility: Float32Array;
+  fineNoise: Float32Array;
+}
+
+/** Optional persistent stage cache reused across worker calls for fast interactive plate tuning. */
+export interface AquatintEngineCache {
+  depthKey?: string;
+  depthMap?: Float32Array;
+  rosinKey?: string;
+  rosin?: RosinFieldCache;
+  mezzKey?: string;
+  mezzBurr?: Float32Array;
+}
+
+export interface AquatintGenerateOptions {
+  cache?: AquatintEngineCache;
+  imageKey?: string;
+}
+
+function buildRosinFieldCache(
+  width: number,
+  height: number,
+  grainSize: number,
+  seed: number
+): RosinFieldCache {
+  const n = width * height;
+  const dist = new Float32Array(n);
+  const radiusVar = new Float32Array(n);
+  const fragility = new Float32Array(n);
+  const fineNoise = new Float32Array(n);
+  const invCell = 1 / grainSize;
+  const invFineCell = 1 / Math.max(1.1, grainSize * 0.52);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const fineY = Math.floor(y * invFineCell);
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const drop = sampleRosinDroplet(x, y, invCell, 1.0, seed);
+      dist[p] = drop.dist;
+      radiusVar[p] = drop.radiusNorm;
+      fragility[p] = drop.fragility;
+      fineNoise[p] = hash01(Math.floor(x * invFineCell), fineY, seed + 193);
+    }
+  }
+  return { dist, radiusVar, fragility, fineNoise };
+}
+
+function buildMezzotintBurrCache(
+  width: number,
+  height: number,
+  rockerPasses: 4 | 6 | 8,
+  rockerPitch: number,
+  seed: number
+): Float32Array {
+  const n = width * height;
+  const out = new Float32Array(n);
+  const rockers = buildRockerAngles(rockerPasses, seed);
+  const rockerFreq = (Math.PI * 2) / rockerPitch;
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      out[row + x] = sampleMezzotintBurr(x, y, rockers, rockerFreq, seed);
+    }
+  }
+  return out;
+}
+
 /** Main DSP entry point: generate intaglio plate ink retention, stop-out stages, 1-bit film, and preflight. */
 export function generateAquatintMezzotint(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
-  params: AquatintMezzotintParams
+  params: AquatintMezzotintParams,
+  options?: AquatintGenerateOptions
 ): AquatintMezzotintResult {
   const safeW = Math.max(0, Math.floor(width));
   const safeH = Math.max(0, Math.floor(height));
   const n = safeW * safeH;
   const biteSteps = clamp(Math.round(params.biteSteps), 2, 8);
+  const cache = options?.cache;
+  const imageKey = options?.imageKey ?? '';
 
   if (n === 0) {
     const emptyF = new Float32Array(0);
@@ -480,15 +554,32 @@ export function generateAquatintMezzotint(
     };
   }
 
-  const depthMap = buildIntaglioDepthField(
-    rgba,
-    safeW,
-    safeH,
-    params.contrast,
-    params.gamma,
-    params.invertTone,
-    params.toneSmoothing
-  );
+  // Stage 1: Depth map (cached by tone params & imageKey)
+  const depthKey = `${imageKey}|${safeW}x${safeH}|${params.contrast}|${params.gamma}|${params.invertTone ? 1 : 0}|${params.toneSmoothing}`;
+  let depthMap: Float32Array;
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.depthKey === depthKey &&
+    cache.depthMap &&
+    cache.depthMap.length === n
+  ) {
+    depthMap = cache.depthMap;
+  } else {
+    depthMap = buildIntaglioDepthField(
+      rgba,
+      safeW,
+      safeH,
+      params.contrast,
+      params.gamma,
+      params.invertTone,
+      params.toneSmoothing
+    );
+    if (cache && imageKey !== '') {
+      cache.depthKey = depthKey;
+      cache.depthMap = depthMap;
+    }
+  }
 
   const inkRetention = new Float32Array(n);
   const stageMap = new Uint8Array(n);
@@ -505,10 +596,37 @@ export function generateAquatintMezzotint(
   const burnishSoftness = clamp(params.burnishSoftness, 0.05, 0.65);
   const rockerPitch = clamp(params.rockerPitch, 2.0, 7.5);
   const rockerFreq = (Math.PI * 2) / rockerPitch;
+  const needsAquatint = params.process === 'aquatint' || params.process === 'hybrid';
+  const needsMezzotint = params.process === 'mezzotint' || params.process === 'hybrid';
+
+  // Stage 2: Procedural grain fields (cached in worker so bite/foulBite/rosinCoverage/burnish/tone tweaks are near-instant!)
+  let rosinField: RosinFieldCache | null = null;
+  if (needsAquatint && cache) {
+    const rosinKey = `${safeW}x${safeH}|${grainSize.toFixed(3)}|${params.seed}`;
+    if (cache.rosinKey === rosinKey && cache.rosin && cache.rosin.dist.length === n) {
+      rosinField = cache.rosin;
+    } else {
+      rosinField = buildRosinFieldCache(safeW, safeH, grainSize, params.seed);
+      cache.rosinKey = rosinKey;
+      cache.rosin = rosinField;
+    }
+  }
+
+  let mezzBurrField: Float32Array | null = null;
   const rockers =
-    params.process === 'mezzotint' || params.process === 'hybrid'
+    needsMezzotint && !cache
       ? buildRockerAngles(params.rockerPasses, params.seed)
       : [];
+  if (needsMezzotint && cache) {
+    const mezzKey = `${safeW}x${safeH}|${params.rockerPasses}|${rockerPitch.toFixed(3)}|${params.seed}`;
+    if (cache.mezzKey === mezzKey && cache.mezzBurr && cache.mezzBurr.length === n) {
+      mezzBurrField = cache.mezzBurr;
+    } else {
+      mezzBurrField = buildMezzotintBurrCache(safeW, safeH, params.rockerPasses, rockerPitch, params.seed);
+      cache.mezzKey = mezzKey;
+      cache.mezzBurr = mezzBurrField;
+    }
+  }
 
   let sumRetention = 0;
   let deepBiteCount = 0;
@@ -529,28 +647,42 @@ export function generateAquatintMezzotint(
 
       let retention = 0;
 
-      if (params.process === 'aquatint' || params.process === 'hybrid') {
+      if (needsAquatint) {
         if (effectiveBite > 0.008) {
-          const drop = sampleRosinDroplet(x, y, invCell, baseRadiusNorm, params.seed);
-          const fineNoise = hash01(
-            Math.floor(x * invFineCell),
-            Math.floor(y * invFineCell),
-            params.seed + 193
-          );
+          let dropDist: number;
+          let dropRadius: number;
+          let dropFragility: number;
+          let fineNoise: number;
+          if (rosinField) {
+            dropDist = rosinField.dist[p];
+            dropRadius = rosinField.radiusVar[p] * baseRadiusNorm;
+            dropFragility = rosinField.fragility[p];
+            fineNoise = rosinField.fineNoise[p];
+          } else {
+            const drop = sampleRosinDroplet(x, y, invCell, baseRadiusNorm, params.seed);
+            dropDist = drop.dist;
+            dropRadius = drop.radiusNorm;
+            dropFragility = drop.fragility;
+            fineNoise = hash01(
+              Math.floor(x * invFineCell),
+              Math.floor(y * invFineCell),
+              params.seed + 193
+            );
+          }
 
           // Acid laterally undercuts rosin islands as cumulative bite deepens
           const undercutScale = 1 - (0.18 + foulBite * 0.56) * Math.pow(effectiveBite, 1.35);
-          const effRadius = drop.radiusNorm * Math.max(0.18, undercutScale);
+          const effRadius = dropRadius * Math.max(0.18, undercutScale);
 
           // Pit depth saturates exponentially with cumulative acid bath time (Beer-Lambert pit ink fill)
           const pitInk = 1 - Math.exp(-3.1 * effectiveBite);
 
           // Soft bevel across the etched pit wall
-          const wallEdge = smoothstep(effRadius - 0.14, effRadius + 0.12, drop.dist);
+          const wallEdge = smoothstep(effRadius - 0.14, effRadius + 0.12, dropDist);
 
           // Foul-bite: weakest rosin specks break loose in deep acid baths, coalescing into velvet blacks
           const foulBreakthrough =
-            effectiveBite > 0.58 && drop.fragility < foulBite * Math.pow(effectiveBite, 1.5)
+            effectiveBite > 0.58 && dropFragility < foulBite * Math.pow(effectiveBite, 1.5)
               ? pitInk * 0.92
               : 0;
 
@@ -567,8 +699,10 @@ export function generateAquatintMezzotint(
         }
       }
 
-      if (params.process === 'mezzotint' || params.process === 'hybrid') {
-        const burrH = sampleMezzotintBurr(x, y, rockers, rockerFreq, params.seed);
+      if (needsMezzotint) {
+        const burrH = mezzBurrField
+          ? mezzBurrField[p]
+          : sampleMezzotintBurr(x, y, rockers, rockerFreq, params.seed);
         // Working dark-to-light: burnishing scrapes burr tops away proportional to (1 - d)
         const burnish = 1 - d;
         const microHold = smoothstep(
@@ -638,6 +772,8 @@ export function generateAquatintMezzotint(
     }
   }
 
+  const outDepthMap = cache ? new Float32Array(depthMap) : depthMap;
+
   return {
     width: safeW,
     height: safeH,
@@ -645,7 +781,7 @@ export function generateAquatintMezzotint(
     biteSteps,
     inkRetention,
     stageMap,
-    depthMap,
+    depthMap: outDepthMap,
     binaryFilmMask,
     schedule,
     preflight: {
@@ -663,11 +799,23 @@ export function generateAquatintMezzotint(
   };
 }
 
+const KM_INK_RAMP_CACHE_MAX = 8;
+const kmInkRampCache = new Map<string, Uint8Array>();
+
 /**
- * Build a 256-entry 16-band Kubelka-Munk spectral ink-on-paper RGB lookup table.
+ * Build (or reuse memoized) 256-entry 16-band Kubelka-Munk spectral ink-on-paper RGB lookup table.
  * Gives physically-based velvety intaglio transitions at O(1) per-pixel lookup speed.
  */
 function buildKmInkRampLut(inkHex: string, paperHex: string): Uint8Array {
+  const key = `${inkHex.toLowerCase()}|${paperHex.toLowerCase()}`;
+  const cached = kmInkRampCache.get(key);
+  if (cached) {
+    // Refresh LRU order
+    kmInkRampCache.delete(key);
+    kmInkRampCache.set(key, cached);
+    return cached;
+  }
+
   const lut = new Uint8Array(256 * 3);
   const paperSpec = hexToSpectrum(paperHex);
   const inkSpec = hexToSpectrum(inkHex);
@@ -686,6 +834,12 @@ function buildKmInkRampLut(inkHex: string, paperHex: string): Uint8Array {
     lut[off + 1] = g;
     lut[off + 2] = b;
   }
+
+  if (kmInkRampCache.size >= KM_INK_RAMP_CACHE_MAX) {
+    const oldest = kmInkRampCache.keys().next().value;
+    if (oldest !== undefined) kmInkRampCache.delete(oldest);
+  }
+  kmInkRampCache.set(key, lut);
   return lut;
 }
 
