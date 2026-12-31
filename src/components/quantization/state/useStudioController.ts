@@ -323,6 +323,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     motherHex: settings.motherHex,
     pinnedColors,
     colorSpace: settings.colorSpace,
+    samplingMethod: settings.samplingMethod,
     imageVersion: image.imageVersion,
     currentStep,
     setCurrentStep,
