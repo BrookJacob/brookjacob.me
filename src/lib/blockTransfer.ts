@@ -286,6 +286,46 @@ export function computePosterTileLayout(config: BlockTransferConfig): PosterTile
 }
 
 /**
+ * Choose the most useful initial 0-based pass index when loading a reduction bundle.
+ * If Pass 1 (index 0) has bare-paper cutouts (`255`), Pass 1 already contains carveable
+ * geometry and is selected; otherwise Pass 1 is a 100% uncarved solid base, so Pass 2
+ * (index 1) is selected when multiple passes exist.
+ */
+export function pickInitialPassIndex(
+  labels: Uint8Array | undefined,
+  passCount: number
+): number {
+  if (passCount <= 1) return 0;
+  if (labels && labels.length > 0) {
+    for (let i = 0; i < labels.length; i++) {
+      if (labels[i] === 255) return 0;
+    }
+  }
+  return 1;
+}
+
+/**
+ * Compute printed (kept) vs carved pixel percentages for a reduction pass label map.
+ */
+export function computePassCoverage(
+  labels: Uint8Array | undefined,
+  passIndex: number
+): { keptPercent: number; carvedPercent: number; isUncarvedBase: boolean } {
+  if (!labels || labels.length === 0) {
+    return { keptPercent: 0, carvedPercent: 0, isUncarvedBase: false };
+  }
+  let kept = 0;
+  for (let i = 0; i < labels.length; i++) {
+    const lbl = labels[i];
+    if (lbl !== 255 && lbl >= passIndex) kept++;
+  }
+  const n = labels.length;
+  const keptPercent = Math.round((kept / n) * 1000) / 10;
+  const carvedPercent = Math.round(((n - kept) / n) * 1000) / 10;
+  return { keptPercent, carvedPercent, isUncarvedBase: kept === n };
+}
+
+/**
  * Preprocess artwork (or a Quantization `linocut-project-v1` label map + pass) into
  * transfer-ready RGBA pixels (full-tone, carving outlines + optional carve hatching, or ghost trace).
  */
