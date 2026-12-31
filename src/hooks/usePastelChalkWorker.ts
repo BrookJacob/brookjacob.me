@@ -162,6 +162,15 @@ export function usePastelChalkWorker(
     disabledStickCodes: params.disabledStickCodes,
     calibratedPalette: params.calibratedPalette ?? null,
     seed: params.seed,
+    formMode: params.formMode ?? 'classic-scatter',
+    edgeLockStrength: params.edgeLockStrength ?? 0.72,
+    ribbonCurvature: params.ribbonCurvature ?? 0.72,
+    regionScale: params.regionScale ?? 1.0,
+    facetAngleSpreadDeg: params.facetAngleSpreadDeg ?? 45,
+    errorFocus: params.errorFocus ?? 0.68,
+    contourLineStrength: params.contourLineStrength ?? 0.72,
+    contourLineWidth: params.contourLineWidth ?? 0.55,
+    planarOutlineStrength: params.planarOutlineStrength ?? 0,
   });
 
   useEffect(() => {

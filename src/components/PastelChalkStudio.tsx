@@ -35,6 +35,7 @@ import {
   NEOCOLOR_II_BY_CODE,
   NEOCOLOR_II_DIAMETER_MM,
   PAPER_TYPE_OPTIONS,
+  PASTEL_FORM_MODE_OPTIONS,
   PASTEL_LAYERS_MAX,
   PASTEL_LAYERS_MIN,
   PASTEL_PAPER_PRESETS,
@@ -46,12 +47,15 @@ import {
   getDisabledCodesForSetSize,
   getNonArchivalStickCodes,
   getPaperToothCapacity,
+  getPastelFormModeLabel,
+  isValidPastelFormMode,
   renderPastelViewRectRgba,
   renderPastelViewRgba,
   resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
   type NeocolorSetSize,
   type PastelChalkParams,
+  type PastelFormMode,
   type PastelMedium,
   type PastelPaperType,
   type PastelViewMode,
@@ -535,6 +539,15 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     p.stickCount === q.stickCount &&
     p.seed === q.seed &&
     p.drawingWidthIn === q.drawingWidthIn &&
+    (p.formMode ?? 'classic-scatter') === (q.formMode ?? 'classic-scatter') &&
+    (p.edgeLockStrength ?? 0.72) === (q.edgeLockStrength ?? 0.72) &&
+    (p.ribbonCurvature ?? 0.72) === (q.ribbonCurvature ?? 0.72) &&
+    (p.regionScale ?? 1.0) === (q.regionScale ?? 1.0) &&
+    (p.facetAngleSpreadDeg ?? 45) === (q.facetAngleSpreadDeg ?? 45) &&
+    (p.errorFocus ?? 0.68) === (q.errorFocus ?? 0.68) &&
+    (p.contourLineStrength ?? 0.72) === (q.contourLineStrength ?? 0.72) &&
+    (p.contourLineWidth ?? 0.55) === (q.contourLineWidth ?? 0.55) &&
+    (p.planarOutlineStrength ?? 0) === (q.planarOutlineStrength ?? 0) &&
     stringArraysEqual(p.disabledStickCodes, q.disabledStickCodes) &&
     numberRecordsEqual(p.stickAngles, q.stickAngles)
   );
@@ -620,6 +633,84 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
   merged.disabledStickCodes = Array.isArray(merged.disabledStickCodes)
     ? merged.disabledStickCodes.filter((c): c is string => typeof c === 'string' && validCodes.has(c))
     : [];
+  merged.formMode = isValidPastelFormMode(rawParams.formMode)
+    ? rawParams.formMode
+    : 'classic-scatter';
+  merged.edgeLockStrength = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.edgeLockStrength === 'number' && Number.isFinite(rawParams.edgeLockStrength)
+        ? rawParams.edgeLockStrength
+        : DEFAULT_PASTEL_PARAMS.edgeLockStrength ?? 0.72
+    )
+  );
+  merged.ribbonCurvature = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.ribbonCurvature === 'number' && Number.isFinite(rawParams.ribbonCurvature)
+        ? rawParams.ribbonCurvature
+        : DEFAULT_PASTEL_PARAMS.ribbonCurvature ?? 0.72
+    )
+  );
+  merged.regionScale = Math.min(
+    2.5,
+    Math.max(
+      0.25,
+      typeof rawParams.regionScale === 'number' && Number.isFinite(rawParams.regionScale)
+        ? rawParams.regionScale
+        : DEFAULT_PASTEL_PARAMS.regionScale ?? 1.0
+    )
+  );
+  merged.facetAngleSpreadDeg = Math.min(
+    90,
+    Math.max(
+      0,
+      typeof rawParams.facetAngleSpreadDeg === 'number' &&
+        Number.isFinite(rawParams.facetAngleSpreadDeg)
+        ? Math.round(rawParams.facetAngleSpreadDeg)
+        : DEFAULT_PASTEL_PARAMS.facetAngleSpreadDeg ?? 45
+    )
+  );
+  merged.errorFocus = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.errorFocus === 'number' && Number.isFinite(rawParams.errorFocus)
+        ? rawParams.errorFocus
+        : DEFAULT_PASTEL_PARAMS.errorFocus ?? 0.68
+    )
+  );
+  merged.contourLineStrength = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.contourLineStrength === 'number' &&
+        Number.isFinite(rawParams.contourLineStrength)
+        ? rawParams.contourLineStrength
+        : DEFAULT_PASTEL_PARAMS.contourLineStrength ?? 0.72
+    )
+  );
+  merged.contourLineWidth = Math.min(
+    1.4,
+    Math.max(
+      0.3,
+      typeof rawParams.contourLineWidth === 'number' && Number.isFinite(rawParams.contourLineWidth)
+        ? rawParams.contourLineWidth
+        : DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.55
+    )
+  );
+  merged.planarOutlineStrength = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.planarOutlineStrength === 'number' &&
+        Number.isFinite(rawParams.planarOutlineStrength)
+        ? rawParams.planarOutlineStrength
+        : DEFAULT_PASTEL_PARAMS.planarOutlineStrength ?? 0
+    )
+  );
   delete merged.calibratedPalette;
   return {
     params: merged,
@@ -1636,6 +1727,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     const pf = result.preflight;
     return [
       { label: 'Sheet Size', value: `${pf.physicalWidthMm} × ${pf.physicalHeightMm} mm` },
+      { label: 'Form Shaping', value: getPastelFormModeLabel(pf.formMode) },
       {
         label: 'Stick / Stroke',
         value: `${physicalMetrics.stickWidthMm.toFixed(1)}×${Math.round(physicalMetrics.strokeLengthMm)} mm (${physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×${physicalMetrics.effectiveStrokeLengthPx.toFixed(1)} px)`,
@@ -1721,6 +1813,285 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       : params.medium === 'neocolor-ii'
         ? 'Neocolor II'
         : 'Soft';
+
+  const activeFormMode: PastelFormMode = params.formMode ?? 'classic-scatter';
+  const activeFormOption = useMemo(
+    () =>
+      PASTEL_FORM_MODE_OPTIONS.find((o) => o.id === activeFormMode) ??
+      PASTEL_FORM_MODE_OPTIONS[0],
+    [activeFormMode]
+  );
+
+  const formShapingPanel = (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-2 gap-1" role="group" aria-label="Item form shaping mode">
+        {PASTEL_FORM_MODE_OPTIONS.map((opt) => {
+          const active = opt.id === activeFormMode;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              aria-pressed={active}
+              title={opt.description}
+              onClick={() => updateParams({ formMode: opt.id })}
+              className={`flex items-center justify-between gap-1 px-2 py-1.5 rounded-md border text-left text-[11px] cursor-pointer transition-colors ${
+                active
+                  ? 'border-blue-500/70 bg-blue-500/12 font-semibold text-paper-text dark:text-carbon-text'
+                  : 'border-paper-border dark:border-carbon-border hover:border-blue-500/40 text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+              } ${opt.id === 'classic-scatter' ? 'col-span-2' : ''}`}
+            >
+              <span className="truncate">{opt.label}</span>
+              <span className="text-[9px] font-mono uppercase opacity-75 shrink-0">
+                {opt.badge}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
+      <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
+        {activeFormOption.description}
+      </p>
+
+      {activeFormMode === 'curved-ribbons' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Ribbon Curvature"
+            helpSlot={
+              <StudioHelpTip
+                label="Flow-Field Streamline Curvature"
+                body="Controls how tightly ribbons bend around local contour tangents and how far they sweep along curves."
+              />
+            }
+            value={Math.round((params.ribbonCurvature ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.ribbonCurvature ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ ribbonCurvature: v / 100 }, 'ribbonCurvature')}
+          />
+          <SliderField
+            label="Edge Stop Sensitivity"
+            helpSlot={
+              <StudioHelpTip
+                label="Boundary-Stopping Streamlines"
+                body="Higher values stop ribbons cleanly at object edges and color jumps; lower values let curves flow freely across transitions."
+              />
+            }
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+        </div>
+      )}
+
+      {activeFormMode === 'planar-regions' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Region Size"
+            helpSlot={
+              <StudioHelpTip
+                label="Organic Color Shape Scale"
+                body="Controls the size of segmented color regions before similar adjacent areas merge into bold planar shapes."
+              />
+            }
+            value={params.regionScale ?? 1.0}
+            min={0.3}
+            max={2.5}
+            step={0.1}
+            valueDisplay={`${(params.regionScale ?? 1.0).toFixed(1)}×`}
+            onChange={(v) => updateParams({ regionScale: v }, 'regionScale')}
+          />
+          <SliderField
+            label="Edge Crispness"
+            helpSlot={
+              <StudioHelpTip
+                label="Region Mask Clipping vs. Chalky Bleed"
+                body="100% clips pastel strokes crisply inside each shape mask; lower values allow soft organic pastel bleed across shape seams."
+              />
+            }
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+          <SliderField
+            label="Plane Angle Variation"
+            value={params.facetAngleSpreadDeg ?? 45}
+            min={0}
+            max={90}
+            step={5}
+            valueDisplay={
+              (params.facetAngleSpreadDeg ?? 45) > 0
+                ? `${params.facetAngleSpreadDeg ?? 45}°`
+                : 'Off'
+            }
+            onChange={(v) => updateParams({ facetAngleSpreadDeg: v }, 'facetAngleSpreadDeg')}
+          />
+          <SliderField
+            label="Shape Perimeter Line"
+            helpSlot={
+              <StudioHelpTip
+                label="Optional Tip-Drawn Shape Outlines"
+                body="At 0%, shapes stay pure and borderless. Increase to trace crisp stick-tip accents along region boundaries."
+              />
+            }
+            value={Math.round((params.planarOutlineStrength ?? 0) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={
+              (params.planarOutlineStrength ?? 0) > 0.01
+                ? `${Math.round((params.planarOutlineStrength ?? 0) * 100)}%`
+                : 'Off'
+            }
+            onChange={(v) =>
+              updateParams({ planarOutlineStrength: v / 100 }, 'planarOutlineStrength')
+            }
+          />
+        </div>
+      )}
+
+      {activeFormMode === 'edge-locked' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Edge Lock Strength"
+            helpSlot={
+              <StudioHelpTip
+                label="Bilateral Stroke Clipping"
+                body="Attenuates pigment whenever a stroke crosses a color boundary or thin dark line, preserving loose interior texture with razor-clean silhouettes."
+              />
+            }
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+        </div>
+      )}
+
+      {activeFormMode === 'sculpted-facets' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Facet Size"
+            helpSlot={
+              <StudioHelpTip
+                label="Polygonal Plane Scale"
+                body="Smaller values create intricate faceted detail; larger values block forms into bold sculptural value planes."
+              />
+            }
+            value={params.regionScale ?? 1.0}
+            min={0.3}
+            max={2.5}
+            step={0.1}
+            valueDisplay={`${(params.regionScale ?? 1.0).toFixed(1)}×`}
+            onChange={(v) => updateParams({ regionScale: v }, 'regionScale')}
+          />
+          <SliderField
+            label="Plane Angle Spread"
+            helpSlot={
+              <StudioHelpTip
+                label="Directional Tilt Between Adjacent Facets"
+                body="Rotates stroke direction across neighboring polygonal planes so light turns across flat faceted surfaces."
+              />
+            }
+            value={params.facetAngleSpreadDeg ?? 45}
+            min={0}
+            max={90}
+            step={5}
+            valueDisplay={`${params.facetAngleSpreadDeg ?? 45}°`}
+            onChange={(v) => updateParams({ facetAngleSpreadDeg: v }, 'facetAngleSpreadDeg')}
+          />
+          <SliderField
+            label="Facet Edge Crispness"
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+        </div>
+      )}
+
+      {activeFormMode === 'error-guided' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Focal Error Focus"
+            helpSlot={
+              <StudioHelpTip
+                label="Coarse-to-Fine Residual Focus"
+                body="Higher values skip already-accurate quiet grounds on upper passes, saving paper tooth and focusing crisp strokes on edges and focal details."
+              />
+            }
+            value={Math.round((params.errorFocus ?? 0.68) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.errorFocus ?? 0.68) * 100)}%`}
+            onChange={(v) => updateParams({ errorFocus: v / 100 }, 'errorFocus')}
+          />
+          <SliderField
+            label="Edge Lock Strength"
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+        </div>
+      )}
+
+      {activeFormMode === 'line-and-mass' && (
+        <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Contour Line Density"
+            helpSlot={
+              <StudioHelpTip
+                label="Drawn Stick-Tip Contour & Crease Lines"
+                body="Controls how many structural edge ridges are traced with crisp stick-tip strokes using the darkest local stick from your tin."
+              />
+            }
+            value={Math.round((params.contourLineStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.contourLineStrength ?? 0.72) * 100)}%`}
+            onChange={(v) =>
+              updateParams({ contourLineStrength: v / 100 }, 'contourLineStrength')
+            }
+          />
+          <SliderField
+            label="Line Tip Weight"
+            value={Math.round((params.contourLineWidth ?? 0.55) * 100)}
+            min={30}
+            max={140}
+            step={5}
+            valueDisplay={`${Math.round((params.contourLineWidth ?? 0.55) * 100)}%`}
+            hint="Width of drawn contour strokes relative to your stick contact width."
+            onChange={(v) => updateParams({ contourLineWidth: v / 100 }, 'contourLineWidth')}
+          />
+          <SliderField
+            label="Mass Edge Lock"
+            value={Math.round((params.edgeLockStrength ?? 0.72) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.edgeLockStrength ?? 0.72) * 100)}%`}
+            onChange={(v) => updateParams({ edgeLockStrength: v / 100 }, 'edgeLockStrength')}
+          />
+        </div>
+      )}
+    </div>
+  );
 
   const handleLoadMixBrush = useCallback(
     (mix: ActiveMixBrushSelection) => {
@@ -2070,8 +2441,9 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
               )}
               {result && (
                 <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
-                  {viewLabel} · {result.preflight.substrateLabel} · {params.layers}L (Rec{' '}
-                  {result.preflight.recommendedLayers}L) · {params.drawingWidthIn.toFixed(1)}&quot; (Ø
+                  {viewLabel} · {activeFormOption.shortLabel} · {result.preflight.substrateLabel} ·{' '}
+                  {params.layers}L (Rec {result.preflight.recommendedLayers}L) ·{' '}
+                  {params.drawingWidthIn.toFixed(1)}&quot; (Ø
                   {physicalMetrics.stickWidthMm.toFixed(1)}×{Math.round(physicalMetrics.strokeLengthMm)}
                   mm → {physicalMetrics.effectiveStrokeWidthPx.toFixed(1)}×
                   {physicalMetrics.effectiveStrokeLengthPx.toFixed(1)}px) · Neocolor II (
@@ -2123,6 +2495,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 onSelect={handleApplyRecipe}
                 label="Pastel Recipes"
               />
+              <div className="space-y-2">
+                <span className="text-xs font-medium block">Form &amp; Shaping</span>
+                {formShapingPanel}
+              </div>
               <SliderField
                 label="Physical Sheet Width"
                 value={params.drawingWidthIn}
@@ -2248,7 +2624,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           ) : (
             <Accordion.Root
               type="multiple"
-              defaultValue={['source', 'recipes', 'medium', 'paper', 'palette', 'mix-lab']}
+              defaultValue={['source', 'recipes', 'shaping', 'medium', 'paper', 'palette', 'mix-lab']}
               className="flex-1 min-h-0 overflow-y-auto"
             >
               <StudioSection
@@ -2277,6 +2653,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   onSelect={handleApplyRecipe}
                   label="One-click pastel setups"
                 />
+              </StudioSection>
+
+              <StudioSection
+                value="shaping"
+                title="Form & Shaping"
+                badge={activeFormOption.shortLabel}
+              >
+                {formShapingPanel}
               </StudioSection>
 
               <StudioSection value="medium" title="Medium, Wet Brush & Strokes" badge={mediumShortLabel}>
