@@ -31,14 +31,17 @@ import {
   DEFAULT_CROP_RECT,
   DEFAULT_IMAGE_TRANSFORMS,
   MAX_STRAIGHTEN_DEG,
+  applyHdrToneMapToRgba,
+  applyToneAdjustmentsToRgba,
   fitCropToAspectRatio,
   flipTransforms,
   getOrientedDimensions,
   getTransformedDimensions,
+  hasHdrAdjustments,
   hasToneAdjustments,
   isDefaultCrop,
   isDefaultImageTransforms,
-  renderOrientedPreviewToCanvas,
+  renderOrientedGeometryToCanvas,
   resizeCropRect,
   rotateTransforms90,
   type AspectRatioPresetId,
@@ -170,6 +173,15 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const geomCacheRef = useRef<{
+    key: string;
+    source: CanvasImageSource;
+    width: number;
+    height: number;
+    baseData: Uint8ClampedArray;
+    scratch: ImageData;
+  } | null>(null);
+  const previewRafRef = useRef<number | null>(null);
 
   const [draft, setDraft] = useState<ImageTransforms>(transforms);
   const [rawSize, setRawSize] = useState<{ width: number; height: number }>({
@@ -231,22 +243,86 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
     [rawSize.width, rawSize.height, draft, maxDimension]
   );
 
-  // Render live preview canvas whenever dialog is open or draft transform changes
+  // Render live preview canvas (rAF-coalesced, caching oriented geometry pixels across tone/HDR slider drags)
   useEffect(() => {
-    if (!open) return;
-    const canvas = previewCanvasRef.current;
-    const raw = getRawSource();
-    if (!canvas || !raw || raw.width <= 0 || raw.height <= 0) return;
+    if (!open) {
+      geomCacheRef.current = null;
+      if (previewRafRef.current !== null) {
+        window.cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+      return;
+    }
 
-    const previewTransforms = isComparingOriginal ? DEFAULT_IMAGE_TRANSFORMS : draft;
-    renderOrientedPreviewToCanvas(
-      raw.source,
-      raw.width,
-      raw.height,
-      canvas,
-      previewTransforms,
-      1000
-    );
+    const paint = () => {
+      previewRafRef.current = null;
+      const canvas = previewCanvasRef.current;
+      const raw = getRawSource();
+      if (!canvas || !raw || raw.width <= 0 || raw.height <= 0) return;
+
+      const previewTransforms = isComparingOriginal ? DEFAULT_IMAGE_TRANSFORMS : draft;
+      const geomKey = `${raw.width}x${raw.height}|${previewTransforms.rotate90}|${previewTransforms.straightenDeg}|${previewTransforms.flipX ? 1 : 0}|${previewTransforms.flipY ? 1 : 0}`;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return;
+
+      let cache = geomCacheRef.current;
+      if (!cache || cache.key !== geomKey || cache.source !== raw.source) {
+        const dims = renderOrientedGeometryToCanvas(
+          raw.source,
+          raw.width,
+          raw.height,
+          canvas,
+          previewTransforms,
+          1000
+        );
+        const captured = ctx.getImageData(0, 0, dims.width, dims.height);
+        cache = {
+          key: geomKey,
+          source: raw.source,
+          width: dims.width,
+          height: dims.height,
+          baseData: new Uint8ClampedArray(captured.data),
+          scratch: captured,
+        };
+        geomCacheRef.current = cache;
+      }
+
+      if (canvas.width !== cache.width) canvas.width = cache.width;
+      if (canvas.height !== cache.height) canvas.height = cache.height;
+
+      cache.scratch.data.set(cache.baseData);
+      if (hasToneAdjustments(previewTransforms)) {
+        if (hasHdrAdjustments(previewTransforms)) {
+          applyHdrToneMapToRgba(
+            cache.scratch.data,
+            cache.width,
+            cache.height,
+            previewTransforms.hdr,
+            previewTransforms.shadows,
+            previewTransforms.highlights
+          );
+        }
+        applyToneAdjustmentsToRgba(
+          cache.scratch.data,
+          previewTransforms.brightness,
+          previewTransforms.contrast,
+          previewTransforms.saturation
+        );
+      }
+      ctx.putImageData(cache.scratch, 0, 0);
+    };
+
+    if (previewRafRef.current !== null) {
+      window.cancelAnimationFrame(previewRafRef.current);
+    }
+    previewRafRef.current = window.requestAnimationFrame(paint);
+
+    return () => {
+      if (previewRafRef.current !== null) {
+        window.cancelAnimationFrame(previewRafRef.current);
+        previewRafRef.current = null;
+      }
+    };
   }, [
     open,
     draft.rotate90,
