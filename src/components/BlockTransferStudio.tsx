@@ -14,14 +14,16 @@ import {
   buildRegistrationJigSvg,
   buildTiledTransferPdf,
   buildTransferRgba,
+  computePassCoverage,
   computePosterTileLayout,
+  pickInitialPassIndex,
   type BlockTransferConfig,
   type RegistrationJigMode,
   type SheetOrientation,
   type TransferRenderMode,
   type TransferSheetId,
 } from '../lib/blockTransfer';
-import { drawRgbaToCanvas } from '../lib/imageLoader';
+import { drawRgbaToCanvas, rgbaToPngBlob } from '../lib/imageLoader';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
   validateImageTransforms,
@@ -205,8 +207,15 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   const [bundle, setBundle] = useState<LoadedBundleOverlay | null>(null);
   const [activePassIndex, setActivePassIndex] = useState<number>(0);
   const [draftHydrated, setDraftHydrated] = useState(false);
+  const [handoffPending, setHandoffPending] = useState<boolean>(
+    () =>
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('handoff') === '1'
+  );
   const [canvasDims, setCanvasDims] = useState<{ width: number; height: number }>({ width: 800, height: 600 });
 
+  const maxDimensionRef = useRef<number>(maxDimension);
+  maxDimensionRef.current = maxDimension;
   const sourceCanvasRef = useRef<HTMLCanvasElement>(null);
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -239,6 +248,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       const savedSnap: BlockTransferSnapshot = { config: saved.config, unit: saved.unit };
       if (!snapshotsEqual(savedSnap, INITIAL_SNAPSHOT)) history.replace(savedSnap);
       ws.setImageTransforms(saved.imageTransforms);
+      maxDimensionRef.current = saved.maxDimension;
       setMaxDimension(saved.maxDimension);
       ws.setStudioMode(saved.studioMode);
       setViewMode(saved.viewMode);
@@ -266,6 +276,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    deferInitialLoad: handoffPending,
     sourceCanvasRef,
     maxDimension,
     transforms: ws.imageTransforms,
@@ -280,73 +291,109 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   }, [image.loadError, image.setLoadError, ws.notify]);
 
   const loadProjectZipBytes = useCallback(
-    async (bytes: Uint8Array, fallbackName = 'linocut-project') => {
-      const decoded = await decodeProjectZipBundle(bytes, { maxDimension, requireReference: true });
-      if (sourceCanvasRef.current && decoded.referenceRgba) {
-        drawRgbaToCanvas(sourceCanvasRef.current, decoded.referenceRgba, decoded.width, decoded.height);
+    async (
+      bytes: Uint8Array,
+      fallbackName = 'linocut-project',
+      options?: {
+        fromHandoff?: boolean;
+        physicalWidthIn?: number;
       }
+    ) => {
+      const decoded = await decodeProjectZipBundle(bytes, {
+        maxDimension: maxDimensionRef.current,
+        requireReference: true,
+      });
+      const bundleName = decoded.manifest.name || fallbackName;
+      ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+      clearPreviewRef.current();
+
+      if (decoded.referencePngBytes && decoded.referencePngBytes.byteLength > 0) {
+        const refCopy = new Uint8Array(decoded.referencePngBytes.byteLength);
+        refCopy.set(decoded.referencePngBytes);
+        image.handleFile(
+          new File([refCopy], `${getFilenameStem(bundleName)}.png`, { type: 'image/png' }),
+          { notifySourceReplaced: false }
+        );
+      } else if (decoded.referenceRgba) {
+        const refBlob = await rgbaToPngBlob(decoded.referenceRgba, decoded.width, decoded.height);
+        image.handleFile(
+          new File([refBlob], `${getFilenameStem(bundleName)}.png`, { type: 'image/png' }),
+          { notifySourceReplaced: false }
+        );
+      }
+
+      if (sourceCanvasRef.current && decoded.referenceRgba) {
+        drawRgbaToCanvas(
+          sourceCanvasRef.current,
+          decoded.referenceRgba,
+          decoded.width,
+          decoded.height
+        );
+      }
+
+      const initialPass = pickInitialPassIndex(decoded.labels, decoded.manifest.passes.length);
       setBundle({
-        name: decoded.manifest.name || fallbackName,
+        name: bundleName,
         width: decoded.width,
         height: decoded.height,
         rgba: decoded.referenceRgba!,
         labels: decoded.labels,
         manifest: decoded.manifest,
       });
-      setActivePassIndex(Math.min(1, Math.max(0, decoded.manifest.passes.length - 1)));
+      setActivePassIndex(initialPass);
       setSelectedTileId(null);
-      ws.notify(`Loaded project bundle "${decoded.manifest.name}" (${decoded.manifest.passes.length} passes).`);
+
+      if (options?.fromHandoff) {
+        history.update(
+          (prev) => ({
+            ...prev,
+            config: {
+              ...prev.config,
+              renderMode:
+                prev.config.renderMode === 'full-tone'
+                  ? 'carving-outlines'
+                  : prev.config.renderMode,
+              mirrorHorizontal: decoded.manifest.isMirrored,
+              artworkWidthMm:
+                typeof options.physicalWidthIn === 'number' && options.physicalWidthIn > 0
+                  ? Math.round(options.physicalWidthIn * 25.4)
+                  : prev.config.artworkWidthMm,
+            },
+          }),
+          null
+        );
+        ws.notify(
+          `Loaded "${bundleName}" (${decoded.manifest.passes.length} light-to-dark passes${decoded.manifest.isMirrored ? ', mirrored' : ''}).`
+        );
+      } else {
+        ws.notify(
+          `Loaded project bundle "${bundleName}" (${decoded.manifest.passes.length} passes).`
+        );
+      }
     },
-    [maxDimension, ws.notify]
+    [history.update, image.handleFile, ws.notify, ws.setImageTransforms]
   );
 
   useEffect(() => {
-    if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('handoff') !== '1') return;
+    if (typeof window === 'undefined' || new URLSearchParams(window.location.search).get('handoff') !== '1') {
+      setHandoffPending(false);
+      return;
+    }
     let cancelled = false;
     void (async () => {
-      const payload = await consumeStudioHandoff('block-transfer');
-      if (!payload || cancelled) return;
       try {
+        const payload = await consumeStudioHandoff('block-transfer');
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('handoff')) {
+          url.searchParams.delete('handoff');
+          window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+        if (!payload || cancelled) return;
         if (payload.kind === 'linocut-project-zip') {
-          const decoded = await decodeProjectZipBundle(payload.bytes, {
-            maxDimension,
-            requireReference: true,
+          await loadProjectZipBytes(payload.bytes, payload.name, {
+            fromHandoff: true,
+            physicalWidthIn: payload.physicalWidthIn,
           });
-          if (sourceCanvasRef.current && decoded.referenceRgba) {
-            drawRgbaToCanvas(
-              sourceCanvasRef.current,
-              decoded.referenceRgba,
-              decoded.width,
-              decoded.height
-            );
-          }
-          setBundle({
-            name: decoded.manifest.name || payload.name,
-            width: decoded.width,
-            height: decoded.height,
-            rgba: decoded.referenceRgba!,
-            labels: decoded.labels,
-            manifest: decoded.manifest,
-          });
-          setActivePassIndex(0);
-          setSelectedTileId(null);
-          history.update(
-            (prev) => ({
-              ...prev,
-              config: {
-                ...prev.config,
-                mirrorHorizontal: decoded.manifest.isMirrored,
-                artworkWidthMm:
-                  typeof payload.physicalWidthIn === 'number' && payload.physicalWidthIn > 0
-                    ? Math.round(payload.physicalWidthIn * 25.4)
-                    : prev.config.artworkWidthMm,
-              },
-            }),
-            null
-          );
-          ws.notify(
-            `Loaded "${decoded.manifest.name}" (${decoded.manifest.passes.length} light-to-dark passes${decoded.manifest.isMirrored ? ', mirrored' : ''}).`
-          );
         } else {
           const copy = new Uint8Array(payload.bytes.byteLength);
           copy.set(payload.bytes);
@@ -375,6 +422,8 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
         }
       } catch (err) {
         ws.notify(err instanceof Error ? err.message : 'Could not load studio handoff.', 'error');
+      } finally {
+        if (!cancelled) setHandoffPending(false);
       }
     })();
     return () => { cancelled = true; };
@@ -668,6 +717,11 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     [activeArtwork?.name, layout, config]
   );
 
+  const activePassCoverage = useMemo(
+    () => (bundle ? computePassCoverage(bundle.labels, activePassIndex) : null),
+    [bundle, activePassIndex]
+  );
+
   const artworkSourcePanel = (
     <StudioArtworkSourcePanel
       selectedPreset={image.selectedPreset}
@@ -696,33 +750,47 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
         </button>
       }
       footer={
-        bundle && (
-          <div className="p-2.5 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 bg-paper-border/10 space-y-1.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-mono font-semibold truncate">{bundle.name}</span>
-              <button type="button" onClick={() => setBundle(null)} className="text-[10px] underline text-paper-muted hover:text-paper-text cursor-pointer">
-                Clear
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {bundle.manifest.passes.map((p, idx) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setActivePassIndex(idx)}
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
-                    activePassIndex === idx
-                      ? 'border-blue-600 bg-blue-500/10 text-paper-text dark:text-carbon-text'
-                      : 'border-paper-border dark:border-carbon-border text-paper-muted'
-                  }`}
-                >
-                  <span className="w-2.5 h-2.5 rounded-full border border-black/20" style={{ backgroundColor: p.targetHex }} />
-                  <span>P{p.pass}</span>
+        bundle && (() => {
+          const currentPass = bundle.manifest.passes[activePassIndex];
+          return (
+            <div className="p-2.5 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 bg-paper-border/10 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-mono font-semibold truncate">{bundle.name}</span>
+                <button type="button" onClick={() => setBundle(null)} className="text-[10px] underline text-paper-muted hover:text-paper-text cursor-pointer">
+                  Clear
                 </button>
-              ))}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {bundle.manifest.passes.map((p, idx) => (
+                  <button
+                    key={`${p.pass}-${p.id}`}
+                    type="button"
+                    title={`Pass ${p.pass}: ${p.id} (${p.coveragePercent}% layer)`}
+                    onClick={() => setActivePassIndex(idx)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                      activePassIndex === idx
+                        ? 'border-blue-600 bg-blue-500/10 text-paper-text dark:text-carbon-text'
+                        : 'border-paper-border dark:border-carbon-border text-paper-muted'
+                    }`}
+                  >
+                    <span className="w-2.5 h-2.5 rounded-full border border-black/20" style={{ backgroundColor: p.targetHex }} />
+                    <span>P{p.pass}</span>
+                  </button>
+                ))}
+              </div>
+              {currentPass && activePassCoverage && (
+                <p className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted m-0">
+                  P{currentPass.pass} · {currentPass.id} · {activePassCoverage.keptPercent}% inked / {activePassCoverage.carvedPercent}% carved
+                </p>
+              )}
+              {activePassCoverage?.isUncarvedBase && (
+                <p className="text-[10px] text-amber-700 dark:text-amber-300 m-0">
+                  Pass 1 prints the full uncarved base (no bare-paper cutouts). Select P2+ to inspect carved passes.
+                </p>
+              )}
             </div>
-          </div>
-        )
+          );
+        })()
       }
     />
   );
