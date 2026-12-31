@@ -8,6 +8,7 @@ import {
   buildPastelRecipeNotes,
   generatePastelChalk,
   renderPastelViewRgba,
+  resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
   type PastelMedium,
   type PastelPaperType,
@@ -567,5 +568,75 @@ describe('pastelChalk engine', () => {
     expect(res.sticks[0].isCalibrated).toBe(true);
     expect(res.sticks[0].r).toBe(customDry[0]);
     expect(res.sticks[0].wetR).toBe(customWet[0]);
+  });
+
+  it('supports overall stroke angle, per-color angle spread, and explicit per-stick angle overrides', () => {
+    const w = 64;
+    const h = 48;
+    // Two-band image: left half Ultramarine (140), right half Yellow (010)
+    const ultramarine = NEOCOLOR_II_30_SET.find((s) => s.code === '140')!;
+    const yellow = NEOCOLOR_II_30_SET.find((s) => s.code === '010')!;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const st = x < w / 2 ? ultramarine : yellow;
+        const i = (y * w + x) * 4;
+        rgba[i] = st.r;
+        rgba[i + 1] = st.g;
+        rgba[i + 2] = st.b;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const base = {
+      ...DEFAULT_PASTEL_PARAMS,
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 18,
+      contourFollow: 0,
+      waterWash: 0,
+      stickCount: 2,
+      disabledStickCodes: NEOCOLOR_II_30_SET.filter(
+        (s) => s.code !== '140' && s.code !== '010'
+      ).map((s) => s.code),
+    };
+
+    const uniform = generatePastelChalk(rgba, w, h, {
+      ...base,
+      strokeAngleDeg: 110,
+      colorAngleSpreadDeg: 0,
+      stickAngles: {},
+    });
+    const leftPx = Math.floor(h / 2) * w + 8;
+    const rightPx = Math.floor(h / 2) * w + (w - 8);
+    expect((uniform.flowAngle[leftPx] * 180) / Math.PI).toBeCloseTo(110, 1);
+    expect((uniform.flowAngle[rightPx] * 180) / Math.PI).toBeCloseTo(110, 1);
+
+    // Per-color spread separates the two colors by 60° around overall angle 90° -> 60° and 120°
+    const spread = generatePastelChalk(rgba, w, h, {
+      ...base,
+      strokeAngleDeg: 90,
+      colorAngleSpreadDeg: 60,
+      stickAngles: {},
+    });
+    const leftDegSpread = (spread.flowAngle[leftPx] * 180) / Math.PI;
+    const rightDegSpread = (spread.flowAngle[rightPx] * 180) / Math.PI;
+    expect(Math.abs(leftDegSpread - rightDegSpread)).toBeCloseTo(60, 1);
+
+    // Explicit per-stick override locks Ultramarine to 15° even when contourFollow is 1.0
+    const overridden = generatePastelChalk(rgba, w, h, {
+      ...base,
+      contourFollow: 1.0,
+      strokeAngleDeg: 90,
+      colorAngleSpreadDeg: 0,
+      stickAngles: { '140': 15 },
+    });
+    expect((overridden.flowAngle[leftPx] * 180) / Math.PI).toBeCloseTo(15, 1);
+    expect((overridden.flowAngle[rightPx] * 180) / Math.PI).toBeCloseTo(90, 1);
+
+    // Helper matches expected effective angles
+    expect(resolveEffectiveStickAngleDeg(0, 2, 90, 60)).toBeCloseTo(60, 1);
+    expect(resolveEffectiveStickAngleDeg(1, 2, 90, 60)).toBeCloseTo(120, 1);
+    expect(resolveEffectiveStickAngleDeg(0, 2, 90, 60, 15)).toBeCloseTo(15, 1);
   });
 });
