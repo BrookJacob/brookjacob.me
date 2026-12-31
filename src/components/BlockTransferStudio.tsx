@@ -37,6 +37,9 @@ import {
   IconUpload,
   STUDIO_SELECT_CLS,
   STUDIO_VIEW_TAB_CLS,
+  STUDIO_WORKING_RES_DEFAULT,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
   SliderField,
   StudioArtworkSourcePanel,
   StudioCanvasStage,
@@ -51,6 +54,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  clampWorkingResolution,
   clearDraft,
   downloadBlob,
   getFilenameStem,
@@ -182,7 +186,7 @@ function validateDraft(raw: unknown): BlockTransferDraft | null {
   return {
     ...snap,
     imageTransforms: validateImageTransforms(obj.imageTransforms),
-    maxDimension: typeof obj.maxDimension === 'number' && Number.isFinite(obj.maxDimension) ? Math.min(1600, Math.max(400, Math.round(obj.maxDimension))) : 1000,
+    maxDimension: clampWorkingResolution(obj.maxDimension, STUDIO_WORKING_RES_DEFAULT),
     studioMode: obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'pro',
     viewMode: obj.viewMode === 'transfer-only' ? 'transfer-only' : 'tiled-map',
     compareMode: obj.compareMode === 'output' || obj.compareMode === 'source' || obj.compareMode === 'split' ? obj.compareMode : 'output',
@@ -195,7 +199,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
 
   const [activeRecipeId, setActiveRecipeId] = useState<string | null>('letter-kento-outline');
   const [viewMode, setViewMode] = useState<TransferViewMode>('tiled-map');
-  const [maxDimension] = useState<number>(1000);
+  const [maxDimension, setMaxDimension] = useState<number>(STUDIO_WORKING_RES_DEFAULT);
   const [selectedTileId, setSelectedTileId] = useState<string | null>(null);
   const [bundle, setBundle] = useState<LoadedBundleOverlay | null>(null);
   const [activePassIndex, setActivePassIndex] = useState<number>(0);
@@ -234,6 +238,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       const savedSnap: BlockTransferSnapshot = { config: saved.config, unit: saved.unit };
       if (!snapshotsEqual(savedSnap, INITIAL_SNAPSHOT)) history.replace(savedSnap);
       ws.setImageTransforms(saved.imageTransforms);
+      setMaxDimension(saved.maxDimension);
       ws.setStudioMode(saved.studioMode);
       setViewMode(saved.viewMode);
       ws.setCompareMode(saved.compareMode);
@@ -272,7 +277,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
 
   const loadProjectZipBytes = useCallback(
     async (bytes: Uint8Array, fallbackName = 'linocut-project') => {
-      const decoded = await decodeProjectZipBundle(bytes, { maxDimension: 1400, requireReference: true });
+      const decoded = await decodeProjectZipBundle(bytes, { maxDimension, requireReference: true });
       if (sourceCanvasRef.current && decoded.referenceRgba) {
         drawRgbaToCanvas(sourceCanvasRef.current, decoded.referenceRgba, decoded.width, decoded.height);
       }
@@ -288,7 +293,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       setSelectedTileId(null);
       ws.notify(`Loaded project bundle "${decoded.manifest.name}" (${decoded.manifest.passes.length} passes).`);
     },
-    [ws.notify]
+    [maxDimension, ws.notify]
   );
 
   useEffect(() => {
@@ -300,7 +305,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       try {
         if (payload.kind === 'linocut-project-zip') {
           const decoded = await decodeProjectZipBundle(payload.bytes, {
-            maxDimension: 1400,
+            maxDimension,
             requireReference: true,
           });
           if (sourceCanvasRef.current && decoded.referenceRgba) {
@@ -843,6 +848,17 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
             <Accordion.Root type="multiple" defaultValue={['source', 'tiling', 'transfer', 'jig']} className="flex-1 min-h-0 overflow-y-auto">
               <StudioSection value="source" title="Artwork & Project" badge={bundle ? `ZIP (${bundle.manifest.passes.length}P)` : ws.imageTransformsSummary ?? image.selectedPresetLabel}>
                 {artworkSourcePanel}
+                <SliderField
+                  label="Working Resolution"
+                  value={maxDimension}
+                  min={STUDIO_WORKING_RES_MIN}
+                  max={STUDIO_WORKING_RES_MAX}
+                  step={50}
+                  showNumberInput
+                  numberSuffix="px"
+                  hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
+                  onChange={setMaxDimension}
+                />
               </StudioSection>
 
               <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>

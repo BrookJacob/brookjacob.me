@@ -39,6 +39,8 @@ import { useInkLibrary } from '../../hooks/useInkLibrary';
 import {
   STUDIO_SEG_ITEM_CLS as SEG_ITEM_CLS,
   STUDIO_SELECT_CLS as SELECT_CLS,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
   SliderField,
   StudioArtworkSourcePanel,
   StudioHelpTip,
@@ -315,10 +317,10 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
         <StudioSection value="source" title="Image" badge={imageTransformsSummary ?? selectedPresetLabel}>
           {artworkPanel}
           <SliderField
-            label="Working Max Size"
+            label="Working Resolution"
             value={maxDimension}
-            min={400}
-            max={2000}
+            min={STUDIO_WORKING_RES_MIN}
+            max={STUDIO_WORKING_RES_MAX}
             step={50}
             showNumberInput
             numberSuffix="px"

@@ -20,12 +20,14 @@ import {
   type MeshCount,
   type PlatePolarity,
 } from '../../lib/rgbDotMatrix';
-import type {
-  BoilerplateCompareMode,
-  BoilerplateStudioMode,
-  CoachMarkStep,
-  StudioRecipeItem,
-  StudioShortcutItem,
+import {
+  STUDIO_WORKING_RES_DEFAULT,
+  clampWorkingResolution,
+  type BoilerplateCompareMode,
+  type BoilerplateStudioMode,
+  type CoachMarkStep,
+  type StudioRecipeItem,
+  type StudioShortcutItem,
 } from '../studios/shared';
 
 export interface DotMatrixSnapshot {
@@ -279,10 +281,7 @@ export function validateDotMatrixDraft(raw: unknown): DotMatrixDraft | null {
   if (!snapshot) return null;
   const obj = raw as Record<string, unknown>;
 
-  const maxDimension =
-    typeof obj.maxDimension === 'number' && Number.isFinite(obj.maxDimension)
-      ? Math.min(2000, Math.max(400, Math.round(obj.maxDimension)))
-      : 800;
+  const maxDimension = clampWorkingResolution(obj.maxDimension, STUDIO_WORKING_RES_DEFAULT);
 
   const studioMode: BoilerplateStudioMode =
     obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'pro';
