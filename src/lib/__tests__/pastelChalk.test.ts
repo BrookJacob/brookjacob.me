@@ -8,10 +8,14 @@ import {
   buildPastelRecipeNotes,
   compositePastelSurface,
   compositePastelSurfaceRect,
+  computeLayerDiminishingReturns,
   generatePastelChalk,
+  getPaperToothCapacity,
+  renderPastelViewRectRgba,
   renderPastelViewRgba,
   resolveEffectiveStickAngleDeg,
   resolvePhysicalStrokeMetrics,
+  sampleToothFillHeatmapRgb,
   type PastelEngineCache,
   type PastelMedium,
   type PastelPaperType,
@@ -40,7 +44,14 @@ function makeColorTestImage(width: number, height: number): Uint8ClampedArray {
 describe('pastelChalk engine', () => {
   const media: PastelMedium[] = ['soft-pastel', 'neocolor-ii', 'oil-pastel'];
   const paperTypes: PastelPaperType[] = ['laid', 'sanded', 'cold-press', 'canvas'];
-  const viewModes: PastelViewMode[] = ['composite', 'wet-wash', 'paper-tooth', 'stroke-flow', 'stick-map'];
+  const viewModes: PastelViewMode[] = [
+    'composite',
+    'wet-wash',
+    'paper-tooth',
+    'tooth-fill',
+    'stroke-flow',
+    'stick-map',
+  ];
 
   it.each(media)('synthesizes strokes, sticks, and all views for "%s"', (medium) => {
     const w = 96;
@@ -875,5 +886,104 @@ describe('pastelChalk engine', () => {
       mixBlendStrength: 0.8,
     });
     expect(measureCheckerLeak(combined.compositeRgba)).toBeLessThan(8);
+  });
+
+  it('models UArt 400 sanded paper tooth capacity, progressive layer saturation, and diminishing returns', () => {
+    const uartDry = getPaperToothCapacity('sanded', 'neocolor-ii', 0);
+    const uartWet = getPaperToothCapacity('sanded', 'neocolor-ii', 0.5);
+    const laidDry = getPaperToothCapacity('laid', 'soft-pastel', 0);
+    expect(uartDry.substrateLabel).toBe('UArt 400 Sanded');
+    expect(uartDry.sweetSpotRange).toEqual([4, 6]);
+    expect(uartDry.effectiveLayers).toBeGreaterThanOrEqual(4.5);
+    expect(uartDry.effectiveLayers).toBeLessThanOrEqual(6.2);
+    expect(uartWet.effectiveLayers).toBeGreaterThan(uartDry.effectiveLayers);
+    expect(uartDry.effectiveLayers).toBeGreaterThan(laidDry.effectiveLayers);
+
+    const w = 80;
+    const h = 60;
+    const rgba = makeColorTestImage(w, h);
+    const baseUart = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      paperType: 'sanded' as const,
+      paperHex: '#d8c5a3',
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 18,
+      pressure: 0.8,
+      waterWash: 0,
+    };
+
+    const cache: PastelEngineCache = {};
+    const l1 = generatePastelChalk(rgba, w, h, { ...baseUart, layers: 1 }, { cache, imageKey: 'uart-img' });
+    const l4 = generatePastelChalk(rgba, w, h, { ...baseUart, layers: 4 }, { cache, imageKey: 'uart-img' });
+    const l8 = generatePastelChalk(rgba, w, h, { ...baseUart, layers: 8 }, { cache, imageKey: 'uart-img' });
+
+    // Cumulative tooth fill grows monotonically with progressive layers
+    expect(l4.preflight.meanToothFillPct).toBeGreaterThan(l1.preflight.meanToothFillPct);
+    expect(l8.preflight.meanToothFillPct).toBeGreaterThan(l4.preflight.meanToothFillPct);
+    expect(l8.preflight.cloggedAreaPct).toBeGreaterThan(l4.preflight.cloggedAreaPct);
+
+    // Over-layering past UArt 400's 4-6 layer capacity triggers a preflight caution warning
+    expect(l8.preflight.status).toBe('caution');
+    expect(l8.preflight.warnings.some((msg) => msg.includes('UArt 400 Sanded'))).toBe(true);
+
+    // Diminishing-returns curve is cached & invariant when changing layers within 1..8
+    expect(l1.layerAnalysis).toBe(l4.layerAnalysis);
+    expect(l4.layerAnalysis).toBe(l8.layerAnalysis);
+    expect(l4.layerAnalysis.points.length).toBe(8);
+    expect(l4.layerAnalysis.recommendedLayers).toBeGreaterThanOrEqual(1);
+    expect(l4.layerAnalysis.recommendedLayers).toBeLessThanOrEqual(6);
+    expect(l4.layerAnalysis.recommendationReason.length).toBeGreaterThan(10);
+
+    // Early layering delivers far larger marginal ΔE gains than late over-layering
+    const earlyGain =
+      l4.layerAnalysis.points[0].marginalDeltaEGain + l4.layerAnalysis.points[1].marginalDeltaEGain;
+    const lateGain =
+      l4.layerAnalysis.points[6].marginalDeltaEGain + l4.layerAnalysis.points[7].marginalDeltaEGain;
+    expect(earlyGain).toBeGreaterThan(lateGain * 2);
+
+    // Direct analysis helper matches generated result
+    const directAnalysis = computeLayerDiminishingReturns(rgba, w, h, { ...baseUart, layers: 5 }, 8);
+    expect(directAnalysis.points).toEqual(l4.layerAnalysis.points);
+    expect(directAnalysis.recommendedLayers).toBe(l4.layerAnalysis.recommendedLayers);
+  });
+
+  it('renders Tooth Fill heatmap consistently across full-canvas and dirty-rect passes', () => {
+    // Open tooth is cool/blue-dominant, clogged tooth is warm/red-dominant
+    const openRgb = sampleToothFillHeatmapRgb(0.0, 0.5);
+    const healthyRgb = sampleToothFillHeatmapRgb(0.65, 0.5);
+    const cloggedRgb = sampleToothFillHeatmapRgb(1.05, 0.5);
+    expect(openRgb[2]).toBeGreaterThan(openRgb[0]);
+    expect(healthyRgb[1]).toBeGreaterThan(healthyRgb[2]);
+    expect(cloggedRgb[0]).toBeGreaterThan(cloggedRgb[2] + 80);
+
+    const w = 64;
+    const h = 48;
+    const rgba = makeColorTestImage(w, h);
+    const res = generatePastelChalk(rgba, w, h, {
+      ...DEFAULT_PASTEL_PARAMS,
+      paperType: 'sanded',
+      layers: 6,
+      waterWash: 0,
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 16,
+    });
+
+    const fullHeatmap = renderPastelViewRgba(res, 'tooth-fill', res.compositedWith!.paperHex);
+    const partialHeatmap = new Uint8ClampedArray(w * h * 4);
+    const rect = { x0: 10, y0: 8, x1: 40, y1: 32 };
+    renderPastelViewRectRgba(res, 'tooth-fill', res.compositedWith!.paperHex, partialHeatmap, rect);
+
+    for (let y = rect.y0; y <= rect.y1; y++) {
+      for (let x = rect.x0; x <= rect.x1; x++) {
+        const idx = (y * w + x) * 4;
+        expect(partialHeatmap[idx]).toBe(fullHeatmap[idx]);
+        expect(partialHeatmap[idx + 1]).toBe(fullHeatmap[idx + 1]);
+        expect(partialHeatmap[idx + 2]).toBe(fullHeatmap[idx + 2]);
+        expect(partialHeatmap[idx + 3]).toBe(255);
+      }
+    }
   });
 });
