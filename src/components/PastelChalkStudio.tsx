@@ -222,6 +222,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       impastoRelief: 0.38,
       waterWash: 0.48,
       waterLoad: 0.65,
+      washAfterLayer: 2,
       vibrancy: 1.1,
       stickCount: 30,
       disabledStickCodes: [],
@@ -322,6 +323,7 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<Partial<PastelChalkParams>>> = [
       smudgeAmount: 0.16,
       waterWash: 0.18,
       waterLoad: 0.45,
+      washAfterLayer: 1,
       vibrancy: 1.16,
       stickCount: 15,
       disabledStickCodes: getDisabledCodesForSetSize(15),
@@ -524,6 +526,7 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     p.impastoRelief === q.impastoRelief &&
     p.waterWash === q.waterWash &&
     p.waterLoad === q.waterLoad &&
+    (p.washAfterLayer ?? 1) === (q.washAfterLayer ?? 1) &&
     p.vibrancy === q.vibrancy &&
     p.trueStickColor === q.trueStickColor &&
     (p.subtractiveMixing !== false) === (q.subtractiveMixing !== false) &&
@@ -599,6 +602,7 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
   merged.stickAngles = cleanStickAngles;
   merged.waterWash = Math.min(1, Math.max(0, Number(merged.waterWash) || 0));
   merged.waterLoad = Math.min(1, Math.max(0.1, Number(merged.waterLoad) || 0.55));
+  merged.washAfterLayer = rawParams.washAfterLayer === 2 ? 2 : 1;
   merged.subtractiveMixing =
     typeof rawParams.subtractiveMixing === 'boolean' ? rawParams.subtractiveMixing : true;
   merged.allowStickMixes =
@@ -2190,15 +2194,38 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 />
               )}
               {params.medium !== 'oil-pastel' ? (
-                <SliderField
-                  label="Wet Brush Wash"
-                  value={Math.round(params.waterWash * 100)}
-                  min={0}
-                  max={100}
-                  step={5}
-                  valueDisplay={`${Math.round(params.waterWash * 100)}%`}
-                  onChange={(v) => updateParams({ waterWash: v / 100 }, 'waterWash')}
-                />
+                <div className="space-y-2">
+                  <SliderField
+                    label="Underpainting Wash"
+                    value={Math.round(params.waterWash * 100)}
+                    min={0}
+                    max={100}
+                    step={5}
+                    valueDisplay={`${Math.round(params.waterWash * 100)}%`}
+                    hint={`Dissolves ${params.washAfterLayer === 2 ? 'Layers 1–2' : 'Layer 1'} into paper tooth before upper dry layers.`}
+                    onChange={(v) => updateParams({ waterWash: v / 100 }, 'waterWash')}
+                  />
+                  {params.waterWash > 0.01 && (
+                    <ToggleGroup.Root
+                      type="single"
+                      value={String(params.washAfterLayer === 2 ? 2 : 1)}
+                      onValueChange={(v) => {
+                        if (v === '1' || v === '2') {
+                          updateParams({ washAfterLayer: v === '2' ? 2 : 1 });
+                        }
+                      }}
+                      aria-label="Underpainting wash stage"
+                      className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
+                    >
+                      <ToggleGroup.Item value="1" className={STUDIO_SEG_ITEM_CLS}>
+                        Base (After L1)
+                      </ToggleGroup.Item>
+                      <ToggleGroup.Item value="2" className={STUDIO_SEG_ITEM_CLS}>
+                        Early Midtones (L2)
+                      </ToggleGroup.Item>
+                    </ToggleGroup.Root>
+                  )}
+                </div>
               ) : (
                 <SliderField
                   label="Impasto Relief"
@@ -2369,15 +2396,15 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   )}
                 </div>
 
-                {/* Global Wet Brush Wash (Neocolor II & Soft Pastel) */}
+                {/* Global Underpainting Wet Wash (Neocolor II & Soft Pastel) */}
                 {params.medium !== 'oil-pastel' && (
                   <div className="space-y-2 pb-1 border-b border-paper-border/60 dark:border-carbon-border/60">
                     <SliderField
-                      label="Water Wash Dissolution"
+                      label="Underpainting Water Wash"
                       helpSlot={
                         <StudioHelpTip
-                          label="Wet Brush Dissolution & Valley Pooling"
-                          body="Dissolves dry water-soluble wax into a separate wash buffer, flowing downhill into paper tooth valleys and darkening along drying edges. Use the Wet Brush tool (W) to wet selected areas by hand."
+                          label="Base / Early-Midtone Wet Underpainting"
+                          body="Dissolves your base (Layer 1) or early-midtone (Layers 1–2) strokes into paper valleys first, freeing surface tooth so subsequent dry pastel layers build crisply on top. Use the Wet Brush tool (W) to wet any area by hand afterward."
                         />
                       }
                       value={Math.round(params.waterWash * 100)}
@@ -2388,15 +2415,40 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       onChange={(v) => updateParams({ waterWash: v / 100 }, 'waterWash')}
                     />
                     {params.waterWash > 0.01 && (
-                      <SliderField
-                        label="Water Load (Flow & Edge Bloom)"
-                        value={Math.round(params.waterLoad * 100)}
-                        min={10}
-                        max={100}
-                        step={5}
-                        valueDisplay={`${Math.round(params.waterLoad * 100)}%`}
-                        onChange={(v) => updateParams({ waterLoad: v / 100 }, 'waterLoad')}
-                      />
+                      <>
+                        <div className="space-y-1">
+                          <span className="text-[11px] font-medium text-paper-muted dark:text-carbon-muted block">
+                            Wash Stage (before upper dry layers)
+                          </span>
+                          <ToggleGroup.Root
+                            type="single"
+                            value={String(params.washAfterLayer === 2 ? 2 : 1)}
+                            onValueChange={(v) => {
+                              if (v === '1' || v === '2') {
+                                updateParams({ washAfterLayer: v === '2' ? 2 : 1 });
+                              }
+                            }}
+                            aria-label="Underpainting wash stage"
+                            className="grid grid-cols-2 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full"
+                          >
+                            <ToggleGroup.Item value="1" className={STUDIO_SEG_ITEM_CLS}>
+                              Base (After L1)
+                            </ToggleGroup.Item>
+                            <ToggleGroup.Item value="2" className={STUDIO_SEG_ITEM_CLS}>
+                              Early Midtones (After L2)
+                            </ToggleGroup.Item>
+                          </ToggleGroup.Root>
+                        </div>
+                        <SliderField
+                          label="Water Load (Flow & Edge Bloom)"
+                          value={Math.round(params.waterLoad * 100)}
+                          min={10}
+                          max={100}
+                          step={5}
+                          valueDisplay={`${Math.round(params.waterLoad * 100)}%`}
+                          onChange={(v) => updateParams({ waterLoad: v / 100 }, 'waterLoad')}
+                        />
+                      </>
                     )}
                   </div>
                 )}
