@@ -152,6 +152,7 @@ export function usePastelChalkWorker(
     chalkiness: params.chalkiness,
     waterWash: params.waterWash,
     waterLoad: params.waterLoad,
+    washAfterLayer: params.washAfterLayer ?? 1,
     vibrancy: params.vibrancy,
     trueStickColor: params.trueStickColor,
     subtractiveMixing: params.subtractiveMixing !== false,
