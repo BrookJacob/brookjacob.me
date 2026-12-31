@@ -20,7 +20,8 @@ const PLOT_H = CHART_H - PAD_T - PAD_B;
 
 export const LayerDiminishingReturnsChart: FC<LayerDiminishingReturnsChartProps> = memo(
   ({ analysis, currentLayers, isToothFillView, onSelectLayers, onToggleToothFillView }) => {
-    const { points, capacity, recommendedLayers, recommendationReason } = analysis;
+    const { points, capacity, recommendedLayers, recommendationReason, washAppliedAfterLayer } =
+      analysis;
     if (points.length === 0) return null;
 
     const count = points.length;
@@ -47,6 +48,12 @@ export const LayerDiminishingReturnsChart: FC<LayerDiminishingReturnsChartProps>
     const sweetEndIdx = Math.min(count - 1, capacity.sweetSpotRange[1] - 1);
     const sweetX = PAD_L + sweetStartIdx * colW;
     const sweetW = Math.max(0, (sweetEndIdx - sweetStartIdx + 1) * colW);
+
+    // X coordinate right after the underpainting wash layer (between washLayer and washLayer + 1)
+    const washDividerX =
+      washAppliedAfterLayer !== null && washAppliedAfterLayer >= 1 && washAppliedAfterLayer <= count
+        ? PAD_L + washAppliedAfterLayer * colW
+        : null;
 
     const fillPolyline = points
       .map((pt, idx) => `${colCenterX(idx).toFixed(1)},${fillToY(pt.meanToothFillPct).toFixed(1)}`)
@@ -222,6 +229,29 @@ export const LayerDiminishingReturnsChart: FC<LayerDiminishingReturnsChartProps>
             );
           })}
 
+          {/* Early wet underpainting wash marker */}
+          {washDividerX !== null && (
+            <g pointerEvents="none">
+              <line
+                x1={washDividerX}
+                x2={washDividerX}
+                y1={PAD_T - 3}
+                y2={PAD_T + PLOT_H}
+                strokeDasharray="2.5 2"
+                className="stroke-sky-500/85 dark:stroke-sky-400/85"
+                strokeWidth={1.25}
+              />
+              <text
+                x={washDividerX}
+                y={PAD_T - 5.5}
+                textAnchor="middle"
+                className="fill-sky-600 dark:fill-sky-400 font-mono text-[7px] font-semibold"
+              >
+                Wash
+              </text>
+            </g>
+          )}
+
           {/* Overlaid Tooth Fill % polyline */}
           <polyline
             fill="none"
@@ -268,6 +298,12 @@ export const LayerDiminishingReturnsChart: FC<LayerDiminishingReturnsChartProps>
             <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block" />
             Rec (L{recommendedLayers})
           </span>
+          {washAppliedAfterLayer !== null && (
+            <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+              <span className="w-0.5 h-2.5 bg-sky-500 inline-block" />
+              Wash @L{washAppliedAfterLayer}
+            </span>
+          )}
         </div>
 
         {/* Active layer numeric readout */}
