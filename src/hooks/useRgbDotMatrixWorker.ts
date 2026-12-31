@@ -1,15 +1,16 @@
 /**
  * Two-tier React hook wrapping the Halftone Web Worker.
  *
- * - Heavy tier (worker, debounced): regenerates Float32Array dot geometry when
- *   source image or geometry/separation/angle/mesh params change.
- * - Fast tier (instant main thread): caller repaints from cached `result` when
- *   only viewMode, blendMode, substrate/ink swatches, opacity, or polarity change.
+ * - Heavy tier (worker, debounced): regenerates Float32Array dot geometry while caching
+ *   source pixels + Float64Array summed-area tables inside the worker per `imageVersion`.
+ * - Spectral K-M compositing helper: `compositeSpectralAsync()` executes offscreen dot
+ *   rasterization and 16-band Kubelka-Munk compositing off the main thread.
  * - Export helper: `generateForExport()` runs on the worker without mutating live preview state.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import {
   generateDotMatrix,
+  type ChannelKey,
   type DotGeometryParams,
   type DotMatrixResult,
 } from '../lib/rgbDotMatrix';
@@ -22,6 +23,15 @@ export interface UseRgbDotMatrixWorkerParams {
   sourceCanvasRef: RefObject<HTMLCanvasElement | null>;
   imageVersion: number;
   geometryParams: DotGeometryParams;
+}
+
+export interface SpectralCompositeRequest {
+  result: DotMatrixResult;
+  substrateHex: string;
+  inkColors: Record<ChannelKey, string>;
+  inkThickness: number;
+  alphaEnabled: boolean;
+  opacityPercent: number;
 }
 
 export const useRgbDotMatrixWorker = ({
@@ -37,7 +47,11 @@ export const useRgbDotMatrixWorker = ({
   const nextReqIdRef = useRef<number>(1);
   const previewBusyRef = useRef<boolean>(false);
   const pendingPreviewRef = useRef<(() => void) | null>(null);
+  const syncedImageKeyRef = useRef<string>('');
   const pendingExportsRef = useRef<Map<number, (res: DotMatrixResult) => void>>(new Map());
+  const pendingSpectralRef = useRef<
+    Map<number, (res: { width: number; height: number; rgba: Uint8ClampedArray } | null) => void>
+  >(new Map());
 
   useEffect(() => {
     if (typeof Worker === 'undefined') return;
@@ -59,6 +73,25 @@ export const useRgbDotMatrixWorker = ({
 
     worker.onmessage = (event: MessageEvent<RgbDotMatrixWorkerResponse>) => {
       const msg = event.data;
+
+      if (msg.type === 'spectral-composited') {
+        const resolver = pendingSpectralRef.current.get(msg.requestId);
+        if (resolver) {
+          pendingSpectralRef.current.delete(msg.requestId);
+          resolver({ width: msg.width, height: msg.height, rgba: msg.rgba });
+        }
+        return;
+      }
+
+      if (msg.type === 'spectral-unsupported') {
+        const resolver = pendingSpectralRef.current.get(msg.requestId);
+        if (resolver) {
+          pendingSpectralRef.current.delete(msg.requestId);
+          resolver(null);
+        }
+        return;
+      }
+
       if (msg.type !== 'generated') return;
 
       const exportResolver = pendingExportsRef.current.get(msg.requestId);
@@ -79,9 +112,12 @@ export const useRgbDotMatrixWorker = ({
     worker.onerror = () => {
       previewBusyRef.current = false;
       setIsProcessing(false);
+      for (const [, res] of pendingSpectralRef.current) res(null);
+      pendingSpectralRef.current.clear();
       flushPendingPreview();
     };
 
+    syncedImageKeyRef.current = '';
     workerRef.current = worker;
 
     return () => {
@@ -89,6 +125,8 @@ export const useRgbDotMatrixWorker = ({
       previewBusyRef.current = false;
       pendingPreviewRef.current = null;
       pendingExportsRef.current.clear();
+      for (const [, res] of pendingSpectralRef.current) res(null);
+      pendingSpectralRef.current.clear();
       worker?.terminate();
       workerRef.current = null;
     };
@@ -105,17 +143,26 @@ export const useRgbDotMatrixWorker = ({
     const dispatchPreview = () => {
       const canvas = sourceCanvasRef.current;
       if (!canvas || canvas.width <= 0 || canvas.height <= 0) return;
-      const ctx = canvas.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return;
 
       const width = canvas.width;
       const height = canvas.height;
-      const imgData = ctx.getImageData(0, 0, width, height);
-      const pixels = new Uint8ClampedArray(imgData.data);
       const params = latestParamsRef.current;
 
       const worker = workerRef.current;
       if (worker) {
+        const imgKey = `${imageVersion}|${width}x${height}`;
+        const needsPixels = syncedImageKeyRef.current !== imgKey;
+        let pixels: Uint8ClampedArray | undefined;
+        const transfers: Transferable[] = [];
+        if (needsPixels) {
+          const ctx = canvas.getContext('2d', { willReadFrequently: true });
+          if (!ctx) return;
+          const imgData = ctx.getImageData(0, 0, width, height);
+          pixels = new Uint8ClampedArray(imgData.data);
+          transfers.push(pixels.buffer);
+          syncedImageKeyRef.current = imgKey;
+        }
+
         previewBusyRef.current = true;
         const requestId = nextReqIdRef.current++;
         previewReqIdRef.current = requestId;
@@ -123,15 +170,19 @@ export const useRgbDotMatrixWorker = ({
         const msg: RgbDotMatrixWorkerRequest = {
           type: 'generate',
           requestId,
+          imageVersion,
           pixels,
           width,
           height,
           params,
         };
-        worker.postMessage(msg, [pixels.buffer]);
+        worker.postMessage(msg, transfers);
       } else {
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (!ctx) return;
+        const imgData = ctx.getImageData(0, 0, width, height);
         setIsProcessing(true);
-        const generated = generateDotMatrix(pixels, width, height, params);
+        const generated = generateDotMatrix(imgData.data, width, height, params);
         setResult(generated);
         setIsProcessing(false);
       }
@@ -148,6 +199,33 @@ export const useRgbDotMatrixWorker = ({
 
     return () => window.clearTimeout(timer);
   }, [sourceCanvasRef, imageVersion, paramsKey]);
+
+  const compositeSpectralAsync = useCallback(
+    (
+      req: SpectralCompositeRequest
+    ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> => {
+      const worker = workerRef.current;
+      if (!worker || typeof OffscreenCanvas === 'undefined') {
+        return Promise.resolve(null);
+      }
+      const requestId = nextReqIdRef.current++;
+      return new Promise((resolve) => {
+        pendingSpectralRef.current.set(requestId, resolve);
+        const msg: RgbDotMatrixWorkerRequest = {
+          type: 'composite-spectral',
+          requestId,
+          result: req.result,
+          substrateHex: req.substrateHex,
+          inkColors: req.inkColors,
+          inkThickness: req.inkThickness,
+          alphaEnabled: req.alphaEnabled,
+          opacityPercent: req.opacityPercent,
+        };
+        worker.postMessage(msg);
+      });
+    },
+    []
+  );
 
   const generateForExport = useCallback(
     (
@@ -183,5 +261,6 @@ export const useRgbDotMatrixWorker = ({
     result,
     isProcessing,
     generateForExport,
+    compositeSpectralAsync,
   };
 };
