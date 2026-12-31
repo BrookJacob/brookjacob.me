@@ -13,10 +13,16 @@ import * as Accordion from '@radix-ui/react-accordion';
 import type { ColorSpaceMode } from '../../../lib/colorMath';
 import type { OverprintMode } from '../../../lib/overprint';
 import type { PreFilterMode } from '../../../lib/prefilter';
+import type { SamplingMethod } from '../../../lib/quantization';
 import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
 import { ColorField } from '../ColorField';
 import { RecipePicker } from '../RecipePicker';
+import {
+  STUDIO_WORKING_RES_DEFAULT,
+  STUDIO_WORKING_RES_MAX,
+  STUDIO_WORKING_RES_MIN,
+} from '../../studios/shared/useStudioImageSource';
 import { HelpTip } from '../HelpTip';
 import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
 import { IconCrop } from '../../studios/shared/StudioIcons';
@@ -138,14 +144,14 @@ const ImageSection: FC = () => {
 
       <div className="pt-2 border-t border-paper-border/50 dark:border-carbon-border/50">
         <SliderField
-          label="Max Working Size"
+          label="Working Resolution"
           helpSlot={<HelpTip topic="maxDimension" />}
           value={snapshot.settings.maxDimension}
-          min={200}
-          max={4068}
+          min={STUDIO_WORKING_RES_MIN}
+          max={STUDIO_WORKING_RES_MAX}
           showNumberInput
           numberSuffix="px"
-          hint="Longest edge for uploaded images (default 800px, max 4068px)."
+          hint={`Longest edge for uploaded images (default ${STUDIO_WORKING_RES_DEFAULT}px, max ${STUDIO_WORKING_RES_MAX}px).`}
           onChange={(val) => snapshot.dispatchSettings({ type: 'SET_MAX_DIMENSION', value: val })}
         />
       </div>
@@ -157,6 +163,7 @@ const PaletteSection: FC = () => {
   const { snapshot, history } = useStudio();
   const { settings, dispatchSettings, setPaletteSize, handleApplyRecipe } = snapshot;
   const colorSpaceId = useId();
+  const samplingMethodId = useId();
 
   return (
     <Section value="palette" title="Palette" badge={`${settings.paletteSize} inks`}>
@@ -206,6 +213,33 @@ const PaletteSection: FC = () => {
             Serendipitous False CIELAB (&quot;View From A Distance&quot;)
           </option>
           <option value="rgb">Standard sRGB</option>
+        </select>
+      </div>
+
+      <div className="space-y-1.5">
+        <span className="inline-flex items-center gap-1">
+          <label
+            htmlFor={samplingMethodId}
+            className="block text-xs font-medium text-paper-text dark:text-carbon-text"
+          >
+            Color Sampling
+          </label>
+          <HelpTip topic="samplingMethod" />
+        </span>
+        <select
+          id={samplingMethodId}
+          value={settings.samplingMethod}
+          onChange={(e) =>
+            dispatchSettings({
+              type: 'SET_SAMPLING_METHOD',
+              value: e.target.value as SamplingMethod,
+            })
+          }
+          className={SELECT_CLS}
+        >
+          <option value="wu-kmeans">Wu + K-Means (Celebi Balanced)</option>
+          <option value="accent-wu-kmeans">Accent-Preserving (Wu + Chroma Boost)</option>
+          <option value="kmeans">K-Means++ (Classic)</option>
         </select>
       </div>
 
@@ -452,7 +486,7 @@ const InksPaperSection: FC = () => {
           <HelpTip topic="pinnedColors" />
         </h4>
         <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
-          Steers K-Means toward target colors. To repaint an existing pass without re-clustering,
+          Steers clustering toward target colors. To repaint an existing pass without re-clustering,
           use the Layers tab.
         </p>
 
