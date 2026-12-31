@@ -19,6 +19,7 @@ import {
   type GuillocheStyle,
 } from '../lib/engravingHatching';
 import { useEngravingHatchingWorker } from '../hooks/useEngravingHatchingWorker';
+import { putRgbaToCanvas } from '../lib/canvasUtils';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
   validateImageTransforms,
@@ -62,6 +63,7 @@ import {
   useDraftAutoSave,
   useSnapshotHistory,
   useStudioImageSource,
+  useStudioPreviewCache,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -313,7 +315,12 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   );
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
-  const handleSourceReplaced = useCallback(() => ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS), [ws.setImageTransforms]);
+  const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const clearPreviewRef = useRef<() => void>(() => {});
+  const handleSourceReplaced = useCallback(() => {
+    ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    clearPreviewRef.current();
+  }, [ws.setImageTransforms]);
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
@@ -349,7 +356,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result, isProcessing, error: workerError } = useEngravingHatchingWorker(
+  const { result, progress: liveProgress, isProcessing, error: workerError } = useEngravingHatchingWorker(
     sourceCanvasRef,
     image.imageVersion,
     params
@@ -362,13 +369,19 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result || result.width === 0 || result.height === 0) return;
-    canvas.width = result.width;
-    canvas.height = result.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
     const rgba = renderEngravingPreviewRgba(result, params.inkHex, params.paperHex, params.showFragilityOverlay);
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), result.width, result.height), 0, 0);
+    putRgbaToCanvas(canvas, rgba, result.width, result.height);
+    setOutputRenderVersion((v) => v + 1);
   }, [result, params.inkHex, params.paperHex, params.showFragilityOverlay]);
+
+  const previewCache = useStudioPreviewCache({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    outputCanvasRef,
+    hasLiveOutput: Boolean(result && result.width > 0),
+    isProcessing,
+    renderToken: outputRenderVersion,
+  });
+  clearPreviewRef.current = previewCache.clearPreview;
 
   const handleApplyRecipe = useCallback(
     (recipe: StudioRecipeItem<Partial<EngravingParams>>) => {
@@ -561,6 +574,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           onRedo={history.redo}
           onReset={() => {
             clearDraft(DRAFT_KEY);
+            previewCache.clearPreview();
             history.update(() => INITIAL_SNAPSHOT, null);
             setActiveRecipeId('contour-woodcut');
             ws.notify('Reset engraving parameters to defaults.');
@@ -588,6 +602,8 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           imageWidth={image.workingSize.width}
           imageHeight={image.workingSize.height}
           hasOutput={Boolean(result && result.width > 0)}
+          cachedPreview={previewCache.cachedPreview}
+          progressivePreview={liveProgress}
           loadingLabel="Engraving strokes…"
           outputAriaLabel={`Engraving output — ${params.pattern}`}
           splitRightLabel={params.pattern.toUpperCase()}

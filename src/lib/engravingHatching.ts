@@ -228,17 +228,18 @@ export function buildDarknessField(
   return out;
 }
 
-/**
- * Compute contour-tangent flow field via smoothed 2×2 structure tensor.
- * Returns unit tangent vectors (tx, ty) blended gently toward fallback angle in flat regions.
- */
-function computeTangentField(
+interface EngravingStructureTensor {
+  sxx: Float32Array;
+  sxy: Float32Array;
+  syy: Float32Array;
+}
+
+function computeEngravingStructureTensor(
   darkness: Float32Array,
   width: number,
   height: number,
-  smoothRadius: number,
-  fallbackAngleDeg: number
-): { tx: Float32Array; ty: Float32Array } {
+  smoothRadius: number
+): EngravingStructureTensor {
   const n = width * height;
   const smooth = boxBlurFloat(darkness, width, height, Math.max(1, Math.floor(smoothRadius * 0.6)));
   const jxx = new Float32Array(n);
@@ -249,7 +250,6 @@ function computeTangentField(
     const row = y * width;
     for (let x = 1; x < width - 1; x++) {
       const idx = row + x;
-      // Sobel gradient
       const gx =
         -smooth[idx - width - 1] +
         smooth[idx - width + 1] -
@@ -271,10 +271,23 @@ function computeTangentField(
   }
 
   const r = Math.max(1, Math.round(smoothRadius));
-  const sxx = boxBlurFloat(jxx, width, height, r);
-  const sxy = boxBlurFloat(jxy, width, height, r);
-  const syy = boxBlurFloat(jyy, width, height, r);
+  return {
+    sxx: boxBlurFloat(jxx, width, height, r),
+    sxy: boxBlurFloat(jxy, width, height, r),
+    syy: boxBlurFloat(jyy, width, height, r),
+  };
+}
 
+/**
+ * Resolve contour-tangent flow field from a precomputed 2×2 structure tensor.
+ * Returns unit tangent vectors (tx, ty) blended gently toward fallback angle in flat regions.
+ */
+function resolveEngravingTangentField(
+  tensor: EngravingStructureTensor,
+  n: number,
+  fallbackAngleDeg: number
+): { tx: Float32Array; ty: Float32Array } {
+  const { sxx, sxy, syy } = tensor;
   const tx = new Float32Array(n);
   const ty = new Float32Array(n);
   const fRad = (fallbackAngleDeg * Math.PI) / 180;
@@ -1327,12 +1340,40 @@ export function computeThinRidgePreflight(
   };
 }
 
+/** Optional persistent stage cache reused across worker calls for fast interactive tuning. */
+export interface EngravingEngineCache {
+  darknessKey?: string;
+  darkness?: Float32Array;
+  tensorKey?: string;
+  tensor?: EngravingStructureTensor;
+  strokeKey?: string;
+  polylines?: VariableWidthPolyline[];
+  stipples?: StipplePoint[];
+  inkMask?: Uint8Array;
+}
+
+export interface EngravingGenerateOptions {
+  cache?: EngravingEngineCache;
+  imageKey?: string;
+}
+
+function clonePolylinesForTransfer(
+  polylines: ReadonlyArray<VariableWidthPolyline>
+): VariableWidthPolyline[] {
+  return polylines.map((pl) => ({
+    points: new Float32Array(pl.points),
+    widths: new Float32Array(pl.widths),
+    pass: pl.pass,
+  }));
+}
+
 /** Main entry point: compute engraving strokes/stipples, 1-bit mask, and mm fragility preflight. */
 export function generateEngraving(
   rgba: Uint8ClampedArray | Uint8Array,
   width: number,
   height: number,
-  params: EngravingParams
+  params: EngravingParams,
+  options?: EngravingGenerateOptions
 ): EngravingResult {
   const safeW = Math.max(0, Math.floor(width));
   const safeH = Math.max(0, Math.floor(height));
@@ -1352,91 +1393,172 @@ export function generateEngraving(
     };
   }
 
-  const darkness = buildDarknessField(
-    rgba,
-    safeW,
-    safeH,
-    params.contrast,
-    params.gamma,
-    params.invertTone
-  );
+  const n = safeW * safeH;
+  const cache = options?.cache;
+  const imageKey = options?.imageKey ?? '';
 
-  let polylines: VariableWidthPolyline[] = [];
-  let stipples: StipplePoint[] = [];
-
-  if (params.pattern === 'flow-hatch') {
-    const { tx, ty } = computeTangentField(
-      darkness,
+  // Stage 1: Darkness field (independent of pattern, line spacing, angles, medium, printWidthIn)
+  const darknessKey = `${imageKey}|${safeW}x${safeH}|${params.contrast}|${params.gamma}|${params.invertTone ? 1 : 0}`;
+  let darkness: Float32Array;
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.darknessKey === darknessKey &&
+    cache.darkness &&
+    cache.darkness.length === n
+  ) {
+    darkness = cache.darkness;
+  } else {
+    darkness = buildDarknessField(
+      rgba,
       safeW,
       safeH,
-      params.flowSmoothRadius,
-      params.angleDeg
+      params.contrast,
+      params.gamma,
+      params.invertTone
     );
-    polylines = generateFlowHatchLines(darkness, safeW, safeH, params, tx, ty, false, 0.05, 0);
-    if (params.enableSecondaryPass) {
-      const secondary = generateFlowHatchLines(
-        darkness,
-        safeW,
-        safeH,
-        params,
-        tx,
-        ty,
-        true,
-        params.crossHatchThreshold,
-        1
-      );
-      polylines = polylines.concat(secondary);
+    if (cache && imageKey !== '') {
+      cache.darknessKey = darknessKey;
+      cache.darkness = darkness;
     }
-  } else if (params.pattern === 'parallel') {
-    polylines = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.04, 0, 1.0);
-  } else if (params.pattern === 'crosshatch') {
-    const p0 = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.05, 0, 0.9);
-    const p1 = generateParallelLines(
-      darkness,
-      safeW,
-      safeH,
-      params,
-      (params.angleDeg + 60) % 180,
-      params.crossHatchThreshold,
-      1,
-      0.78
-    );
-    polylines = p0.concat(p1);
-    if (params.enableSecondaryPass) {
-      const p2 = generateParallelLines(
-        darkness,
-        safeW,
-        safeH,
-        params,
-        (params.angleDeg + 120) % 180,
-        Math.min(0.92, params.crossHatchThreshold + 0.18),
-        2,
-        0.65
-      );
-      polylines = polylines.concat(p2);
-    }
-  } else if (params.pattern === 'concentric') {
-    polylines = generateConcentricLines(darkness, safeW, safeH, params);
-  } else if (params.pattern === 'guilloche') {
-    polylines = generateGuillocheLines(darkness, safeW, safeH, params, undefined, 0.04, 0, 0.78);
-    if (params.enableSecondaryPass && params.guillocheStyle !== 'rosette') {
-      const secondary = generateGuillocheLines(
-        darkness,
-        safeW,
-        safeH,
-        params,
-        (params.angleDeg + 90) % 180,
-        params.crossHatchThreshold,
-        1,
-        0.65
-      );
-      polylines = polylines.concat(secondary);
-    }
-  } else if (params.pattern === 'stipple') {
-    stipples = generateStipples(darkness, safeW, safeH, params);
   }
 
-  const inkMask = rasterizeEngravingMask(safeW, safeH, polylines, stipples);
+  // Stage 2: Stroke geometry & 1-bit inkMask (independent of `medium` and `printWidthIn`)
+  const strokeKey = [
+    darknessKey,
+    params.pattern,
+    params.lineSpacing,
+    params.minWidthRatio,
+    params.maxWidthRatio,
+    params.angleDeg,
+    params.waveAmplitude,
+    params.waveFrequency,
+    params.crossHatchThreshold,
+    params.enableSecondaryPass ? 1 : 0,
+    params.focusX,
+    params.focusY,
+    params.spiralMode ? 1 : 0,
+    params.flowSmoothRadius,
+    params.voronoiIterations,
+    params.guillocheStyle,
+    params.guillocheStrands,
+    params.guillocheLobes,
+    params.guillochePhaseMod,
+  ].join('|');
+
+  let polylines: VariableWidthPolyline[];
+  let stipples: StipplePoint[];
+  let inkMask: Uint8Array;
+
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.strokeKey === strokeKey &&
+    cache.inkMask &&
+    cache.inkMask.length === n &&
+    cache.polylines &&
+    cache.stipples
+  ) {
+    polylines = cache.polylines;
+    stipples = cache.stipples;
+    inkMask = cache.inkMask;
+  } else {
+    polylines = [];
+    stipples = [];
+
+    if (params.pattern === 'flow-hatch') {
+      const tensorKey = `${darknessKey}|${params.flowSmoothRadius}`;
+      let tensor: EngravingStructureTensor;
+      if (
+        cache &&
+        imageKey !== '' &&
+        cache.tensorKey === tensorKey &&
+        cache.tensor &&
+        cache.tensor.sxx.length === n
+      ) {
+        tensor = cache.tensor;
+      } else {
+        tensor = computeEngravingStructureTensor(darkness, safeW, safeH, params.flowSmoothRadius);
+        if (cache && imageKey !== '') {
+          cache.tensorKey = tensorKey;
+          cache.tensor = tensor;
+        }
+      }
+      const { tx, ty } = resolveEngravingTangentField(tensor, n, params.angleDeg);
+      polylines = generateFlowHatchLines(darkness, safeW, safeH, params, tx, ty, false, 0.05, 0);
+      if (params.enableSecondaryPass) {
+        const secondary = generateFlowHatchLines(
+          darkness,
+          safeW,
+          safeH,
+          params,
+          tx,
+          ty,
+          true,
+          params.crossHatchThreshold,
+          1
+        );
+        polylines = polylines.concat(secondary);
+      }
+    } else if (params.pattern === 'parallel') {
+      polylines = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.04, 0, 1.0);
+    } else if (params.pattern === 'crosshatch') {
+      const p0 = generateParallelLines(darkness, safeW, safeH, params, params.angleDeg, 0.05, 0, 0.9);
+      const p1 = generateParallelLines(
+        darkness,
+        safeW,
+        safeH,
+        params,
+        (params.angleDeg + 60) % 180,
+        params.crossHatchThreshold,
+        1,
+        0.78
+      );
+      polylines = p0.concat(p1);
+      if (params.enableSecondaryPass) {
+        const p2 = generateParallelLines(
+          darkness,
+          safeW,
+          safeH,
+          params,
+          (params.angleDeg + 120) % 180,
+          Math.min(0.92, params.crossHatchThreshold + 0.18),
+          2,
+          0.65
+        );
+        polylines = polylines.concat(p2);
+      }
+    } else if (params.pattern === 'concentric') {
+      polylines = generateConcentricLines(darkness, safeW, safeH, params);
+    } else if (params.pattern === 'guilloche') {
+      polylines = generateGuillocheLines(darkness, safeW, safeH, params, undefined, 0.04, 0, 0.78);
+      if (params.enableSecondaryPass && params.guillocheStyle !== 'rosette') {
+        const secondary = generateGuillocheLines(
+          darkness,
+          safeW,
+          safeH,
+          params,
+          (params.angleDeg + 90) % 180,
+          params.crossHatchThreshold,
+          1,
+          0.65
+        );
+        polylines = polylines.concat(secondary);
+      }
+    } else if (params.pattern === 'stipple') {
+      stipples = generateStipples(darkness, safeW, safeH, params);
+    }
+
+    inkMask = rasterizeEngravingMask(safeW, safeH, polylines, stipples);
+    if (cache && imageKey !== '') {
+      cache.strokeKey = strokeKey;
+      cache.polylines = polylines;
+      cache.stipples = stipples;
+      cache.inkMask = inkMask;
+    }
+  }
+
+  // Stage 3: Thin-ridge fragility preflight (fast-path when only `medium` or `printWidthIn` changed)
   const { fragileMask, preflight } = computeThinRidgePreflight(
     inkMask,
     safeW,
@@ -1445,13 +1567,17 @@ export function generateEngraving(
     params.medium
   );
 
+  // Clone cached buffers before returning when caller owns a persistent worker cache (safe for Transferables)
+  const outInkMask = cache ? new Uint8Array(inkMask) : inkMask;
+  const outPolylines = cache ? clonePolylinesForTransfer(polylines) : polylines;
+
   return {
     width: safeW,
     height: safeH,
     pattern: params.pattern,
-    polylines,
+    polylines: outPolylines,
     stipples,
-    inkMask,
+    inkMask: outInkMask,
     fragileMask,
     preflight,
     strokeCount: polylines.length + stipples.length,
