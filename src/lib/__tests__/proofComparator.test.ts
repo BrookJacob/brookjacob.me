@@ -191,4 +191,56 @@ describe('proofComparator', () => {
     expect(maxDiff(flatKm.rgba, variedKm.rgba)).toBeGreaterThan(15);
     expect(maxDiff(flatOpaque.rgba, variedOpaque.rgba)).toBeGreaterThan(15);
   });
+
+  it('expands inked coverage on positive inkGainPx and contracts on negative inkGainPx deterministically', () => {
+    const base = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 2,
+      engine: 'quantization-overprint',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 0,
+      densityVariation: 0,
+    });
+    const dilated = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 2,
+      engine: 'quantization-overprint',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: 2,
+      densityVariation: 0,
+    });
+    const eroded = simulateProofState({
+      width,
+      height,
+      labels,
+      paperHex: '#faf8f5',
+      passes,
+      upToPass: 2,
+      engine: 'quantization-overprint',
+      overprintMode: 'opaque',
+      inkOpacity: 100,
+      inkGainPx: -2,
+      densityVariation: 0,
+    });
+
+    const countInked = (mask: Uint8Array) => mask.reduce((acc, v) => acc + (v > 0 ? 1 : 0), 0);
+    // Pass 1 covers the whole block (labels >= 0), while pass 2 covers labels >= 1 (3 quadrants).
+    // Check that pixel (23, 10) near the pass-2 vertical edge (x=24) flips to pass-2 red when dilated!
+    const edgeIdx = (10 * width + 23) * 4;
+    expect(dilated.rgba[edgeIdx]).not.toBe(base.rgba[edgeIdx]);
+    // And pixel (25, 10) inside pass-2 erodes back to pass-1 yellow when inkGainPx = -2
+    const innerIdx = (10 * width + 25) * 4;
+    expect(eroded.rgba[innerIdx]).not.toBe(base.rgba[innerIdx]);
+    expect(countInked(dilated.inkedMask)).toBeGreaterThanOrEqual(countInked(eroded.inkedMask));
+  });
 });
