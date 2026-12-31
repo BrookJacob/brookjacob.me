@@ -11,8 +11,8 @@
  *   with Portrait/Landscape orientation toggle.
  * - 90° CW/CCW rotation, Horizontal/Vertical flip, and fine Straighten (-45°..+45°)
  *   with automatic zoom-to-fill so corners never turn blank.
- * - Brightness, Contrast, and Saturation tone adjustments applied locally before
- *   studio processing.
+ * - Brightness, Contrast, Saturation, HDR local tone mapping, Shadows, and
+ *   Highlights adjustments applied locally before studio processing.
  */
 import {
   useCallback,
@@ -256,6 +256,9 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
     draft.brightness,
     draft.contrast,
     draft.saturation,
+    draft.hdr,
+    draft.shadows,
+    draft.highlights,
     isComparingOriginal,
     getRawSource,
   ]);
@@ -345,8 +348,16 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
   }, [announce]);
 
   const handleResetTone = useCallback(() => {
-    setDraft((prev) => ({ ...prev, brightness: 0, contrast: 0, saturation: 0 }));
-    announce('Tone adjustments reset.');
+    setDraft((prev) => ({
+      ...prev,
+      brightness: 0,
+      contrast: 0,
+      saturation: 0,
+      hdr: 0,
+      shadows: 0,
+      highlights: 0,
+    }));
+    announce('Tone and HDR adjustments reset.');
   }, [announce]);
 
   const handleResetAll = useCallback(() => {
@@ -828,6 +839,37 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
                 </button>
               )}
             </div>
+
+            <SliderField
+              label="HDR"
+              value={draft.hdr}
+              min={0}
+              max={100}
+              step={1}
+              valueDisplay={`${draft.hdr}%`}
+              hint="Halo-free local detail & dynamic-range balance."
+              onChange={(val) => setDraft((prev) => ({ ...prev, hdr: val }))}
+            />
+
+            <SliderField
+              label="Shadows"
+              value={draft.shadows}
+              min={-100}
+              max={100}
+              step={1}
+              valueDisplay={`${draft.shadows > 0 ? '+' : ''}${draft.shadows}`}
+              onChange={(val) => setDraft((prev) => ({ ...prev, shadows: val }))}
+            />
+
+            <SliderField
+              label="Highlights"
+              value={draft.highlights}
+              min={-100}
+              max={100}
+              step={1}
+              valueDisplay={`${draft.highlights > 0 ? '+' : ''}${draft.highlights}`}
+              onChange={(val) => setDraft((prev) => ({ ...prev, highlights: val }))}
+            />
 
             <SliderField
               label="Brightness"
