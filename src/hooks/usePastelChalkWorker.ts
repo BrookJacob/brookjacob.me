@@ -70,6 +70,7 @@ export function usePastelChalkWorker(
     strokeLength: params.strokeLength,
     physicalScaleLock: params.physicalScaleLock,
     stickTipWidthMm: params.stickTipWidthMm,
+    strokeLengthMm: params.strokeLengthMm,
     drawingWidthIn: params.physicalScaleLock ? params.drawingWidthIn : null,
     pressure: params.pressure,
     contourFollow: params.contourFollow,
