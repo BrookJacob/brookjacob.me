@@ -49,7 +49,7 @@ import {
   composePreviewLabels,
   type ComposedPreviewLabels,
 } from '../lib/keyBlock';
-import { quantizeImage } from '../lib/quantization';
+import { quantizeImage, type SamplingMethod } from '../lib/quantization';
 import type {
   QuantizeWorkerRequest,
   QuantizeWorkerResponse,
@@ -69,6 +69,7 @@ export interface UseQuantizationWorkerParams {
   motherHex: string;
   pinnedColors: string[];
   colorSpace: ColorSpaceMode;
+  samplingMethod?: SamplingMethod;
   imageVersion: number;
   currentStep: number;
   setCurrentStep: React.Dispatch<React.SetStateAction<number>>;
@@ -399,6 +400,7 @@ export const useQuantizationWorker = ({
   motherHex,
   pinnedColors,
   colorSpace,
+  samplingMethod = 'wu-kmeans',
   imageVersion,
   currentStep,
   setCurrentStep,
@@ -931,6 +933,7 @@ export const useQuantizationWorker = ({
       motherHex,
       pinnedColors,
       colorSpace,
+      samplingMethod,
       shapeSmoothing: shapeSmoothingRef.current,
       minIslandArea: minIslandAreaRef.current,
       protectDarkestInk: protectDarkestInkRef.current,
@@ -997,6 +1000,7 @@ export const useQuantizationWorker = ({
     motherHex,
     pinnedColors,
     colorSpace,
+    samplingMethod,
     preFilterMode,
     imageVersion,
   });
@@ -1009,6 +1013,7 @@ export const useQuantizationWorker = ({
     const isImmediate =
       prev.imageVersion !== imageVersion ||
       prev.colorSpace !== colorSpace ||
+      prev.samplingMethod !== samplingMethod ||
       prev.motherHex !== motherHex ||
       prev.pinnedColors !== pinnedColors ||
       prev.preFilterMode !== preFilterMode;
@@ -1022,6 +1027,7 @@ export const useQuantizationWorker = ({
       motherHex,
       pinnedColors,
       colorSpace,
+      samplingMethod,
       preFilterMode,
       imageVersion,
     };
@@ -1044,6 +1050,7 @@ export const useQuantizationWorker = ({
     motherHex,
     pinnedColors,
     colorSpace,
+    samplingMethod,
     imageVersion,
   ]);
 
