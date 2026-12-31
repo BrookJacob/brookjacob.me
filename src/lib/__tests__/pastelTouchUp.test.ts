@@ -2,11 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PASTEL_PARAMS, generatePastelChalk } from '../pastelChalk';
 import {
   applyTouchUpOpWithDelta,
+  applyTouchUpSegment,
+  buildBeforePatchFromCow,
+  captureCowTilesForRect,
+  captureSurfacePatch,
   cloneWorkingSurface,
+  computeOpDirtyRect,
+  createTiledCowSnapshot,
   replayTouchUpOps,
   restoreSurfacePatch,
+  unionDirtyRects,
+  type DirtyRect,
   type PastelTouchUpOp,
 } from '../pastelTouchUp';
+import { mixRgbSubtractiveFast, mixRgbWithPrecomputedStickK8, precomputeStickK8 } from '../pastelMixing';
 
 function makeSolidImage(w: number, h: number, r: number, g: number, b: number): Uint8ClampedArray {
   const rgba = new Uint8ClampedArray(w * h * 4);
@@ -115,6 +124,61 @@ describe('pastelTouchUp (Manual Paint, Smudge, Wet Brush + Dirty-Rect Undo)', ()
     expect(replayed.surface.wetDeposit[32 * w + 34]).toBeCloseTo(
       surface.wetDeposit[32 * w + 34],
       5
+    );
+  });
+
+  it('captures bit-identical pre-stroke patches with TiledCowSurfaceSnapshot across 64px tile boundaries', () => {
+    const bigW = 140;
+    const bigH = 140;
+    const rgba = makeSolidImage(bigW, bigH, 240, 200, 60);
+    const base = generatePastelChalk(rgba, bigW, bigH, params);
+    const surface = cloneWorkingSurface(base);
+    const referenceClone = cloneWorkingSurface(base);
+
+    const cow = createTiledCowSnapshot(bigW, bigH);
+    const pts = [
+      { x: 52, y: 58 },
+      { x: 66, y: 65 },
+      { x: 78, y: 72 },
+    ];
+
+    let totalDirty: DirtyRect | null = null;
+    for (let i = 1; i < pts.length; i++) {
+      const preRect = computeOpDirtyRect(
+        { tool: 'paint', brushRadiusPx: 10, waterLoad: 0.5, points: [pts[i - 1], pts[i]] },
+        bigW,
+        bigH
+      )!;
+      captureCowTilesForRect(cow, surface, preRect);
+      const dirty = applyTouchUpSegment(
+        surface,
+        pts[i - 1],
+        pts[i],
+        'paint',
+        { stickCode: '140', brushRadiusPx: 10, strength: 0.9, waterLoad: 0.5 },
+        params
+      );
+      totalDirty = unionDirtyRects(totalDirty, dirty);
+    }
+
+    expect(totalDirty).not.toBeNull();
+    const cowBefore = buildBeforePatchFromCow(cow, surface, totalDirty!);
+    const fullBefore = captureSurfacePatch(referenceClone, totalDirty!);
+
+    expect(cowBefore.dryPigmentRgb).toEqual(fullBefore.dryPigmentRgb);
+    expect(cowBefore.dryDeposit).toEqual(fullBefore.dryDeposit);
+    expect(cowBefore.impastoHeight).toEqual(fullBefore.impastoHeight);
+
+    // Restoring the COW before-patch returns the surface to exact original bytes
+    const restoredRect = restoreSurfacePatch(surface, cowBefore);
+    expect(restoredRect).toEqual(totalDirty);
+    expect(surface.dryPigmentRgb).toEqual(referenceClone.dryPigmentRgb);
+    expect(surface.pigmentRgb).toEqual(referenceClone.pigmentRgb);
+
+    // Precomputed stick K8 matches mixRgbSubtractiveFast bit-for-bit
+    const pre = precomputeStickK8(36, 73, 154);
+    expect(mixRgbWithPrecomputedStickK8(255, 224, 0, pre, 0.45, 1.0, 1.3)).toEqual(
+      mixRgbSubtractiveFast(255, 224, 0, 36, 73, 154, 0.45, 1.0, 1.3)
     );
   });
 });
