@@ -32,6 +32,7 @@ import type { StartingRecipe } from '../../../lib/recipes';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useQuantizationWorker } from '../../../hooks/useQuantizationWorker';
 import { loadDraft, useDraftAutoSave } from '../../studios/shared/useDraftPersistence';
+import { useStudioPreviewCache } from '../../studios/shared/useStudioPreviewCache';
 import { DEFAULT_STUDIO_SETTINGS, studioSettingsReducer } from '../studioSettings';
 import { useStudioHistory } from '../useStudioHistory';
 import {
@@ -214,8 +215,10 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   // Source image
   // ---------------------------------------------------------------------------
   const setIsProcessingRef = useRef<(value: boolean) => void>(() => {});
+  const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
+    clearPreviewRef.current();
   }, []);
 
   const image = useImageSource({
@@ -344,6 +347,15 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     onRemapNotice: showRemapToast,
   });
   setIsProcessingRef.current = worker.setIsProcessing;
+
+  const previewCache = useStudioPreviewCache({
+    studioKey: initialImageSrc ? undefined : QUANTIZATION_PHOTO_DRAFT_KEY,
+    outputCanvasRef,
+    hasLiveOutput: worker.hasOutput,
+    isProcessing: worker.isProcessing,
+    renderToken: worker.outputPaintVersion,
+  });
+  clearPreviewRef.current = previewCache.clearPreview;
 
   const { clusterAssignmentsRef, editLayerRef } = worker;
 
@@ -1067,6 +1079,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       setViewportZoom,
       handleToggleEyedropper,
       handleEyedropperSample,
+      cachedPreview: previewCache.cachedPreview,
     },
     ui: {
       studioMode,

@@ -29,6 +29,12 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
   const { hasOutput, isProcessing, imageSize } = worker;
   const viewMode = view.canvasViewMode;
   const splitCompareBase = view.splitCompareBase;
+  const cachedPreview = view.cachedPreview;
+  const showCachedPreview =
+    !hasOutput && Boolean(cachedPreview) && (viewMode === 'output' || viewMode === 'split');
+  const viewportWidth = showCachedPreview && cachedPreview ? cachedPreview.width : imageSize.width;
+  const viewportHeight =
+    showCachedPreview && cachedPreview ? cachedPreview.height : imageSize.height;
   const physicalWidthMm = Math.round(ui.printWidthIn * 254) / 10;
   const keyBlockStrokeMm = keyBlockLineWidthMm(
     view.keyBlockLineWidth,
@@ -216,8 +222,8 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
         )}
 
         <CanvasViewport
-          imageWidth={imageSize.width}
-          imageHeight={imageSize.height}
+          imageWidth={viewportWidth}
+          imageHeight={viewportHeight}
           isMirrored={isMirrored}
           isToolInteractive={isToolInteractive}
           isZoomToolActive={view.isZoomToolActive}
@@ -363,8 +369,24 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
               </>
             )}
 
+            {/* Instant Cached Preview (shown before first live worker render completes) */}
+            {showCachedPreview && cachedPreview && (
+              <img
+                src={cachedPreview.url}
+                alt={`Quantized Reduction Layer Output - Pass ${passes.currentStep} of ${passes.totalPasses}${
+                  isMirrored ? ' (Mirrored for Block Transfer)' : ''
+                }`}
+                decoding="async"
+                draggable={false}
+                style={{ imageRendering: canvasImageRendering }}
+                className={`absolute inset-0 w-full h-full rounded-md shadow-sm select-none pointer-events-none ${
+                  isMirrored ? '-scale-x-100' : ''
+                }`}
+              />
+            )}
+
             {/* Loading placeholder */}
-            {!hasOutput && (viewMode === 'output' || viewMode === 'key-block') && (
+            {!hasOutput && !showCachedPreview && (viewMode === 'output' || viewMode === 'key-block') && (
               <div className="absolute inset-0 text-xs text-paper-muted dark:text-carbon-muted flex flex-col items-center justify-center text-center gap-2">
                 <span
                   className="inline-block w-4 h-4 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin"
@@ -375,6 +397,21 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
             )}
           </div>
         </CanvasViewport>
+
+        {/* Subtle non-blocking refresh pill while showing instant cached preview */}
+        {showCachedPreview && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="pointer-events-none absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-paper-bg/90 dark:bg-carbon-bg/90 border border-paper-border/80 dark:border-carbon-border/80 backdrop-blur-xs shadow-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted"
+          >
+            <span
+              className="inline-block w-3 h-3 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin shrink-0"
+              aria-hidden="true"
+            />
+            <span>Cached preview · Refreshing…</span>
+          </div>
+        )}
 
         {/* Subtle bottom-left pass readout pill */}
         {hasOutput && (
