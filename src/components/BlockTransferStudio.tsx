@@ -62,6 +62,7 @@ import {
   useDraftAutoSave,
   useSnapshotHistory,
   useStudioImageSource,
+  useStudioPreviewCache,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -253,10 +254,13 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   );
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
+  const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
     setBundle(null);
     setSelectedTileId(null);
+    clearPreviewRef.current();
   }, [ws.setImageTransforms]);
 
   const image = useStudioImageSource({
@@ -427,6 +431,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     if (viewMode === 'transfer-only') {
       drawRgbaToCanvas(canvas, transferRgba, activeArtwork.width, activeArtwork.height);
       setCanvasDims({ width: activeArtwork.width, height: activeArtwork.height });
+      setOutputRenderVersion((v) => v + 1);
       return;
     }
 
@@ -541,7 +546,16 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       }
       ctx.restore();
     }
+    setOutputRenderVersion((v) => v + 1);
   }, [activeArtwork, transferRgba, layout, config.jigMode, selectedTileId, viewMode]);
+
+  const previewCache = useStudioPreviewCache({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    outputCanvasRef,
+    hasLiveOutput: Boolean(activeArtwork && transferRgba),
+    renderToken: outputRenderVersion,
+  });
+  clearPreviewRef.current = previewCache.clearPreview;
 
   const handleUploadProjectZip = async (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -746,6 +760,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           onRedo={history.redo}
           onReset={() => {
             clearDraft(DRAFT_KEY);
+            previewCache.clearPreview();
             history.update(() => INITIAL_SNAPSHOT, null);
             setActiveRecipeId('letter-kento-outline');
             ws.notify('Reset block transfer parameters to defaults.');
@@ -775,6 +790,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           imageWidth={canvasDims.width}
           imageHeight={canvasDims.height}
           hasOutput={hasOutput}
+          cachedPreview={previewCache.cachedPreview}
           loadingLabel="Building transfer layout…"
           outputAriaLabel="Block transfer sheet preview"
           splitRightLabel={config.renderMode.toUpperCase()}
