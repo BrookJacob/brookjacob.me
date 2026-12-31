@@ -254,6 +254,7 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
       result.waterMap.buffer,
       result.wetEdgeRing.buffer,
       result.paperHeight.buffer,
+      result.toothLoad.buffer,
       result.depositMap.buffer,
       result.impastoHeight.buffer,
       result.flowAngle.buffer,
