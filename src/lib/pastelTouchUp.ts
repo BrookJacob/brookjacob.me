@@ -11,11 +11,17 @@ import { NEOCOLOR_II_BY_CODE } from './neocolorCatalog';
 import {
   applyWetBrushSimulation,
   resolveStickCatalogEntry,
-  syncCombinedPigmentBuffers,
   tunePigmentRgb,
   type PastelChalkParams,
   type PastelChalkResult,
 } from './pastelChalk';
+import {
+  computePastelScatteringScale,
+  mixRgbSubtractiveFast,
+  mixRgbWithPrecomputedStickK8,
+  precomputeStickK8,
+  type PrecomputedStickK8,
+} from './pastelMixing';
 
 export type PastelTouchUpTool = 'paint' | 'smudge' | 'wet';
 
@@ -30,6 +36,10 @@ export interface PastelTouchUpOp {
   tool: PastelTouchUpTool;
   /** Neocolor II 3-digit stick code when `tool === 'paint'`. */
   stickCode?: string;
+  /** Optional second stick code for painting with a simulated 2-stick Kubelka-Munk mix. */
+  mixStickCode?: string;
+  /** Optional proportion of `mixStickCode` in (0..1) when painting a 2-stick mix. */
+  mixRatio?: number;
   brushRadiusPx: number;
   /** Pressure / blend strength in [0.1..1.0]. */
   strength: number;
@@ -80,6 +90,119 @@ export interface TouchUpHistoryEntry {
   after: SurfacePatchSlice;
 }
 
+export const COW_TILE_SIZE = 64;
+
+/**
+ * Tile-based Copy-on-Write surface snapshot used during live manual touch-up drags.
+ * Captures untouched 64×64 tiles on demand (~120 KB each) instead of cloning the entire
+ * multi-hundred-megabyte working surface on every `pointerDown`.
+ */
+export interface TiledCowSurfaceSnapshot {
+  width: number;
+  height: number;
+  tilesX: number;
+  tiles: Map<number, SurfacePatchSlice>;
+}
+
+export function createTiledCowSnapshot(width: number, height: number): TiledCowSurfaceSnapshot {
+  return {
+    width,
+    height,
+    tilesX: Math.max(1, Math.ceil(width / COW_TILE_SIZE)),
+    tiles: new Map(),
+  };
+}
+
+/** Snapshot any 64×64 tiles overlapping `rect` that have not yet been captured during this stroke. */
+export function captureCowTilesForRect(
+  snapshot: TiledCowSurfaceSnapshot,
+  surface: PastelWorkingSurface,
+  rect: DirtyRect
+): void {
+  if (surface.width <= 0 || surface.height <= 0) return;
+  const x0 = clamp(Math.floor(rect.x0), 0, surface.width - 1);
+  const y0 = clamp(Math.floor(rect.y0), 0, surface.height - 1);
+  const x1 = clamp(Math.ceil(rect.x1), x0, surface.width - 1);
+  const y1 = clamp(Math.ceil(rect.y1), y0, surface.height - 1);
+
+  const tx0 = Math.floor(x0 / COW_TILE_SIZE);
+  const ty0 = Math.floor(y0 / COW_TILE_SIZE);
+  const tx1 = Math.floor(x1 / COW_TILE_SIZE);
+  const ty1 = Math.floor(y1 / COW_TILE_SIZE);
+
+  for (let ty = ty0; ty <= ty1; ty++) {
+    const py0 = ty * COW_TILE_SIZE;
+    const py1 = Math.min(surface.height - 1, py0 + COW_TILE_SIZE - 1);
+    const tileRow = ty * snapshot.tilesX;
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const key = tileRow + tx;
+      if (snapshot.tiles.has(key)) continue;
+      const px0 = tx * COW_TILE_SIZE;
+      const px1 = Math.min(surface.width - 1, px0 + COW_TILE_SIZE - 1);
+      snapshot.tiles.set(
+        key,
+        captureSurfacePatch(surface, { x0: px0, y0: py0, x1: px1, y1: py1 })
+      );
+    }
+  }
+}
+
+/**
+ * Assemble an exact pre-stroke `SurfacePatchSlice` over `rect` from captured COW tiles,
+ * reading any untouched sub-pixels straight from `currentSurface`.
+ */
+export function buildBeforePatchFromCow(
+  snapshot: TiledCowSurfaceSnapshot,
+  currentSurface: PastelWorkingSurface,
+  rect: DirtyRect
+): SurfacePatchSlice {
+  const patch = captureSurfacePatch(currentSurface, rect);
+  const rx0 = patch.x0;
+  const ry0 = patch.y0;
+  const rx1 = rx0 + patch.w - 1;
+  const ry1 = ry0 + patch.h - 1;
+
+  const tx0 = Math.floor(rx0 / COW_TILE_SIZE);
+  const ty0 = Math.floor(ry0 / COW_TILE_SIZE);
+  const tx1 = Math.floor(rx1 / COW_TILE_SIZE);
+  const ty1 = Math.floor(ry1 / COW_TILE_SIZE);
+
+  for (let ty = ty0; ty <= ty1; ty++) {
+    const tileRow = ty * snapshot.tilesX;
+    for (let tx = tx0; tx <= tx1; tx++) {
+      const tile = snapshot.tiles.get(tileRow + tx);
+      if (!tile) continue;
+
+      const ox0 = Math.max(rx0, tile.x0);
+      const oy0 = Math.max(ry0, tile.y0);
+      const ox1 = Math.min(rx1, tile.x0 + tile.w - 1);
+      const oy1 = Math.min(ry1, tile.y0 + tile.h - 1);
+      const copyW = ox1 - ox0 + 1;
+      if (copyW <= 0 || oy1 < oy0) continue;
+
+      for (let gy = oy0; gy <= oy1; gy++) {
+        const srcStart = (gy - tile.y0) * tile.w + (ox0 - tile.x0);
+        const dstStart = (gy - ry0) * patch.w + (ox0 - rx0);
+        patch.dryDeposit.set(tile.dryDeposit.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.wetDeposit.set(tile.wetDeposit.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.waterMap.set(tile.waterMap.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.wetEdgeRing.set(tile.wetEdgeRing.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.impastoHeight.set(tile.impastoHeight.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.dryPigmentRgb.set(
+          tile.dryPigmentRgb.subarray(srcStart * 3, (srcStart + copyW) * 3),
+          dstStart * 3
+        );
+        patch.wetPigmentRgb.set(
+          tile.wetPigmentRgb.subarray(srcStart * 3, (srcStart + copyW) * 3),
+          dstStart * 3
+        );
+      }
+    }
+  }
+
+  return patch;
+}
+
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
 }
@@ -116,6 +239,7 @@ export function surfaceToResultView(
 ): PastelChalkResult {
   return {
     ...base,
+    compositedWith: undefined,
     dryPigmentRgb: surface.dryPigmentRgb,
     dryDeposit: surface.dryDeposit,
     wetPigmentRgb: surface.wetPigmentRgb,
@@ -180,10 +304,11 @@ export function captureSurfacePatch(
 export function restoreSurfacePatch(
   surface: PastelWorkingSurface,
   slice: SurfacePatchSlice
-): void {
+): DirtyRect {
   const { x0, y0, w, h } = slice;
+  const { width } = surface;
   for (let ly = 0; ly < h; ly++) {
-    const gStart = (y0 + ly) * surface.width + x0;
+    const gStart = (y0 + ly) * width + x0;
     const lStart = ly * w;
     surface.dryDeposit.set(slice.dryDeposit.subarray(lStart, lStart + w), gStart);
     surface.wetDeposit.set(slice.wetDeposit.subarray(lStart, lStart + w), gStart);
@@ -192,15 +317,44 @@ export function restoreSurfacePatch(
     surface.impastoHeight.set(slice.impastoHeight.subarray(lStart, lStart + w), gStart);
     surface.dryPigmentRgb.set(slice.dryPigmentRgb.subarray(lStart * 3, (lStart + w) * 3), gStart * 3);
     surface.wetPigmentRgb.set(slice.wetPigmentRgb.subarray(lStart * 3, (lStart + w) * 3), gStart * 3);
+
+    // Sync combined buffers strictly within the restored slice (avoids full-canvas scan on 4068px images)
+    for (let lx = 0; lx < w; lx++) {
+      const p = gStart + lx;
+      const j = p * 3;
+      const dDep = clamp(surface.dryDeposit[p], 0, 1);
+      const wDep = clamp(surface.wetDeposit[p], 0, 1);
+      surface.depositMap[p] = clamp(dDep + wDep * (1 - dDep), 0, 1);
+      if (wDep <= 0.001) {
+        surface.pigmentRgb[j] = surface.dryPigmentRgb[j];
+        surface.pigmentRgb[j + 1] = surface.dryPigmentRgb[j + 1];
+        surface.pigmentRgb[j + 2] = surface.dryPigmentRgb[j + 2];
+      } else if (dDep <= 0.001) {
+        surface.pigmentRgb[j] = surface.wetPigmentRgb[j];
+        surface.pigmentRgb[j + 1] = surface.wetPigmentRgb[j + 1];
+        surface.pigmentRgb[j + 2] = surface.wetPigmentRgb[j + 2];
+      } else {
+        const wVis = wDep * (1 - dDep);
+        const invSum = 1 / Math.max(1e-5, dDep + wVis);
+        surface.pigmentRgb[j] = clamp(
+          Math.round((surface.dryPigmentRgb[j] * dDep + surface.wetPigmentRgb[j] * wVis) * invSum),
+          0,
+          255
+        );
+        surface.pigmentRgb[j + 1] = clamp(
+          Math.round((surface.dryPigmentRgb[j + 1] * dDep + surface.wetPigmentRgb[j + 1] * wVis) * invSum),
+          0,
+          255
+        );
+        surface.pigmentRgb[j + 2] = clamp(
+          Math.round((surface.dryPigmentRgb[j + 2] * dDep + surface.wetPigmentRgb[j + 2] * wVis) * invSum),
+          0,
+          255
+        );
+      }
+    }
   }
-  syncCombinedPigmentBuffers(
-    surface.dryPigmentRgb,
-    surface.dryDeposit,
-    surface.wetPigmentRgb,
-    surface.wetDeposit,
-    surface.pigmentRgb,
-    surface.depositMap
-  );
+  return { x0, y0, x1: x0 + w - 1, y1: y0 + h - 1 };
 }
 
 /** Compute the padded dirty bounding box for a touch-up stroke. */
@@ -246,24 +400,81 @@ export function unionDirtyRects(a: DirtyRect | null, b: DirtyRect | null): Dirty
   };
 }
 
-/** Resolve dry RGB color for a manual paint stick (honoring `trueStickColor` & active calibration). */
-function resolvePaintStickRgb(
+interface ResolvedPaintBrushSpec {
+  r: number;
+  g: number;
+  b: number;
+  tintStrength: number;
+  scatterS: number;
+  precomputedK8?: PrecomputedStickK8;
+}
+
+/** Resolve dry RGB color, tint strength, scattering S, and precomputed K8 for a manual paint stick (or 2-stick K-M mix). */
+function resolvePaintStickSpec(
   stickCode: string | undefined,
+  mixStickCode: string | undefined,
+  mixRatio: number | undefined,
   params: PastelChalkParams
-): [number, number, number] {
+): ResolvedPaintBrushSpec {
   const def = (stickCode ? NEOCOLOR_II_BY_CODE.get(stickCode) : undefined) ?? NEOCOLOR_II_BY_CODE.get('140')!;
   const resolved = resolveStickCatalogEntry(def, params.calibratedPalette, 0);
-  if (params.trueStickColor) {
-    return [resolved.r, resolved.g, resolved.b];
+  const [r1, g1, b1] = params.trueStickColor
+    ? [resolved.r, resolved.g, resolved.b]
+    : tunePigmentRgb(
+        resolved.r,
+        resolved.g,
+        resolved.b,
+        params.medium,
+        params.vibrancy,
+        params.chalkiness
+      );
+  const s1 = computePastelScatteringScale(resolved.opacityFactor, params.medium, false);
+  const t1 = resolved.tintStrength;
+  const useSubtractive = params.subtractiveMixing !== false;
+
+  const rMix = clamp(mixRatio ?? 0, 0, 1);
+  if (mixStickCode && mixStickCode !== def.code && rMix > 0.01) {
+    const def2 = NEOCOLOR_II_BY_CODE.get(mixStickCode);
+    if (def2) {
+      const res2 = resolveStickCatalogEntry(def2, params.calibratedPalette, 0);
+      const [r2, g2, b2] = params.trueStickColor
+        ? [res2.r, res2.g, res2.b]
+        : tunePigmentRgb(
+            res2.r,
+            res2.g,
+            res2.b,
+            params.medium,
+            params.vibrancy,
+            params.chalkiness
+          );
+      const s2 = computePastelScatteringScale(res2.opacityFactor, params.medium, false);
+      const t2 = res2.tintStrength;
+      const [mr, mg, mb] = useSubtractive
+        ? mixRgbSubtractiveFast(r1, g1, b1, r2, g2, b2, rMix, t1, t2, s1, s2)
+        : [
+            clamp(Math.round(r1 * (1 - rMix) + r2 * rMix), 0, 255),
+            clamp(Math.round(g1 * (1 - rMix) + g2 * rMix), 0, 255),
+            clamp(Math.round(b1 * (1 - rMix) + b2 * rMix), 0, 255),
+          ];
+      return {
+        r: mr,
+        g: mg,
+        b: mb,
+        tintStrength: t1 * (1 - rMix) + t2 * rMix,
+        scatterS: s1 * (1 - rMix) + s2 * rMix,
+        precomputedK8: useSubtractive ? precomputeStickK8(mr, mg, mb) : undefined,
+      };
+    }
   }
-  return tunePigmentRgb(
-    resolved.r,
-    resolved.g,
-    resolved.b,
-    params.medium,
-    params.vibrancy,
-    params.chalkiness
-  );
+
+  return {
+    r: r1,
+    g: g1,
+    b: b1,
+    tintStrength: t1,
+    scatterS: s1,
+    precomputedK8: useSubtractive ? precomputeStickK8(r1, g1, b1) : undefined,
+  };
 }
 
 function applyPaintDab(
@@ -273,12 +484,11 @@ function applyPaintDab(
   dirX: number,
   dirY: number,
   radius: number,
-  pr: number,
-  pg: number,
-  pb: number,
+  brush: ResolvedPaintBrushSpec,
   strength: number,
   params: PastelChalkParams
 ): void {
+  const { r: pr, g: pg, b: pb, tintStrength: brushTint, scatterS: brushS } = brush;
   const { width, height, paperHeight, dryPigmentRgb, dryDeposit, impastoHeight } = surface;
   const r = Math.max(1.2, radius);
   const x0 = clamp(Math.floor(cx - r - 1), 0, width - 1);
@@ -286,6 +496,8 @@ function applyPaintDab(
   const y0 = clamp(Math.floor(cy - r - 1), 0, height - 1);
   const y1 = clamp(Math.ceil(cy + r + 1), 0, height - 1);
 
+  const useSubtractive = params.subtractiveMixing !== false;
+  const baseS = computePastelScatteringScale(0.78, params.medium, false);
   const toothStrength = clamp(params.toothStrength, 0, 1);
   const isOil = params.medium === 'oil-pastel';
   const isNeocolor = params.medium === 'neocolor-ii';
@@ -334,12 +546,44 @@ function applyPaintDab(
           : clamp(1 - toothStrength * (1 - packFactor * strength * strength) * (1 - accept), 0, 1);
 
       const prevDep = dryDeposit[p];
-      const blend = prevDep < 0.02 ? 1.0 : cov;
-      const invB = 1 - blend;
       const j = p * 3;
-      dryPigmentRgb[j] = clamp(Math.round(dryPigmentRgb[j] * invB + pr * blend), 0, 255);
-      dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentRgb[j + 1] * invB + pg * blend), 0, 255);
-      dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentRgb[j + 2] * invB + pb * blend), 0, 255);
+      if (prevDep < 0.02) {
+        dryPigmentRgb[j] = clamp(Math.round(pr), 0, 255);
+        dryPigmentRgb[j + 1] = clamp(Math.round(pg), 0, 255);
+        dryPigmentRgb[j + 2] = clamp(Math.round(pb), 0, 255);
+      } else if (useSubtractive) {
+        const [mr, mg, mb] = brush.precomputedK8
+          ? mixRgbWithPrecomputedStickK8(
+              dryPigmentRgb[j],
+              dryPigmentRgb[j + 1],
+              dryPigmentRgb[j + 2],
+              brush.precomputedK8,
+              cov,
+              1.0,
+              brushTint
+            )
+          : mixRgbSubtractiveFast(
+              dryPigmentRgb[j],
+              dryPigmentRgb[j + 1],
+              dryPigmentRgb[j + 2],
+              pr,
+              pg,
+              pb,
+              cov,
+              1.0,
+              brushTint,
+              baseS,
+              brushS
+            );
+        dryPigmentRgb[j] = mr;
+        dryPigmentRgb[j + 1] = mg;
+        dryPigmentRgb[j + 2] = mb;
+      } else {
+        const invB = 1 - cov;
+        dryPigmentRgb[j] = clamp(Math.round(dryPigmentRgb[j] * invB + pr * cov), 0, 255);
+        dryPigmentRgb[j + 1] = clamp(Math.round(dryPigmentRgb[j + 1] * invB + pg * cov), 0, 255);
+        dryPigmentRgb[j + 2] = clamp(Math.round(dryPigmentRgb[j + 2] * invB + pb * cov), 0, 255);
+      }
 
       dryDeposit[p] = Math.min(Math.max(prevDep, cap), prevDep + Math.max(0, cap - prevDep) * cov * 0.78);
       const ridgeGain = isOil ? 0.55 : isNeocolor ? 0.32 : 0.18;
@@ -355,7 +599,8 @@ function applySmudgeDab(
   dirX: number,
   dirY: number,
   radius: number,
-  strength: number
+  strength: number,
+  params: PastelChalkParams
 ): void {
   const { width, height, dryPigmentRgb, dryDeposit, impastoHeight } = surface;
   const r = Math.max(2, radius);
@@ -376,6 +621,8 @@ function applySmudgeDab(
     snapRgb.set(dryPigmentRgb.subarray(gStart * 3, (gStart + bw) * 3), lStart * 3);
   }
 
+  const useSubtractive = params.subtractiveMixing !== false;
+  const smudgeS = computePastelScatteringScale(0.78, params.medium, false);
   const invR = 1 / r;
   const pullDist = clamp(1.5 + strength * r * 0.42, 1.5, 10);
 
@@ -417,10 +664,29 @@ function applySmudgeDab(
       const curDep = dryDeposit[gp];
       const gj = gp * 3;
       const blend = curDep < 0.02 ? falloff * sDep : falloff;
-      const invB = 1 - blend;
-      dryPigmentRgb[gj] = clamp(Math.round(dryPigmentRgb[gj] * invB + sr * blend), 0, 255);
-      dryPigmentRgb[gj + 1] = clamp(Math.round(dryPigmentRgb[gj + 1] * invB + sg * blend), 0, 255);
-      dryPigmentRgb[gj + 2] = clamp(Math.round(dryPigmentRgb[gj + 2] * invB + sb * blend), 0, 255);
+      if (useSubtractive && curDep >= 0.02) {
+        const [mr, mg, mb] = mixRgbSubtractiveFast(
+          dryPigmentRgb[gj],
+          dryPigmentRgb[gj + 1],
+          dryPigmentRgb[gj + 2],
+          sr,
+          sg,
+          sb,
+          blend,
+          1.0,
+          1.0,
+          smudgeS,
+          smudgeS
+        );
+        dryPigmentRgb[gj] = mr;
+        dryPigmentRgb[gj + 1] = mg;
+        dryPigmentRgb[gj + 2] = mb;
+      } else {
+        const invB = 1 - blend;
+        dryPigmentRgb[gj] = clamp(Math.round(dryPigmentRgb[gj] * invB + sr * blend), 0, 255);
+        dryPigmentRgb[gj + 1] = clamp(Math.round(dryPigmentRgb[gj + 1] * invB + sg * blend), 0, 255);
+        dryPigmentRgb[gj + 2] = clamp(Math.round(dryPigmentRgb[gj + 2] * invB + sb * blend), 0, 255);
+      }
       dryDeposit[gp] = clamp(curDep * (1 - falloff * 0.35) + sDep * (falloff * 0.35), 0, 1);
       impastoHeight[gp] *= 1 - falloff * 0.32;
     }
@@ -438,6 +704,8 @@ export function applyTouchUpSegment(
   tool: PastelTouchUpTool,
   opts: {
     stickCode?: string;
+    mixStickCode?: string;
+    mixRatio?: number;
     brushRadiusPx: number;
     strength: number;
     waterLoad: number;
@@ -466,7 +734,7 @@ export function applyTouchUpSegment(
   )!;
 
   if (tool === 'paint') {
-    const [pr, pg, pb] = resolvePaintStickRgb(opts.stickCode, params);
+    const brush = resolvePaintStickSpec(opts.stickCode, opts.mixStickCode, opts.mixRatio, params);
     for (let s = 0; s <= steps; s++) {
       const t = steps === 0 ? 1 : s / steps;
       const x = from.x + dx * t;
@@ -479,9 +747,7 @@ export function applyTouchUpSegment(
         dirX,
         dirY,
         radius,
-        pr,
-        pg,
-        pb,
+        brush,
         clamp(opts.strength * pWeight, 0.15, 1),
         params
       );
@@ -489,11 +755,13 @@ export function applyTouchUpSegment(
   } else if (tool === 'smudge') {
     for (let s = 0; s <= steps; s++) {
       const t = steps === 0 ? 1 : s / steps;
-      applySmudgeDab(surface, from.x + dx * t, from.y + dy * t, dirX, dirY, radius, opts.strength);
+      applySmudgeDab(surface, from.x + dx * t, from.y + dy * t, dirX, dirY, radius, opts.strength, params);
     }
   } else {
-    // Wet Brush: deposit water into `waterMap` along the brush stroke, then run local dissolution/pooling physics
-    const impulseWater = new Float32Array(width * height);
+    // Wet Brush: deposit water into `waterMap` along the brush stroke using a rect-local impulse buffer
+    const bw = rect.x1 - rect.x0 + 1;
+    const bh = rect.y1 - rect.y0 + 1;
+    const impulseLocal = new Float32Array(bw * bh);
     const load = clamp(opts.waterLoad, 0.1, 1.0);
     const strength = clamp(opts.strength, 0.15, 1.0);
     const invR = 1 / radius;
@@ -502,20 +770,22 @@ export function applyTouchUpSegment(
       const t = steps === 0 ? 1 : s / steps;
       const cx = from.x + dx * t;
       const cy = from.y + dy * t;
-      const x0 = clamp(Math.floor(cx - radius), 0, width - 1);
-      const x1 = clamp(Math.ceil(cx + radius), 0, width - 1);
-      const y0 = clamp(Math.floor(cy - radius), 0, height - 1);
-      const y1 = clamp(Math.ceil(cy + radius), 0, height - 1);
+      const x0 = clamp(Math.floor(cx - radius), rect.x0, rect.x1);
+      const x1 = clamp(Math.ceil(cx + radius), rect.x0, rect.x1);
+      const y0 = clamp(Math.floor(cy - radius), rect.y0, rect.y1);
+      const y1 = clamp(Math.ceil(cy + radius), rect.y0, rect.y1);
       for (let y = y0; y <= y1; y++) {
         const wy = y - cy;
         const row = y * width;
+        const lRow = (y - rect.y0) * bw;
         for (let x = x0; x <= x1; x++) {
           const wx = x - cx;
           const d = Math.hypot(wx, wy) * invR;
           if (d >= 1.0) continue;
           const fall = smoothstep(1.0, 0.2, d) * strength * (0.45 + 0.55 * load);
+          const lp = lRow + (x - rect.x0);
+          if (fall > impulseLocal[lp]) impulseLocal[lp] = fall;
           const p = row + x;
-          if (fall > impulseWater[p]) impulseWater[p] = fall;
           if (fall > surface.waterMap[p]) surface.waterMap[p] = clamp(Math.max(surface.waterMap[p], fall), 0, 1);
         }
       }
@@ -535,7 +805,8 @@ export function applyTouchUpSegment(
       medium: params.medium,
       waterLoad: load,
       bounds: rect,
-      impulseWater,
+      impulseLocal,
+      subtractiveMixing: params.subtractiveMixing !== false,
     });
   }
 
