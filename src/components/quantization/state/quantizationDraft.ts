@@ -22,6 +22,10 @@ import {
   type RainbowRoll,
 } from '../../../lib/rainbowRoll';
 import {
+  clampKeyBlockLineWidth,
+  DEFAULT_KEY_BLOCK_LINE_WIDTH_PX,
+} from '../../../lib/keyBlock';
+import {
   DEFAULT_STUDIO_SETTINGS,
   studioSettingsReducer,
   type StudioSettings,
@@ -44,6 +48,7 @@ export interface QuantizationStudioDraft {
   inspectorTab: InspectorTab;
   canvasViewMode: CanvasViewMode;
   splitCompareBase: SplitCompareBase;
+  keyBlockLineWidth: number;
   currentStep: number;
   showChangedOverlay: boolean;
   showEditedOverlay: boolean;
@@ -183,6 +188,7 @@ export function validateQuantizationDraft(raw: unknown): QuantizationStudioDraft
   const canvasViewMode: CanvasViewMode =
     obj.canvasViewMode === 'source' ||
     obj.canvasViewMode === 'output' ||
+    obj.canvasViewMode === 'key-block' ||
     obj.canvasViewMode === 'split'
       ? obj.canvasViewMode
       : 'output';
@@ -190,6 +196,10 @@ export function validateQuantizationDraft(raw: unknown): QuantizationStudioDraft
     obj.splitCompareBase === 'source' || obj.splitCompareBase === 'raw'
       ? obj.splitCompareBase
       : 'source';
+  const keyBlockLineWidth =
+    typeof obj.keyBlockLineWidth === 'number' && Number.isFinite(obj.keyBlockLineWidth)
+      ? clampKeyBlockLineWidth(obj.keyBlockLineWidth)
+      : DEFAULT_KEY_BLOCK_LINE_WIDTH_PX;
   const currentStep = Math.round(
     clampNum(obj.currentStep, 1, settings.paletteSize, settings.paletteSize)
   );
@@ -214,6 +224,7 @@ export function validateQuantizationDraft(raw: unknown): QuantizationStudioDraft
     inspectorTab,
     canvasViewMode,
     splitCompareBase,
+    keyBlockLineWidth,
     currentStep,
     showChangedOverlay,
     showEditedOverlay,

@@ -225,6 +225,7 @@ describe('validateQuantizationDraft', () => {
       inspectorTab: 'layers',
       canvasViewMode: 'split',
       splitCompareBase: 'raw',
+      keyBlockLineWidth: 4.5,
       currentStep: 4,
       showChangedOverlay: true,
       showEditedOverlay: true,
@@ -263,6 +264,7 @@ describe('validateQuantizationDraft', () => {
     expect(draft?.inspectorTab).toBe('layers');
     expect(draft?.canvasViewMode).toBe('split');
     expect(draft?.splitCompareBase).toBe('raw');
+    expect(draft?.keyBlockLineWidth).toBe(4.5);
     expect(draft?.currentStep).toBe(4);
     expect(draft?.showChangedOverlay).toBe(true);
     expect(draft?.showEditedOverlay).toBe(true);
@@ -274,9 +276,13 @@ describe('validateQuantizationDraft', () => {
 
     const clamped = validateQuantizationDraft({
       snapshot: { settings: { paletteSize: 4 } },
+      canvasViewMode: 'key-block',
+      keyBlockLineWidth: 50,
       currentStep: 99,
       studioMode: 'unknown',
     });
+    expect(clamped?.canvasViewMode).toBe('key-block');
+    expect(clamped?.keyBlockLineWidth).toBe(12);
     expect(clamped?.currentStep).toBe(4);
     expect(clamped?.studioMode).toBe('simple');
   });

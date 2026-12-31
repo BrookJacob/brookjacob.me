@@ -12,7 +12,7 @@ export type PaintTool = 'none' | 'brush' | 'fill' | 'lasso' | 'carve' | 'sample'
 
 export type CarveMode = 'region' | 'brush' | 'lasso';
 
-export type CanvasViewMode = 'source' | 'output' | 'split';
+export type CanvasViewMode = 'source' | 'output' | 'key-block' | 'split';
 
 export type SplitCompareBase = 'source' | 'raw';
 
