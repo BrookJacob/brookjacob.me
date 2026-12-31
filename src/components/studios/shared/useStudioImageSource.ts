@@ -52,6 +52,8 @@ export interface UseStudioImageSourceParams {
   initialImageSrc?: string;
   /** Optional IndexedDB draft key (e.g. `'rgb-dot-matrix'`) to persist uploaded photos and preset choice. */
   draftStorageKey?: string;
+  /** Defer initial IndexedDB/preset restore (e.g. while an incoming `?handoff=1` payload is being loaded). */
+  deferInitialLoad?: boolean;
   sourceCanvasRef: RefObject<HTMLCanvasElement | null>;
   maxDimension: number;
   /** Non-destructive source transforms applied before studio processing. */
@@ -75,6 +77,7 @@ function isBuiltInPreset(value: string): value is StudioPresetId {
 export const useStudioImageSource = ({
   initialImageSrc,
   draftStorageKey,
+  deferInitialLoad = false,
   sourceCanvasRef,
   maxDimension,
   transforms = DEFAULT_IMAGE_TRANSFORMS,
@@ -311,6 +314,8 @@ export const useStudioImageSource = ({
   );
 
   useEffect(() => {
+    if (deferInitialLoad) return;
+    if (loadSeqRef.current > 0 && !initialImageSrc) return;
     const seq = ++loadSeqRef.current;
     if (initialImageSrc) {
       loadImageFromUrl(initialImageSrc, seq, transformsRef.current);
@@ -349,7 +354,7 @@ export const useStudioImageSource = ({
     return () => {
       cancelled = true;
     };
-  }, [initialImageSrc, draftStorageKey, loadImageFromUrl, loadBlobIntoCanvas, drawPreset]);
+  }, [deferInitialLoad, initialImageSrc, draftStorageKey, loadImageFromUrl, loadBlobIntoCanvas, drawPreset]);
 
   // Re-draw when maxDimension changes (debounced for slider drags)
   useEffect(() => {
@@ -372,13 +377,15 @@ export const useStudioImageSource = ({
   }, [transforms, getRawSource, renderRawToCanvas]);
 
   const handleFile = useCallback(
-    (file: File) => {
+    (file: File, options?: { notifySourceReplaced?: boolean }) => {
       const seq = ++loadSeqRef.current;
       const fileName = file.name || 'pasted-image';
       setSelectedPreset('custom');
       setSourceFilenameStem(getFilenameStem(fileName));
       setLoadError(null);
-      onSourceReplacedRef.current?.();
+      if (options?.notifySourceReplaced !== false) {
+        onSourceReplacedRef.current?.();
+      }
       onLoadStartRef.current?.();
 
       loadBlobIntoCanvas(file, {
