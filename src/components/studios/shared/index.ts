@@ -29,6 +29,7 @@ export * from './useStudioImageSource';
 export * from './useSnapshotHistory';
 export * from './useDraftPersistence';
 export * from './studioPhotoDraftDb';
+export * from './useStudioPreviewCache';
 export * from './settingsIO';
 export * from './downloadUtils';
 export * from './GooglePhotosOwnerBar';
