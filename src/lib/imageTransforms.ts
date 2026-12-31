@@ -3,10 +3,12 @@
  *
  * Supports interactive cropping (freeform + aspect-locked), 90° quarter-turns,
  * horizontal/vertical flipping, fine straightening with automatic zoom-to-fill
- * (zero empty corners), and pixel-accurate brightness/contrast/saturation.
+ * (zero empty corners), edge-preserving single-image HDR tone mapping
+ * (HDR detail, Shadows, Highlights), and pixel-accurate brightness/contrast/saturation.
  *
- * Shared by Quantization Studio and RGB Dot Matrix Studio.
+ * Shared across all interactive studios.
  */
+import { boxBlurFloat } from './dspUtils';
 
 export type QuarterTurn = 0 | 90 | 180 | 270;
 
@@ -34,6 +36,12 @@ export interface ImageTransforms {
   contrast: number;
   /** Saturation adjustment in [-100..100], 0 = neutral */
   saturation: number;
+  /** Single-image HDR local tone mapping & micro-contrast strength in [0..100], 0 = off */
+  hdr: number;
+  /** Shadow recovery / deepening in [-100..100], 0 = neutral (+ lifts darks, - deepens) */
+  shadows: number;
+  /** Highlight recovery / boost in [-100..100], 0 = neutral (- recovers brights, + boosts) */
+  highlights: number;
 }
 
 export type AspectRatioPresetId =
@@ -75,6 +83,9 @@ export const DEFAULT_IMAGE_TRANSFORMS: ImageTransforms = {
   brightness: 0,
   contrast: 0,
   saturation: 0,
+  hdr: 0,
+  shadows: 0,
+  highlights: 0,
 };
 
 export const ASPECT_RATIO_PRESETS: ReadonlyArray<AspectRatioPreset> = [
@@ -109,8 +120,17 @@ export function isDefaultCrop(crop: NormalizedCropRect): boolean {
   );
 }
 
+export function hasHdrAdjustments(t: ImageTransforms): boolean {
+  return t.hdr !== 0 || t.shadows !== 0 || t.highlights !== 0;
+}
+
 export function hasToneAdjustments(t: ImageTransforms): boolean {
-  return t.brightness !== 0 || t.contrast !== 0 || t.saturation !== 0;
+  return (
+    t.brightness !== 0 ||
+    t.contrast !== 0 ||
+    t.saturation !== 0 ||
+    hasHdrAdjustments(t)
+  );
 }
 
 export function isDefaultImageTransforms(t: ImageTransforms): boolean {
@@ -136,7 +156,10 @@ export function imageTransformsEqual(a: ImageTransforms, b: ImageTransforms): bo
     a.flipY === b.flipY &&
     a.brightness === b.brightness &&
     a.contrast === b.contrast &&
-    a.saturation === b.saturation
+    a.saturation === b.saturation &&
+    a.hdr === b.hdr &&
+    a.shadows === b.shadows &&
+    a.highlights === b.highlights
   );
 }
 
@@ -193,6 +216,8 @@ export function validateImageTransforms(raw: unknown): ImageTransforms {
 
   const clampTone = (v: unknown) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.round(clamp(v, -100, 100)) : 0;
+  const clampHdr = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.round(clamp(v, 0, 100)) : 0;
 
   return {
     crop,
@@ -203,6 +228,9 @@ export function validateImageTransforms(raw: unknown): ImageTransforms {
     brightness: clampTone(obj.brightness),
     contrast: clampTone(obj.contrast),
     saturation: clampTone(obj.saturation),
+    hdr: clampHdr(obj.hdr),
+    shadows: clampTone(obj.shadows),
+    highlights: clampTone(obj.highlights),
   };
 }
 
@@ -524,6 +552,146 @@ export function resizeCropRect(
 }
 
 /**
+ * Fast O(N) edge-preserving self-guided filter (He, Sun, Tang 2010) on a [0, 1] scalar field.
+ * Decomposes luminance into a smooth illumination base layer without high-contrast edge halos.
+ */
+function guidedFilterFloat(
+  src: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+  eps: number
+): Float32Array {
+  const n = src.length;
+  const meanI = boxBlurFloat(src, width, height, radius);
+  const ii = new Float32Array(n);
+  for (let k = 0; k < n; k++) ii[k] = src[k] * src[k];
+  const meanII = boxBlurFloat(ii, width, height, radius);
+
+  const a = new Float32Array(n);
+  const b = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    const m = meanI[k];
+    const variance = Math.max(0, meanII[k] - m * m);
+    const ak = variance / (variance + eps);
+    a[k] = ak;
+    b[k] = m - ak * m;
+  }
+
+  const meanA = boxBlurFloat(a, width, height, radius);
+  const meanB = boxBlurFloat(b, width, height, radius);
+  const out = new Float32Array(n);
+  for (let k = 0; k < n; k++) {
+    out[k] = clamp(meanA[k] * src[k] + meanB[k], 0, 1);
+  }
+  return out;
+}
+
+/**
+ * Halo-free edge-preserving single-image HDR local tone mapping + Shadows / Highlights pass.
+ * Mutates `data` in place; no-op when all three values are 0.
+ *
+ * - `hdr`        in [0..100]: boosts local micro-detail and compresses extreme shadows/highlights
+ * - `shadows`    in [-100..100]: positive lifts dark shadow regions; negative deepens shadows
+ * - `highlights` in [-100..100]: negative recovers bright highlights; positive boosts highlights
+ */
+export function applyHdrToneMapToRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  hdr: number,
+  shadows: number,
+  highlights: number
+): void {
+  if (width <= 0 || height <= 0) return;
+  const hdrAmt = clamp(hdr, 0, 100) / 100;
+  const shadAmt = clamp(shadows, -100, 100) / 100;
+  const highAmt = clamp(highlights, -100, 100) / 100;
+  if (hdrAmt === 0 && shadAmt === 0 && highAmt === 0) return;
+
+  const n = width * height;
+  if (data.length < n * 4) return;
+
+  // Step 1: Extract Rec. 709 normalized luminance in [0, 1]
+  const lum = new Float32Array(n);
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    lum[p] = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+  }
+
+  // Step 2: Edge-preserving guided filter splits luminance into regional illumination base + fine detail
+  const radius = Math.max(2, Math.min(64, Math.round(Math.min(width, height) * 0.045)));
+  const base = guidedFilterFloat(lum, width, height, radius, 0.03);
+
+  // Combine explicit shadow/highlight controls with gentle automatic dynamic-range recovery from HDR
+  const effShadow = clamp(shadAmt + hdrAmt * 0.45, -1, 1.35);
+  const effHighlight = clamp(highAmt - hdrAmt * 0.4, -1.35, 1);
+  const detailBoost = 1 + hdrAmt * 1.45;
+  const vibranceBoost = hdrAmt * 0.18;
+
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    const L = lum[p];
+    if (L <= 1e-4) continue; // Keep pure black clean and noise-free
+
+    const B = base[p];
+    const D = L - B;
+
+    // Smooth tonal masks anchored to regional base illumination so local texture inside shadows/highlights survives
+    const oneMinusB = 1 - B;
+    const wShadow = oneMinusB * oneMinusB;
+    const wHighlight = B * B;
+
+    let deltaShadow = 0;
+    if (effShadow > 0) {
+      deltaShadow = effShadow * 0.55 * wShadow * Math.pow(B, 0.45);
+    } else if (effShadow < 0) {
+      deltaShadow = effShadow * 0.55 * wShadow * B;
+    }
+
+    let deltaHighlight = 0;
+    if (effHighlight < 0) {
+      deltaHighlight = effHighlight * 0.55 * wHighlight * Math.pow(oneMinusB + 0.02, 0.42);
+    } else if (effHighlight > 0) {
+      deltaHighlight = effHighlight * 0.55 * wHighlight * oneMinusB;
+    }
+
+    const mappedBase = clamp(B + deltaShadow + deltaHighlight, 0, 1);
+
+    // Boost local micro-detail with soft rolloff near black/white to avoid clipping or shadow noise
+    const edgeGuard = 0.35 + 0.65 * Math.sin(mappedBase * Math.PI);
+    const effectiveDetailGain = 1 + (detailBoost - 1) * edgeGuard;
+    const targetL = clamp(mappedBase + D * effectiveDetailGain, 0, 1);
+
+    // Reconstruct hue-preserving RGB with gentle saturation guard on large luminance lifts
+    const r = data[i] / 255;
+    const g = data[i + 1] / 255;
+    const b = data[i + 2] / 255;
+    const ratio = targetL / L;
+    const deltaL = targetL - L;
+    const scaleMix = ratio > 1.8 ? 0.72 : 0.88;
+
+    let nr = r * ratio * scaleMix + (r + deltaL) * (1 - scaleMix);
+    let ng = g * ratio * scaleMix + (g + deltaL) * (1 - scaleMix);
+    let nb = b * ratio * scaleMix + (b + deltaL) * (1 - scaleMix);
+
+    // Subtle vibrance compensation for HDR tone-compression (protects already-vivid pixels)
+    if (vibranceBoost > 0) {
+      const cMax = Math.max(nr, ng, nb);
+      const cMin = Math.min(nr, ng, nb);
+      const sat = cMax > 1e-4 ? (cMax - cMin) / cMax : 0;
+      const vib = 1 + vibranceBoost * (1 - sat * 0.65);
+      const nl = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+      nr = nl + (nr - nl) * vib;
+      ng = nl + (ng - nl) * vib;
+      nb = nl + (nb - nl) * vib;
+    }
+
+    data[i] = nr <= 0 ? 0 : nr >= 1 ? 255 : Math.round(nr * 255);
+    data[i + 1] = ng <= 0 ? 0 : ng >= 1 ? 255 : Math.round(ng * 255);
+    data[i + 2] = nb <= 0 ? 0 : nb >= 1 ? 255 : Math.round(nb * 255);
+  }
+}
+
+/**
  * Pixel-accurate brightness, contrast, and Rec. 709 saturation pass on RGBA data.
  * Mutates `data` in place; no-op when all three values are 0.
  *
@@ -629,6 +797,16 @@ export function renderOrientedPreviewToCanvas(
 
   if (hasToneAdjustments(transforms)) {
     const imgData = ctx.getImageData(0, 0, preview.width, preview.height);
+    if (hasHdrAdjustments(transforms)) {
+      applyHdrToneMapToRgba(
+        imgData.data,
+        preview.width,
+        preview.height,
+        transforms.hdr,
+        transforms.shadows,
+        transforms.highlights
+      );
+    }
     applyToneAdjustmentsToRgba(
       imgData.data,
       transforms.brightness,
@@ -705,6 +883,16 @@ export function renderTransformedImageToCanvas(
 
   if (hasToneAdjustments(transforms)) {
     const imgData = ctx.getImageData(0, 0, dims.workingWidth, dims.workingHeight);
+    if (hasHdrAdjustments(transforms)) {
+      applyHdrToneMapToRgba(
+        imgData.data,
+        dims.workingWidth,
+        dims.workingHeight,
+        transforms.hdr,
+        transforms.shadows,
+        transforms.highlights
+      );
+    }
     applyToneAdjustmentsToRgba(
       imgData.data,
       transforms.brightness,
@@ -728,6 +916,15 @@ export function summarizeImageTransforms(t: ImageTransforms): string | null {
   if (t.flipX && t.flipY) parts.push('Flipped H/V');
   else if (t.flipX) parts.push('Flipped H');
   else if (t.flipY) parts.push('Flipped V');
-  if (hasToneAdjustments(t)) parts.push('Tone');
+  if (t.hdr > 0) parts.push('HDR');
+  if (
+    t.shadows !== 0 ||
+    t.highlights !== 0 ||
+    t.brightness !== 0 ||
+    t.contrast !== 0 ||
+    t.saturation !== 0
+  ) {
+    parts.push('Tone');
+  }
   return parts.length > 0 ? parts.join(' · ') : null;
 }

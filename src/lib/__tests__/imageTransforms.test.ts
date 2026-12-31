@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyHdrToneMapToRgba,
   applyToneAdjustmentsToRgba,
   clampCropRect,
   computeStraightenFillScale,
@@ -42,6 +43,9 @@ describe('imageTransforms', () => {
       brightness: 200,
       contrast: -150,
       saturation: 22.6,
+      hdr: 140,
+      shadows: 120,
+      highlights: -130,
     });
 
     expect(parsed.rotate90).toBe(270);
@@ -51,6 +55,9 @@ describe('imageTransforms', () => {
     expect(parsed.brightness).toBe(100);
     expect(parsed.contrast).toBe(-100);
     expect(parsed.saturation).toBe(23);
+    expect(parsed.hdr).toBe(100);
+    expect(parsed.shadows).toBe(100);
+    expect(parsed.highlights).toBe(-100);
     expect(parsed.crop.x).toBe(0);
     expect(parsed.crop.width).toBe(1);
     expect(parsed.crop.height).toBe(MIN_CROP_FRACTION);
@@ -193,6 +200,71 @@ describe('imageTransforms', () => {
     const flat = new Uint8ClampedArray([10, 200, 250, 255]);
     applyToneAdjustmentsToRgba(flat, 0, -100, 0);
     expect(Array.from(flat)).toEqual([128, 128, 128, 255]);
+  });
+
+  it('applies edge-preserving HDR, Shadows, and Highlights tone mapping cleanly', () => {
+    const w = 48;
+    const h = 32;
+    const makeTestPatch = () => {
+      const data = new Uint8ClampedArray(w * h * 4);
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          // Left third: dark shadow (36); middle third: midtone with fine stripes (128 ± 14); right third: bright highlight (224)
+          let v = 128;
+          if (x < w / 3) {
+            v = y === 0 && x === 0 ? 0 : 36;
+          } else if (x < (w * 2) / 3) {
+            v = 128 + ((x + y) % 2 === 0 ? 14 : -14);
+          } else {
+            v = 224;
+          }
+          data[i] = v;
+          data[i + 1] = v;
+          data[i + 2] = v;
+          data[i + 3] = 210;
+        }
+      }
+      return data;
+    };
+
+    const sampleLuma = (buf: Uint8ClampedArray, x: number, y: number) =>
+      buf[(y * w + x) * 4];
+
+    // Neutral (0, 0, 0) is a strict no-op
+    const neutral = makeTestPatch();
+    const beforeNeutral = new Uint8ClampedArray(neutral);
+    applyHdrToneMapToRgba(neutral, w, h, 0, 0, 0);
+    expect(Array.from(neutral)).toEqual(Array.from(beforeNeutral));
+
+    // Shadows +80 lifts dark shadow region significantly, leaves highlights nearly untouched, preserves pure black & alpha
+    const lifted = makeTestPatch();
+    applyHdrToneMapToRgba(lifted, w, h, 0, 80, 0);
+    expect(sampleLuma(lifted, 6, 16)).toBeGreaterThan(60);
+    expect(Math.abs(sampleLuma(lifted, w - 6, 16) - 224)).toBeLessThan(6);
+    expect(sampleLuma(lifted, 0, 0)).toBe(0);
+    expect(lifted[(16 * w + 6) * 4 + 3]).toBe(210);
+
+    // Highlights -80 pulls down bright highlights while leaving dark shadows nearly untouched
+    const recovered = makeTestPatch();
+    applyHdrToneMapToRgba(recovered, w, h, 0, 0, -80);
+    expect(sampleLuma(recovered, w - 6, 16)).toBeLessThan(195);
+    expect(Math.abs(sampleLuma(recovered, 6, 16) - 36)).toBeLessThan(6);
+
+    // HDR 80 boosts fine midtone detail contrast AND compresses shadow/highlight extremes
+    const hdrBuf = makeTestPatch();
+    applyHdrToneMapToRgba(hdrBuf, w, h, 80, 0, 0);
+    const midEven = sampleLuma(hdrBuf, Math.floor(w / 2), 16);
+    const midOdd = sampleLuma(hdrBuf, Math.floor(w / 2) + 1, 16);
+    expect(Math.abs(midEven - midOdd)).toBeGreaterThan(34); // original diff was 28
+    expect(sampleLuma(hdrBuf, 6, 16)).toBeGreaterThan(48);
+    expect(sampleLuma(hdrBuf, w - 6, 16)).toBeLessThan(214);
+
+    // Summary badge reports HDR separately and combined with Tone
+    expect(summarizeImageTransforms({ ...DEFAULT_IMAGE_TRANSFORMS, hdr: 45 })).toBe('HDR');
+    expect(
+      summarizeImageTransforms({ ...DEFAULT_IMAGE_TRANSFORMS, hdr: 45, shadows: 30 })
+    ).toBe('HDR · Tone');
   });
 
   it('clamps degenerate crop rects safely', () => {
