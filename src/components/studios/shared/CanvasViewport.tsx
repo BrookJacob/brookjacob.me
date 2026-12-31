@@ -87,7 +87,6 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const [isSpaceHeld, setIsSpaceHeld] = useState<boolean>(false);
   const [isAltHeld, setIsAltHeld] = useState<boolean>(false);
   const [isPanning, setIsPanning] = useState<boolean>(false);
-  const [hoverClient, setHoverClient] = useState<{ x: number; y: number } | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 600,
     height: 400,
@@ -99,6 +98,21 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
   const stageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const brushCursorElRef = useRef<HTMLDivElement>(null);
+  const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
+  const transformSyncTimerRef = useRef<number | null>(null);
+  const brushCursorRef = useRef(brushCursor);
+  brushCursorRef.current = brushCursor;
+  const imageWidthRef = useRef(imageWidth);
+  imageWidthRef.current = imageWidth;
+  const baseCssWidthRef = useRef(baseCssSize.width);
+  baseCssWidthRef.current = baseCssSize.width;
+  const isPanningRef = useRef(isPanning);
+  isPanningRef.current = isPanning;
+  const pixelatedZoomRef = useRef(pixelatedZoom);
+  pixelatedZoomRef.current = pixelatedZoom;
+  const pixelatedThresholdRef = useRef(pixelatedThreshold);
+  pixelatedThresholdRef.current = pixelatedThreshold;
 
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
@@ -236,18 +250,85 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const gestureStartZoomRef = useRef<number>(1);
 
-  const applyTransform = useCallback((nextZoom: number, nextPanX: number, nextPanY: number) => {
-    const clampedZ = clampZoom(nextZoom);
-    const stage = stageRef.current;
-    const sw = stage?.clientWidth ?? 600;
-    const sh = stage?.clientHeight ?? 400;
-    const clampedP = clampPan(nextPanX, nextPanY, clampedZ, sw, sh);
-    zoomRef.current = clampedZ;
-    panRef.current = { x: clampedP.panX, y: clampedP.panY };
-    setZoom(clampedZ);
-    setPan({ x: clampedP.panX, y: clampedP.panY });
-    onZoomChangeRef.current?.(clampedZ);
+  const syncBrushCursorDom = useCallback(() => {
+    const el = brushCursorElRef.current;
+    if (!el) return;
+    const bc = brushCursorRef.current;
+    const pos = hoverPosRef.current;
+    if (!bc?.visible || !pos || isSpaceHeldRef.current || isPanningRef.current) {
+      el.style.display = 'none';
+      return;
+    }
+    const imgW = imageWidthRef.current;
+    const baseW = contentRef.current?.offsetWidth || baseCssWidthRef.current;
+    const dia =
+      imgW > 0 && baseW > 0
+        ? Math.max(4, (bc.diameterPx / imgW) * baseW * zoomRef.current)
+        : 0;
+    if (dia <= 0) {
+      el.style.display = 'none';
+      return;
+    }
+    el.style.display = 'block';
+    el.style.width = `${dia}px`;
+    el.style.height = `${dia}px`;
+    el.style.borderColor = bc.colorHex;
+    el.style.transform = `translate3d(${pos.x}px, ${pos.y}px, 0) translate(-50%, -50%)`;
   }, []);
+
+  useEffect(() => {
+    syncBrushCursorDom();
+  }, [brushCursor, imageWidth, baseCssSize.width, isSpaceHeld, isPanning, zoom, syncBrushCursorDom]);
+
+  useEffect(() => {
+    return () => {
+      if (transformSyncTimerRef.current !== null) {
+        window.clearTimeout(transformSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const commitTransformState = useCallback(() => {
+    if (transformSyncTimerRef.current !== null) {
+      window.clearTimeout(transformSyncTimerRef.current);
+      transformSyncTimerRef.current = null;
+    }
+    const z = zoomRef.current;
+    const p = panRef.current;
+    setZoom(z);
+    setPan({ x: p.x, y: p.y });
+    onZoomChangeRef.current?.(z);
+  }, []);
+
+  const applyTransform = useCallback(
+    (nextZoom: number, nextPanX: number, nextPanY: number, immediate = true) => {
+      const clampedZ = clampZoom(nextZoom);
+      const stage = stageRef.current;
+      const sw = stage?.clientWidth ?? 600;
+      const sh = stage?.clientHeight ?? 400;
+      const clampedP = clampPan(nextPanX, nextPanY, clampedZ, sw, sh);
+      zoomRef.current = clampedZ;
+      panRef.current = { x: clampedP.panX, y: clampedP.panY };
+
+      // Mutate GPU transform directly on the DOM node so 60-120Hz wheel/pan gestures don't thrash React
+      const content = contentRef.current;
+      if (content) {
+        content.style.transform = `translate(${clampedP.panX}px, ${clampedP.panY}px) scale(${clampedZ})`;
+        content.style.imageRendering =
+          pixelatedZoomRef.current && clampedZ >= pixelatedThresholdRef.current
+            ? 'pixelated'
+            : 'auto';
+      }
+      syncBrushCursorDom();
+
+      if (immediate) {
+        commitTransformState();
+      } else if (transformSyncTimerRef.current === null) {
+        transformSyncTimerRef.current = window.setTimeout(commitTransformState, 50);
+      }
+    },
+    [commitTransformState, syncBrushCursorDom]
+  );
 
   const handleZoomIn = useCallback(() => {
     const cur = zoomRef.current;
@@ -306,7 +387,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
       const nextPanX = next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio;
       const nextPanY = next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio;
-      applyTransform(next, nextPanX, nextPanY);
+      applyTransform(next, nextPanX, nextPanY, false);
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -380,7 +461,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           const ratio = next / cur;
           const nextPanX = next <= 1 ? 0 : fx1 - (fx0 - panRef.current.x) * ratio;
           const nextPanY = next <= 1 ? 0 : fy1 - (fy0 - panRef.current.y) * ratio;
-          applyTransform(next, nextPanX, nextPanY);
+          applyTransform(next, nextPanX, nextPanY, false);
         }
 
         pinchRef.current.lastDist = dist;
@@ -391,6 +472,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
     const onTouchEnd = (e: TouchEvent) => {
       if (e.touches.length < 2) {
+        if (pinchRef.current.active) commitTransformState();
         pinchRef.current.active = false;
         pinchRef.current.lastDist = 0;
       }
@@ -416,11 +498,13 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       applyTransform(
         next,
         next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio,
-        next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio
+        next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio,
+        false
       );
     };
     const onGestureEnd = (e: Event) => {
       e.preventDefault();
+      commitTransformState();
     };
 
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -442,7 +526,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       el.removeEventListener('gesturechange', onGestureChange);
       el.removeEventListener('gestureend', onGestureEnd);
     };
-  }, [applyTransform]);
+  }, [applyTransform, commitTransformState]);
 
   const resolveCoord = useCallback(
     (clientX: number, clientY: number): ImageCoord => {
@@ -531,9 +615,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     if (pinchRef.current.active) return;
 
     const stage = stageRef.current;
-    if (stage) {
+    if (stage && brushCursorRef.current?.visible) {
       const rect = stage.getBoundingClientRect();
-      setHoverClient({ x: e.clientX - rect.left, y: e.clientY - rect.top });
+      hoverPosRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      syncBrushCursorDom();
     }
 
     if (panDragRef.current.active && panDragRef.current.pointerId === e.pointerId) {
@@ -543,7 +628,8 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       applyTransform(
         zoomRef.current,
         panDragRef.current.originPanX + dx,
-        panDragRef.current.originPanY + dy
+        panDragRef.current.originPanY + dy,
+        false
       );
       return;
     }
@@ -567,7 +653,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const handlePointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (panDragRef.current.active && panDragRef.current.pointerId === e.pointerId) {
       panDragRef.current.active = false;
+      isPanningRef.current = false;
       setIsPanning(false);
+      commitTransformState();
+      syncBrushCursorDom();
       return;
     }
     if (isToolInteractive && onToolPointerUp) {
@@ -578,18 +667,16 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const handlePointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (panDragRef.current.active) {
       panDragRef.current.active = false;
+      isPanningRef.current = false;
       setIsPanning(false);
+      commitTransformState();
+      syncBrushCursorDom();
       return;
     }
     if (onToolPointerCancel) {
       onToolPointerCancel(e);
     }
   };
-
-  const brushScreenDiameter =
-    brushCursor && imageWidth > 0 && baseCssSize.width > 0
-      ? Math.max(4, (brushCursor.diameterPx / imageWidth) * baseCssSize.width * zoom)
-      : 0;
 
   const cursorClass = isPanning
     ? 'cursor-grabbing'
@@ -676,7 +763,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerCancel}
-        onPointerLeave={() => setHoverClient(null)}
+        onPointerLeave={() => {
+          hoverPosRef.current = null;
+          syncBrushCursorDom();
+        }}
         style={{ touchAction: 'none' }}
         className={`relative w-full max-w-full overflow-hidden flex items-center justify-center min-w-0 select-none ${
           fitToStage
@@ -700,20 +790,17 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           {children}
         </div>
 
-        {brushCursor?.visible && hoverClient && !isSpaceHeld && !isPanning && (
-          <div
-            aria-hidden="true"
-            style={{
-              width: `${brushScreenDiameter}px`,
-              height: `${brushScreenDiameter}px`,
-              left: `${hoverClient.x}px`,
-              top: `${hoverClient.y}px`,
-              transform: 'translate(-50%, -50%)',
-              borderColor: brushCursor.colorHex,
-            }}
-            className="pointer-events-none absolute z-30 rounded-full border-2 shadow-[0_0_0_1px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.65)]"
-          />
-        )}
+        <div
+          ref={brushCursorElRef}
+          aria-hidden="true"
+          style={{
+            display: 'none',
+            left: 0,
+            top: 0,
+            willChange: 'transform',
+          }}
+          className="pointer-events-none absolute z-30 rounded-full border-2 shadow-[0_0_0_1px_rgba(0,0,0,0.65),inset_0_0_0_1px_rgba(255,255,255,0.65)]"
+        />
       </div>
     </div>
   );
