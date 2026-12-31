@@ -48,6 +48,8 @@ export interface StudioTransferTileTabProps {
   defaultWidthIn?: number;
   defaultMirrored?: boolean;
   defaultRenderMode?: TransferRenderMode;
+  /** When set, locks the transfer render mode (e.g. 'full-tone' for pre-rendered key-block line art) */
+  lockRenderMode?: TransferRenderMode;
   hasLabelMap?: boolean;
   /** Lazily extracts RGBA (+ optional label map) when the user clicks export */
   resolveSource: () => Promise<TransferTileSource | null> | TransferTileSource | null;
@@ -63,6 +65,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
   defaultWidthIn = 10,
   defaultMirrored = true,
   defaultRenderMode = 'carving-outlines',
+  lockRenderMode,
   hasLabelMap = false,
   resolveSource,
   onNotify,
@@ -76,7 +79,10 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
   const [orientation, setOrientation] = useState<SheetOrientation>('auto');
   const [overlapMm, setOverlapMm] = useState<number>(DEFAULT_BLOCK_TRANSFER_CONFIG.overlapMm);
   const [mirrorHorizontal, setMirrorHorizontal] = useState<boolean>(defaultMirrored);
-  const [renderMode, setRenderMode] = useState<TransferRenderMode>(defaultRenderMode);
+  const [renderMode, setRenderMode] = useState<TransferRenderMode>(
+    lockRenderMode ?? defaultRenderMode
+  );
+  const effectiveRenderMode = lockRenderMode ?? renderMode;
   const [hatchCarvedAreas, setHatchCarvedAreas] = useState<boolean>(true);
   const [jigMode, setJigMode] = useState<RegistrationJigMode>('kento');
   const [includeOverviewPage, setIncludeOverviewPage] = useState<boolean>(true);
@@ -92,7 +98,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
       orientation,
       overlapMm,
       mirrorHorizontal,
-      renderMode,
+      renderMode: effectiveRenderMode,
       hatchCarvedAreas,
       jigMode,
       includeOverviewPage,
@@ -105,7 +111,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
       orientation,
       overlapMm,
       mirrorHorizontal,
-      renderMode,
+      effectiveRenderMode,
       hatchCarvedAreas,
       jigMode,
       includeOverviewPage,
@@ -143,7 +149,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
         sourceRgba: src.rgba,
         width: src.width,
         height: src.height,
-        mode: renderMode,
+        mode: effectiveRenderMode,
         mirrorHorizontal,
         edgeThreshold: cfg.edgeThreshold,
         hatchCarvedAreas,
@@ -183,7 +189,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
         sourceRgba: src.rgba,
         width: src.width,
         height: src.height,
-        mode: renderMode,
+        mode: effectiveRenderMode,
         mirrorHorizontal,
         edgeThreshold: cfg.edgeThreshold,
         hatchCarvedAreas,
@@ -294,20 +300,22 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
             <option value="landscape">Landscape</option>
           </select>
         </label>
-        <label className="space-y-1">
-          <span className="font-medium">Transfer Style</span>
-          <select
-            value={renderMode}
-            onChange={(e) => setRenderMode(e.target.value as TransferRenderMode)}
-            className={STUDIO_SELECT_CLS}
-          >
-            <option value="carving-outlines">
-              Carving Outlines {hasLabelMap ? '(Exact Pass)' : '(Edges)'}
-            </option>
-            <option value="ghost-trace">Ghost Trace Underlay</option>
-            <option value="full-tone">Solid / Full-Tone</option>
-          </select>
-        </label>
+        {!lockRenderMode && (
+          <label className="space-y-1">
+            <span className="font-medium">Transfer Style</span>
+            <select
+              value={renderMode}
+              onChange={(e) => setRenderMode(e.target.value as TransferRenderMode)}
+              className={STUDIO_SELECT_CLS}
+            >
+              <option value="carving-outlines">
+                Carving Outlines {hasLabelMap ? '(Exact Pass)' : '(Edges)'}
+              </option>
+              <option value="ghost-trace">Ghost Trace Underlay</option>
+              <option value="full-tone">Solid / Full-Tone</option>
+            </select>
+          </label>
+        )}
         <label className="space-y-1">
           <span className="font-medium">Registration Jig</span>
           <select
@@ -352,7 +360,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
           />
           <span>Overview + 100 mm ruler</span>
         </label>
-        {renderMode === 'carving-outlines' && (
+        {effectiveRenderMode === 'carving-outlines' && (
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"

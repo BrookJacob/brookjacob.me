@@ -5,22 +5,59 @@
  * tabs: Image (PNG), Palette (JSON / GPL / upload), Carving Script (preview,
  * copy, download .txt), and Settings (export / import JSON).
  */
-import { useMemo, type FC } from 'react';
+import { useEffect, useMemo, useState, type FC } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tabs from '@radix-ui/react-tabs';
+import {
+  keyBlockLineWidthMm,
+  MAX_KEY_BLOCK_LINE_WIDTH_PX,
+  MIN_KEY_BLOCK_LINE_WIDTH_PX,
+  renderKeyBlockRgba,
+} from '../../../lib/keyBlock';
 import { useStudio } from '../state/useStudio';
 import { buildCarvingScriptText } from '../state/studioFileUtils';
 import { IconCheck, IconClose, IconCopy, IconExport, IconUpload } from '../../studios/shared/StudioIcons';
 import { GooglePhotosExportButton } from '../../studios/shared/GooglePhotosExportButton';
+import { SliderField } from '../../studios/shared/SliderField';
 import { StudioTransferTileTab } from '../../studios/shared/StudioTransferTileTab';
 
 const TAB_TRIGGER_CLS =
   'min-h-[36px] px-3 py-2 text-xs font-semibold border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer whitespace-nowrap focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent';
 
 export const ExportDialog: FC = () => {
-  const { refs, snapshot, passes, ui, image, worker, io } = useStudio();
+  const { refs, snapshot, passes, view, ui, image, worker, io } = useStudio();
   const { settings, isMirrored, pinnedColors, rainbowRolls } = snapshot;
   const { inks, swatches, overprintPlan, hasOutput, isProcessing, imageSize } = worker;
+
+  const [activeTab, setActiveTab] = useState<string>('image');
+  const [transferSource, setTransferSource] = useState<'pass' | 'key-block'>('pass');
+
+  // Default to Key Block tab when opening Export from Key Block view
+  useEffect(() => {
+    if (ui.isExportOpen) {
+      if (view.canvasViewMode === 'key-block') {
+        setActiveTab('key-block');
+        setTransferSource('key-block');
+      } else {
+        setActiveTab('image');
+      }
+    }
+  }, [ui.isExportOpen, view.canvasViewMode]);
+
+  const physicalWidthMm = Math.round(ui.printWidthIn * 254) / 10;
+  const keyBlockStrokeMm = keyBlockLineWidthMm(
+    view.keyBlockLineWidth,
+    imageSize.width,
+    physicalWidthMm
+  );
+  const keyBlockPreviewDims = useMemo(() => {
+    if (!hasOutput || imageSize.width === 0 || imageSize.height === 0) {
+      return { width: imageSize.width, height: imageSize.height, scale: 1 as const };
+    }
+    const preview = worker.getFinalPreviewLabels();
+    if (!preview) return { width: imageSize.width, height: imageSize.height, scale: 1 as const };
+    return { width: preview.width, height: preview.height, scale: preview.scale };
+  }, [hasOutput, imageSize.height, imageSize.width, worker.getFinalPreviewLabels, worker.revision]);
 
   const scriptPreview = useMemo(
     () =>
@@ -62,13 +99,20 @@ export const ExportDialog: FC = () => {
           </div>
 
           {/* Tabbed Body */}
-          <Tabs.Root defaultValue="image" className="flex flex-col flex-1 min-h-0">
+          <Tabs.Root
+            value={activeTab}
+            onValueChange={setActiveTab}
+            className="flex flex-col flex-1 min-h-0"
+          >
             <Tabs.List
               aria-label="Export format categories"
               className="flex items-center gap-1 px-4 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 overflow-x-auto shrink-0"
             >
               <Tabs.Trigger value="image" className={TAB_TRIGGER_CLS}>
                 Image
+              </Tabs.Trigger>
+              <Tabs.Trigger value="key-block" className={TAB_TRIGGER_CLS}>
+                Key Block
               </Tabs.Trigger>
               <Tabs.Trigger value="palette" className={TAB_TRIGGER_CLS}>
                 Palette
@@ -148,6 +192,123 @@ export const ExportDialog: FC = () => {
               <GooglePhotosExportButton
                 disabled={!hasOutput || isProcessing}
                 getExportPayload={io.buildOutputPngPayload}
+              />
+            </Tabs.Content>
+
+            {/* 1b. Key Block (All smoothed color-change boundaries uniformly black) */}
+            <Tabs.Content value="key-block" className="p-5 space-y-4 overflow-y-auto focus:outline-none">
+              <dl className="grid grid-cols-2 gap-3 p-3.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 text-xs m-0">
+                <div>
+                  <dt className="text-[10px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
+                    Raster Resolution
+                  </dt>
+                  <dd className="font-mono font-semibold mt-0.5">
+                    {keyBlockPreviewDims.width}×{keyBlockPreviewDims.height}px
+                    {keyBlockPreviewDims.scale === 2 ? ' (2× smoothed)' : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
+                    Physical Width
+                  </dt>
+                  <dd className="font-mono font-semibold mt-0.5">
+                    {ui.printWidthIn}&quot; ({physicalWidthMm} mm)
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
+                    Line Thickness
+                  </dt>
+                  <dd className="font-mono font-semibold mt-0.5">
+                    {view.keyBlockLineWidth}px
+                    {keyBlockStrokeMm > 0 ? ` · ${keyBlockStrokeMm.toFixed(2)} mm` : ''}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
+                    Boundaries
+                  </dt>
+                  <dd className="font-semibold mt-0.5">
+                    All colors · #000000
+                    {isMirrored ? ' · Mirrored' : ''}
+                  </dd>
+                </div>
+              </dl>
+
+              <p className="text-xs text-paper-muted dark:text-carbon-muted m-0">
+                Traces every color-to-color boundary from your smoothed image in uniform black.
+                Exports reflect your current smoothing settings, manual edits
+                {isMirrored ? ', and horizontal block-transfer mirroring.' : '.'}
+              </p>
+
+              <SliderField
+                label="Line Thickness"
+                value={view.keyBlockLineWidth}
+                min={MIN_KEY_BLOCK_LINE_WIDTH_PX}
+                max={MAX_KEY_BLOCK_LINE_WIDTH_PX}
+                step={0.5}
+                valueDisplay={`${view.keyBlockLineWidth}px${
+                  keyBlockStrokeMm > 0 ? ` (${keyBlockStrokeMm.toFixed(2)} mm)` : ''
+                }`}
+                onChange={view.setKeyBlockLineWidth}
+              />
+
+              <SliderField
+                label="Physical Print Width (for SVG mm)"
+                value={ui.printWidthIn}
+                min={2}
+                max={36}
+                step={0.5}
+                valueDisplay={`${ui.printWidthIn}" (${physicalWidthMm} mm)`}
+                onChange={ui.setPrintWidthIn}
+              />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={!hasOutput || isProcessing}
+                  onClick={() => void io.handleDownloadKeyBlockPng()}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  {io.keyBlockPngFeedback ? (
+                    <>
+                      <IconCheck className="w-4 h-4" />
+                      <span>Saved Key Block PNG</span>
+                    </>
+                  ) : (
+                    <>
+                      <IconExport className="w-4 h-4" />
+                      <span>Download PNG</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={!hasOutput || isProcessing}
+                  onClick={() => io.handleDownloadKeyBlockSvg(physicalWidthMm)}
+                  className="min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg text-xs font-semibold hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <IconExport className="w-4 h-4" />
+                  <span>Download Vector SVG</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                disabled={!hasOutput || isProcessing}
+                onClick={() => {
+                  setTransferSource('key-block');
+                  setActiveTab('transfer');
+                }}
+                className="w-full min-h-[36px] inline-flex items-center justify-center gap-2 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-40 cursor-pointer"
+              >
+                <IconExport className="w-3.5 h-3.5" />
+                <span>Tile Key Block Across Printer Sheets (PDF / Jig)…</span>
+              </button>
+
+              <GooglePhotosExportButton
+                disabled={!hasOutput || isProcessing}
+                getExportPayload={io.buildKeyBlockPngPayload}
               />
             </Tabs.Content>
 
@@ -302,15 +463,88 @@ export const ExportDialog: FC = () => {
 
             {/* 3b. Embedded Transfer & Poster Tiling PDF */}
             <Tabs.Content value="transfer" className="p-5 space-y-4 overflow-y-auto focus:outline-none">
+              <div className="space-y-2 pb-3 border-b border-paper-border/70 dark:border-carbon-border/70">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-medium text-paper-text dark:text-carbon-text">
+                    Transfer Artwork
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Transfer source artwork"
+                    className="inline-flex rounded-lg border border-paper-border dark:border-carbon-border p-0.5 bg-paper-border/15 dark:bg-carbon-border/20 text-[11px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setTransferSource('pass')}
+                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                        transferSource === 'pass'
+                          ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                          : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                      }`}
+                    >
+                      Pass {passes.currentStep}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTransferSource('key-block')}
+                      className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
+                        transferSource === 'key-block'
+                          ? 'bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text shadow-2xs'
+                          : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                      }`}
+                    >
+                      Key Block
+                    </button>
+                  </div>
+                </div>
+                {transferSource === 'key-block' && (
+                  <SliderField
+                    label="Key Block Line Thickness"
+                    value={view.keyBlockLineWidth}
+                    min={MIN_KEY_BLOCK_LINE_WIDTH_PX}
+                    max={MAX_KEY_BLOCK_LINE_WIDTH_PX}
+                    step={0.5}
+                    valueDisplay={`${view.keyBlockLineWidth}px`}
+                    onChange={view.setKeyBlockLineWidth}
+                  />
+                )}
+              </div>
+
               <StudioTransferTileTab
+                key={transferSource}
                 disabled={!hasOutput || isProcessing}
-                sourceWidth={imageSize.width}
-                sourceHeight={imageSize.height}
+                sourceWidth={
+                  transferSource === 'key-block' ? keyBlockPreviewDims.width : imageSize.width
+                }
+                sourceHeight={
+                  transferSource === 'key-block' ? keyBlockPreviewDims.height : imageSize.height
+                }
                 defaultWidthIn={ui.printWidthIn}
                 defaultMirrored={isMirrored || true}
-                defaultRenderMode="carving-outlines"
-                hasLabelMap
+                defaultRenderMode={
+                  transferSource === 'key-block' ? 'full-tone' : 'carving-outlines'
+                }
+                lockRenderMode={transferSource === 'key-block' ? 'full-tone' : undefined}
+                hasLabelMap={transferSource === 'pass'}
                 resolveSource={() => {
+                  if (transferSource === 'key-block') {
+                    const preview = worker.getFinalPreviewLabels();
+                    if (!preview || preview.width === 0 || preview.height === 0) return null;
+                    const { rgba, width, height } = renderKeyBlockRgba({
+                      labels: preview.labels,
+                      width: preview.width,
+                      height: preview.height,
+                      scale: preview.scale,
+                      lineWidthPx: view.keyBlockLineWidth,
+                      mirrored: false, // StudioTransferTileTab applies mirrorHorizontal
+                    });
+                    return {
+                      title: `${image.selectedPresetLabel} (Key Block ${view.keyBlockLineWidth}px)`,
+                      width,
+                      height,
+                      rgba,
+                    };
+                  }
                   const orig = refs.originalCanvasRef.current;
                   const finalLabels = worker.getFinalLabels();
                   if (!orig || !finalLabels || imageSize.width === 0 || imageSize.height === 0) {
