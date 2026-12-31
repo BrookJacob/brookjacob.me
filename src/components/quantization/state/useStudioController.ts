@@ -14,6 +14,11 @@ import {
   type ImageTransforms,
 } from '../../../lib/imageTransforms';
 import { countEditedPixels } from '../../../lib/labels';
+import {
+  clampKeyBlockLineWidth,
+  DEFAULT_KEY_BLOCK_LINE_WIDTH_PX,
+  renderKeyBlockRgba,
+} from '../../../lib/keyBlock';
 import type { InsightActionId } from '../../../lib/insights';
 import {
   DEFAULT_BLEND_SOFTNESS,
@@ -89,6 +94,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const originalCanvasRef = useRef<HTMLCanvasElement>(null);
   const rawOutputCanvasRef = useRef<HTMLCanvasElement>(null);
+  const keyBlockCanvasRef = useRef<HTMLCanvasElement>(null);
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);
   const viewportApiRef = useRef<CanvasViewportHandle | null>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement>(null);
@@ -117,6 +123,12 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const [appliedRecipeBanner, setAppliedRecipeBanner] = useState<string | null>(null);
   const [canvasViewMode, setCanvasViewMode] = useState<CanvasViewMode>('output');
   const [splitCompareBase, setSplitCompareBase] = useState<SplitCompareBase>('source');
+  const [keyBlockLineWidth, setKeyBlockLineWidthState] = useState<number>(
+    DEFAULT_KEY_BLOCK_LINE_WIDTH_PX
+  );
+  const setKeyBlockLineWidth = useCallback((value: number) => {
+    setKeyBlockLineWidthState(clampKeyBlockLineWidth(value));
+  }, []);
   const [remapToast, setRemapToast] = useState<string | null>(null);
   const [hiddenInkIds, setHiddenInkIds] = useState<Set<string>>(() => new Set());
   const [soloInkId, setSoloInkId] = useState<string | null>(null);
@@ -146,6 +158,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
         setInspectorTab(saved.inspectorTab);
         setCanvasViewMode(saved.canvasViewMode);
         setSplitCompareBase(saved.splitCompareBase);
+        setKeyBlockLineWidthState(saved.keyBlockLineWidth);
         setCurrentStep(saved.currentStep);
         setShowChangedOverlay(saved.showChangedOverlay);
         setShowEditedOverlay(saved.showEditedOverlay);
@@ -162,6 +175,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       inspectorTab,
       canvasViewMode,
       splitCompareBase,
+      keyBlockLineWidth,
       currentStep,
       showChangedOverlay,
       showEditedOverlay,
@@ -173,6 +187,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       inspectorTab,
       canvasViewMode,
       splitCompareBase,
+      keyBlockLineWidth,
       currentStep,
       showChangedOverlay,
       showEditedOverlay,
@@ -531,6 +546,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     rainbowRolls,
     isCumulativeMode,
     isMirrored,
+    keyBlockLineWidth,
     currentStep,
     setCurrentStep,
     selectedPreset: image.selectedPreset,
@@ -932,6 +948,36 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     studioMode,
   ]);
 
+  // Render smoothed Key Block canvas whenever Key Block view is active
+  useEffect(() => {
+    if (canvasViewMode !== 'key-block' || !worker.hasOutput) return;
+    const canvas = keyBlockCanvasRef.current;
+    if (!canvas) return;
+    const preview = worker.getFinalPreviewLabels();
+    if (!preview || preview.width <= 0 || preview.height <= 0) return;
+
+    const { rgba, width, height } = renderKeyBlockRgba({
+      labels: preview.labels,
+      width: preview.width,
+      height: preview.height,
+      scale: preview.scale,
+      lineWidthPx: keyBlockLineWidth,
+      mirrored: false, // Mirroring is applied visually via CSS -scale-x-100 on the canvas element
+    });
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+  }, [
+    canvasViewMode,
+    keyBlockLineWidth,
+    unified.editHistoryVersion,
+    worker.getFinalPreviewLabels,
+    worker.hasOutput,
+    worker.revision,
+  ]);
+
   // ---------------------------------------------------------------------------
   // Derived values
   // ---------------------------------------------------------------------------
@@ -948,6 +994,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       outputCanvasRef,
       originalCanvasRef,
       rawOutputCanvasRef,
+      keyBlockCanvasRef,
       overlayCanvasRef,
       viewportApiRef,
       fullscreenButtonRef,
@@ -1005,6 +1052,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       setCanvasViewMode,
       splitCompareBase,
       setSplitCompareBase,
+      keyBlockLineWidth,
+      setKeyBlockLineWidth,
       showChangedOverlay,
       setShowChangedOverlay,
       showEditedOverlay,

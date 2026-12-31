@@ -18,6 +18,7 @@ import {
   type LinocutProjectManifest,
 } from '../../../lib/projectExport';
 import { buildPassOutlineSvg } from '../../../lib/quantizationPreflight';
+import { buildKeyBlockSvg, renderKeyBlockRgba } from '../../../lib/keyBlock';
 import { buildHandoffUrl, saveStudioHandoff } from '../../../lib/studioHandoff';
 import { getStudioUrl } from '../../../lib/urls';
 import type { StudioId } from '../../studios/studioRegistry';
@@ -34,13 +35,21 @@ export interface UseStudioIOParams {
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   worker: Pick<
     QuantizationWorkerApi,
-    'hasOutput' | 'swatches' | 'overprintPlan' | 'inks' | 'clusterAssignmentsRef' | 'getFinalLabels' | 'imageSize'
+    | 'hasOutput'
+    | 'swatches'
+    | 'overprintPlan'
+    | 'inks'
+    | 'clusterAssignmentsRef'
+    | 'getFinalLabels'
+    | 'getFinalPreviewLabels'
+    | 'imageSize'
   >;
   settings: StudioSettings;
   pinnedColors: string[];
   rainbowRolls: RainbowRoll[];
   isCumulativeMode: boolean;
   isMirrored: boolean;
+  keyBlockLineWidth: number;
   currentStep: number;
   setCurrentStep: (step: number) => void;
   selectedPreset: string;
@@ -66,6 +75,7 @@ export const useStudioIO = ({
   rainbowRolls,
   isCumulativeMode,
   isMirrored,
+  keyBlockLineWidth,
   currentStep,
   setCurrentStep,
   selectedPreset,
@@ -75,8 +85,9 @@ export const useStudioIO = ({
   showNotice,
   announce,
 }: UseStudioIOParams) => {
-  const { hasOutput, swatches, overprintPlan, inks, clusterAssignmentsRef, getFinalLabels } = worker;
+  const { hasOutput, swatches, overprintPlan, inks, clusterAssignmentsRef, getFinalLabels, getFinalPreviewLabels } = worker;
   const [saveFeedback, setSaveFeedback] = useState<boolean>(false);
+  const [keyBlockPngFeedback, setKeyBlockPngFeedback] = useState<boolean>(false);
   const [scriptCopyFeedback, setScriptCopyFeedback] = useState<boolean>(false);
   const [importFeedback, setImportFeedback] = useState<boolean>(false);
   const [bundleExporting, setBundleExporting] = useState<boolean>(false);
@@ -432,6 +443,81 @@ export const useStudioIO = ({
     showNotice(`Downloaded vector carving outline SVG (${fileName}).`);
   };
 
+  // Build smoothed Key Block PNG payload (all color boundaries uniformly black)
+  const buildKeyBlockPngPayload = async (): Promise<{
+    blob: Blob;
+    fileName: string;
+    description: string;
+  } | null> => {
+    const preview = getFinalPreviewLabels();
+    if (!preview || !hasOutput || preview.width <= 0 || preview.height <= 0) {
+      return null;
+    }
+
+    const { rgba, width, height } = renderKeyBlockRgba({
+      labels: preview.labels,
+      width: preview.width,
+      height: preview.height,
+      scale: preview.scale,
+      lineWidthPx: keyBlockLineWidth,
+      mirrored: isMirrored,
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/png')
+    );
+    if (!blob) return null;
+
+    const widthTag = String(keyBlockLineWidth).replace('.', '_');
+    const mirrorSuffix = isMirrored ? '-mirrored' : '';
+    const fileName = `linocut-${selectedPreset}-key-block-${widthTag}px${mirrorSuffix}.png`;
+    const description = `Quantization Studio Key Block · ${selectedPresetLabel} · ${keyBlockLineWidth}px line${
+      isMirrored ? ' · Mirrored' : ''
+    }`;
+
+    return { blob, fileName, description };
+  };
+
+  // Download smoothed Key Block PNG
+  const handleDownloadKeyBlockPng = async () => {
+    const payload = await buildKeyBlockPngPayload();
+    if (!payload) return;
+    downloadBlob(payload.blob, payload.fileName);
+    flash(setKeyBlockPngFeedback);
+    showNotice(`Downloaded Key Block PNG (${payload.fileName}).`);
+    announce(`Downloaded Key Block PNG`);
+  };
+
+  // Download smoothed Key Block Vector SVG (physical mm, uniform black stroke)
+  const handleDownloadKeyBlockSvg = (physicalWidthMm = 203.2) => {
+    const preview = getFinalPreviewLabels();
+    if (!preview || !hasOutput || swatches.length === 0) return;
+
+    const svg = buildKeyBlockSvg({
+      labels: preview.labels,
+      width: preview.width,
+      height: preview.height,
+      scale: preview.scale,
+      physicalWidthMm,
+      lineWidthPx: keyBlockLineWidth,
+      mirrored: isMirrored,
+      smoothPaths: true,
+    });
+    const widthTag = String(keyBlockLineWidth).replace('.', '_');
+    const mirrorSuffix = isMirrored ? '-mirrored' : '';
+    const fileName = `linocut-${selectedPreset}-key-block-${widthTag}px${mirrorSuffix}.svg`;
+    downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), fileName);
+    showNotice(`Downloaded Key Block SVG (${fileName}).`);
+    announce(`Downloaded Key Block SVG`);
+  };
+
   // Direct cross-studio handoff via IndexedDB (zero manual download/re-upload)
   const handleSendToStudio = async (
     targetStudio: Extract<
@@ -478,10 +564,12 @@ export const useStudioIO = ({
 
   return {
     saveFeedback,
+    keyBlockPngFeedback,
     scriptCopyFeedback,
     importFeedback,
     bundleExporting,
     buildOutputPngPayload,
+    buildKeyBlockPngPayload,
     handleSaveImage,
     handleDownloadPalette,
     handleUploadPaletteFile,
@@ -491,6 +579,8 @@ export const useStudioIO = ({
     handleDownloadCarvingScript,
     handleExportProjectBundle,
     handleDownloadPassOutlineSvg,
+    handleDownloadKeyBlockPng,
+    handleDownloadKeyBlockSvg,
     handleSendToStudio,
   };
 };

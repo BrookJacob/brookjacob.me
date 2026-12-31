@@ -45,6 +45,10 @@ import {
   smoothLabelMap,
   type SmoothingStats,
 } from '../lib/labelSmoothing';
+import {
+  composePreviewLabels,
+  type ComposedPreviewLabels,
+} from '../lib/keyBlock';
 import { quantizeImage } from '../lib/quantization';
 import type {
   QuantizeWorkerRequest,
@@ -1491,6 +1495,20 @@ export const useQuantizationWorker = ({
     return composeFinalLabels(cache.indices, editLayerRef.current, inksRef.current.length);
   }, []);
 
+  const getFinalPreviewLabels = useCallback((): ComposedPreviewLabels | null => {
+    const cache = clusterAssignmentsRef.current;
+    if (!cache || inksRef.current.length === 0) return null;
+    return composePreviewLabels(
+      cache.previewIndices,
+      cache.previewWidth,
+      cache.previewHeight,
+      editLayerRef.current,
+      cache.width,
+      cache.height,
+      inksRef.current.length
+    );
+  }, []);
+
   const triggerFastRepaint = useCallback(() => {
     const cache = clusterAssignmentsRef.current;
     if (!cache || inksRef.current.length === 0) return;
@@ -1522,6 +1540,7 @@ export const useQuantizationWorker = ({
     repaintDirtyRect,
     commitEditStats,
     getFinalLabels,
+    getFinalPreviewLabels,
     triggerFastRepaint,
   };
 };
