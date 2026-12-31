@@ -89,6 +89,7 @@ const snapshotsEqual = (a: StudioSnapshot, b: StudioSnapshot): boolean => {
     sa.motherMix === sb.motherMix &&
     sa.motherHex === sb.motherHex &&
     sa.colorSpace === sb.colorSpace &&
+    sa.samplingMethod === sb.samplingMethod &&
     sa.overprintMode === sb.overprintMode &&
     sa.inkOpacity === sb.inkOpacity &&
     sa.paperHex === sb.paperHex &&

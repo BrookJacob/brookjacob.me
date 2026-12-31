@@ -1,6 +1,7 @@
 export type HelpTopicId =
   | 'paletteSize'
   | 'colorSpace'
+  | 'samplingMethod'
   | 'motherMix'
   | 'motherHex'
   | 'preFilterMode'
@@ -42,6 +43,10 @@ export const HELP_TEXT: Record<HelpTopicId, HelpEntry> = {
   colorSpace: {
     label: 'Color Space',
     body: 'Chooses how the studio measures color similarity during clustering. CIELAB matches human perception best, sRGB groups numerically, and False CIELAB creates expressive color-shifted palettes.',
+  },
+  samplingMethod: {
+    label: 'Color Sampling',
+    body: 'Chooses how initial ink colors are extracted from the image. Wu + K-Means (Celebi) gives deterministic, globally balanced reductions; Accent-Preserving protects small highlights and vivid focal colors; K-Means++ Classic reproduces the original seeded sampler.',
   },
   motherMix: {
     label: 'Mother Color Undertone',
