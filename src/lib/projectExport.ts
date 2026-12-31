@@ -135,17 +135,28 @@ export interface DecodedProjectZipBundle {
   width: number;
   height: number;
   referenceRgba?: Uint8ClampedArray;
+  /** Original encoded PNG bytes for `reference.png` (or `final-simulated.png`) from the archive. */
+  referencePngBytes?: Uint8Array;
   labels?: Uint8Array;
 }
 
 async function decodePngBytesBrowser(
   bytes: Uint8Array,
   targetW?: number,
-  targetH?: number
+  targetH?: number,
+  options: { nearest?: boolean } = {}
 ): Promise<{ rgba: Uint8ClampedArray; width: number; height: number }> {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
-  const bmp = await createImageBitmap(new Blob([copy], { type: 'image/png' }));
+  const blob = new Blob([copy], { type: 'image/png' });
+  let bmp: ImageBitmap;
+  try {
+    bmp = options.nearest
+      ? await createImageBitmap(blob, { colorSpaceConversion: 'none' })
+      : await createImageBitmap(blob);
+  } catch {
+    bmp = await createImageBitmap(blob);
+  }
   const width = targetW ?? bmp.width;
   const height = targetH ?? bmp.height;
   const canvas = document.createElement('canvas');
@@ -155,6 +166,9 @@ async function decodePngBytesBrowser(
   if (!ctx) {
     bmp.close();
     throw new Error('Canvas 2D context unavailable.');
+  }
+  if (options.nearest) {
+    ctx.imageSmoothingEnabled = false;
   }
   ctx.drawImage(bmp, 0, 0, width, height);
   bmp.close();
@@ -201,7 +215,7 @@ export async function decodeProjectZipBundle(
 
   let labels: Uint8Array | undefined;
   if (labelsBytes) {
-    const decoded = await decodePngBytesBrowser(labelsBytes, width, height);
+    const decoded = await decodePngBytesBrowser(labelsBytes, width, height, { nearest: true });
     labels = new Uint8Array(width * height);
     const maxPass = manifest.passes.length - 1;
     for (let p = 0, i = 0; p < labels.length; p++, i += 4) {
@@ -210,5 +224,5 @@ export async function decodeProjectZipBundle(
     }
   }
 
-  return { manifest, width, height, referenceRgba, labels };
+  return { manifest, width, height, referenceRgba, referencePngBytes: refBytes, labels };
 }
