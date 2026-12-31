@@ -76,9 +76,114 @@ export type PastelMedium = 'soft-pastel' | 'neocolor-ii' | 'oil-pastel';
 
 export type PastelPaperType = 'laid' | 'sanded' | 'cold-press' | 'canvas';
 
-export type PastelViewMode = 'composite' | 'wet-wash' | 'paper-tooth' | 'stroke-flow' | 'stick-map';
+export type PastelViewMode =
+  | 'composite'
+  | 'wet-wash'
+  | 'paper-tooth'
+  | 'tooth-fill'
+  | 'stroke-flow'
+  | 'stick-map';
 
 export type StickGripMode = 'tip' | 'flat' | 'broad';
+
+export const PASTEL_LAYERS_MIN = 1;
+export const PASTEL_LAYERS_MAX = 10;
+
+export interface PaperToothCapacityProfile {
+  /** Base dry-layer capacity of this paper substrate before tooth clogs. */
+  baseLayers: number;
+  /** Effective layer capacity accounting for medium waxiness and wet-wash valley recovery. */
+  effectiveLayers: number;
+  /** Recommended healthy physical range [min, max] (e.g. [4, 6] for UArt 400 grit). */
+  sweetSpotRange: readonly [number, number];
+  /** Short physical substrate name shown in UI and notes. */
+  substrateLabel: string;
+}
+
+/**
+ * Derive physical layering capacity for the active paper & medium.
+ * Sanded board is calibrated to UArt 400 Grit (4–6 pastel layers well, plus wet underpainting).
+ */
+export function getPaperToothCapacity(
+  paperType: PastelPaperType,
+  medium: PastelMedium,
+  waterWash = 0
+): PaperToothCapacityProfile {
+  let baseLayers: number;
+  let sweetSpotRange: readonly [number, number];
+  let substrateLabel: string;
+  let wetRecoveryScale: number;
+
+  if (paperType === 'sanded') {
+    baseLayers = 5.5;
+    sweetSpotRange = [4, 6];
+    substrateLabel = 'UArt 400 Sanded';
+    wetRecoveryScale = 1.1;
+  } else if (paperType === 'cold-press') {
+    baseLayers = 4.0;
+    sweetSpotRange = [3, 4];
+    substrateLabel = '300gsm Cold-Press Rag';
+    wetRecoveryScale = 0.85;
+  } else if (paperType === 'canvas') {
+    baseLayers = 4.5;
+    sweetSpotRange = [3, 5];
+    substrateLabel = 'Primed Linen Canvas';
+    wetRecoveryScale = 0.45;
+  } else {
+    baseLayers = 3.0;
+    sweetSpotRange = [2, 3];
+    substrateLabel = 'Ingres Laid';
+    wetRecoveryScale = 0.25;
+  }
+
+  const mediumMult =
+    medium === 'soft-pastel' ? 1.04 : medium === 'neocolor-ii' ? 0.96 : 0.82;
+  const effectiveWash = medium === 'oil-pastel' ? 0 : clamp(waterWash, 0, 1);
+  const wetBonus = effectiveWash > 0.05 ? effectiveWash * wetRecoveryScale : 0;
+  const effectiveLayers =
+    Math.round(clamp(baseLayers * mediumMult + wetBonus, 2.0, 9.5) * 10) / 10;
+
+  return {
+    baseLayers,
+    effectiveLayers,
+    sweetSpotRange,
+    substrateLabel,
+  };
+}
+
+export interface LayerCurvePoint {
+  /** 1-based layer number (1..N). */
+  layer: number;
+  /** Short descriptive name for this pass. */
+  label: string;
+  /** Mean perceptual CIELAB error (ΔE76) vs. tuned source image after this layer. */
+  meanDeltaE: number;
+  /** Marginal ΔE reduction contributed by this layer (positive = gain, negative = overworked muddying). */
+  marginalDeltaEGain: number;
+  /** Cumulative fidelity percentage [0..100] relative to bare paper (0%) and target (100%). */
+  fidelityPct: number;
+  /** Marginal fidelity percentage points contributed by this layer. */
+  marginalGainPct: number;
+  /** Mean paper tooth fill percentage across the sheet (100% = full substrate capacity). */
+  meanToothFillPct: number;
+  /** Percentage of pixels at or above 90% tooth capacity (burnished / clogged). */
+  cloggedAreaPct: number;
+  /** Average remaining tooth grip percentage [0..100] experienced during this layer. */
+  avgGripPct: number;
+}
+
+export interface LayerDiminishingReturnsAnalysis {
+  /** Active substrate capacity profile (e.g. UArt 400 Sanded: 4–6 layers). */
+  capacity: PaperToothCapacityProfile;
+  /** Evaluated progressive layer curve (always at least layers 1..8). */
+  points: LayerCurvePoint[];
+  /** Recommended stopping layer before diminishing returns / tooth clogging dominate. */
+  recommendedLayers: number;
+  /** Short plain-language rationale for `recommendedLayers` on this specific image. */
+  recommendationReason: string;
+  /** Baseline mean CIELAB ΔE of bare toned paper vs. source image (Layer 0). */
+  barePaperDeltaE: number;
+}
 
 export const STICK_GRIP_WIDTH_MM: Record<StickGripMode, number> = {
   tip: 3.4,
@@ -124,10 +229,10 @@ export const PASTEL_PAPER_PRESETS: ReadonlyArray<PastelPaperPreset> = [
   },
   {
     id: 'uart-sanded',
-    label: 'UArt Sanded Ochre',
+    label: 'UArt 400 Sanded Ochre',
     paperType: 'sanded',
     paperHex: '#d8c5a3',
-    notes: 'Fine mineral-grit sanded board holding heavy multi-layer pastel pigment.',
+    notes: '400-grit mineral sanded board holding 4–6 pastel layers cleanly plus wet underpainting.',
   },
   {
     id: 'deep-slate',
@@ -231,6 +336,8 @@ export interface PastelChalkParams {
   strokeLengthMm: number;
   /** Hand pressure: lower = airy dry scumble showing paper, higher = full packed coverage (0.2..1.0). */
   pressure: number;
+  /** Progressive pastel stroke layers (1..10). UArt 400 sanded paper holds 4–6 layers cleanly before tooth clogs. */
+  layers: number;
   /** Contour-following alignment vs. uniform overall stroke angle (0..1). */
   contourFollow: number;
   /** Overall base stroke angle in degrees (0..180). Controls uniform hatching at contourFollow=0 and flat regions + angle anchor when following contours. */
@@ -283,6 +390,7 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   stickTipWidthMm: NEOCOLOR_II_DIAMETER_MM,
   strokeLengthMm: 27,
   pressure: 0.76,
+  layers: 4,
   contourFollow: 0.8,
   strokeAngleDeg: 38,
   colorAngleSpreadDeg: 0,
@@ -391,12 +499,18 @@ export function resolvePhysicalStrokeMetrics(
 export interface PastelPreflight {
   medium: PastelMedium;
   paperType: PastelPaperType;
+  substrateLabel: string;
   physicalWidthMm: number;
   physicalHeightMm: number;
   effectiveStrokeWidthPx: number;
   effectiveStrokeLengthPx: number;
   stickWidthMm: number;
   strokeLengthMm: number;
+  layers: number;
+  recommendedLayers: number;
+  toothCapacityLayers: number;
+  meanToothFillPct: number;
+  cloggedAreaPct: number;
   pigmentCoveragePct: number;
   wetWashCoveragePct: number;
   paperShowThroughPct: number;
@@ -429,6 +543,10 @@ export interface PastelChalkResult {
   wetEdgeRing: Float32Array;
   /** Procedural paper substrate heightmap in [0, 1]. */
   paperHeight: Float32Array;
+  /** Per-pixel cumulative pigment tooth load in equivalent layers (0 .. ~1.6 * toothCapacity). */
+  toothLoad: Float32Array;
+  /** Effective paper tooth capacity in layers used to normalize `toothLoad` for the Tooth Fill heatmap. */
+  toothCapacity: number;
   /** Combined dry + wet deposit thickness map in [0, 1]. */
   depositMap: Float32Array;
   /** 3D waxy impasto ridge heightmap for fast raking-light re-shading. */
@@ -441,6 +559,8 @@ export interface PastelChalkResult {
   sticks: PastelStickSwatch[];
   /** Top 2-stick Kubelka-Munk mixes discovered for the enabled tin (sorted by coverage). */
   mixRecipes: PastelMixRecipeSummary[];
+  /** Per-image diminishing-returns analysis across layers 1..N (default 1..8). */
+  layerAnalysis: LayerDiminishingReturnsAnalysis;
   /** Finish parameters used to render `compositeRgba` so callers can skip redundant re-compositing. */
   compositedWith?: {
     paperHex: string;
@@ -2130,6 +2250,7 @@ export interface PastelProgressFrame {
 export interface PastelDryStageSnapshot {
   dryPigmentRgb: Uint8ClampedArray;
   dryDeposit: Float32Array;
+  toothLoad: Float32Array;
   impastoHeight: Float32Array;
   flowAngle: Float32Array;
   strokeCount: number;
@@ -2138,7 +2259,7 @@ export interface PastelDryStageSnapshot {
 /**
  * Optional persistent stage cache reused across invocations inside `pastelChalk.worker.ts`
  * so slider tweaks skip unchanged upstream stages (paper, stick matching, structure tensor,
- * and dry stroke synthesis).
+ * diminishing-returns analysis, and dry stroke synthesis).
  */
 export interface PastelEngineCache {
   paperKey?: string;
@@ -2149,6 +2270,128 @@ export interface PastelEngineCache {
   tensor?: StructureTensorStageResult;
   dryStageKey?: string;
   dryStage?: PastelDryStageSnapshot;
+  layerAnalysisKey?: string;
+  layerAnalysis?: LayerDiminishingReturnsAnalysis;
+}
+
+interface LayerPassConfig {
+  layer: number;
+  label: string;
+  progressLabel: string;
+  stepMult: number;
+  widthMult: number;
+  lenMult: number;
+  pressureMult: number;
+  detailMode: 'all' | 'medium-detail' | 'fine-detail';
+  loadCost: number;
+}
+
+function buildLayerPassSchedule(layerCount: number, medium: PastelMedium): LayerPassConfig[] {
+  const isOil = medium === 'oil-pastel';
+  const isNeocolor = medium === 'neocolor-ii';
+  const count = clamp(Math.round(layerCount), PASTEL_LAYERS_MIN, PASTEL_LAYERS_MAX);
+
+  const templates: ReadonlyArray<Omit<LayerPassConfig, 'layer'>> = [
+    {
+      label: 'Underpainting',
+      progressLabel: 'Layer 1 · Broad underpainting…',
+      stepMult: 1.04,
+      widthMult: 1.42,
+      lenMult: 1.3,
+      pressureMult: isOil ? 0.72 : isNeocolor ? 0.68 : 0.6,
+      detailMode: 'all',
+      loadCost: 0.72,
+    },
+    {
+      label: 'Primary Forms',
+      progressLabel: 'Layer 2 · Blocking primary forms…',
+      stepMult: 0.82,
+      widthMult: 1.12,
+      lenMult: 1.08,
+      pressureMult: isOil ? 0.86 : isNeocolor ? 0.84 : 0.78,
+      detailMode: 'all',
+      loadCost: 0.88,
+    },
+    {
+      label: 'Midtones',
+      progressLabel: 'Layer 3 · Modeling midtones…',
+      stepMult: 0.68,
+      widthMult: 0.96,
+      lenMult: 0.96,
+      pressureMult: 0.96,
+      detailMode: 'all',
+      loadCost: 0.96,
+    },
+    {
+      label: 'Refinement',
+      progressLabel: 'Layer 4 · Refining contours & mixes…',
+      stepMult: 0.62,
+      widthMult: 0.78,
+      lenMult: 0.82,
+      pressureMult: 1.02,
+      detailMode: 'all',
+      loadCost: 1.02,
+    },
+    {
+      label: 'Highlights',
+      progressLabel: 'Layer 5 · Details & highlights…',
+      stepMult: 0.56,
+      widthMult: 0.62,
+      lenMult: 0.7,
+      pressureMult: isOil ? 1.12 : 1.08,
+      detailMode: 'medium-detail',
+      loadCost: 1.06,
+    },
+    {
+      label: 'Fine Accents',
+      progressLabel: 'Layer 6 · Crisp fine accents…',
+      stepMult: 0.52,
+      widthMult: 0.52,
+      lenMult: 0.6,
+      pressureMult: isOil ? 1.14 : 1.1,
+      detailMode: 'fine-detail',
+      loadCost: 1.08,
+    },
+  ];
+
+  const out: LayerPassConfig[] = [];
+  for (let i = 0; i < count; i++) {
+    if (i < templates.length) {
+      out.push({ layer: i + 1, ...templates[i] });
+    } else {
+      const layerNum = i + 1;
+      out.push({
+        layer: layerNum,
+        label: `Heavy Layer ${layerNum}`,
+        progressLabel: `Layer ${layerNum} · Heavy over-layering…`,
+        stepMult: 0.56,
+        widthMult: 0.54,
+        lenMult: 0.62,
+        pressureMult: 1.12,
+        detailMode: 'all',
+        loadCost: 1.12,
+      });
+    }
+  }
+  return out;
+}
+
+interface PassCompleteSnapshot {
+  passIdx: number;
+  layer: number;
+  label: string;
+  avgGrip: number;
+  dryPigmentR: Float32Array;
+  dryPigmentG: Float32Array;
+  dryPigmentB: Float32Array;
+  dryDeposit: Float32Array;
+  toothLoad: Float32Array;
+  dryK: Float32Array | null;
+  dryS: Float32Array | null;
+  dryErrR: Float32Array | null;
+  dryErrG: Float32Array | null;
+  dryErrB: Float32Array | null;
+  dryStickState: Int16Array | null;
 }
 
 export interface PastelGenerateOptions {
@@ -2180,6 +2423,10 @@ interface DryStageRunInput {
   effectiveWaterWash: number;
   useSubtractive: boolean;
   mixBlendStrength: number;
+  layerCount: number;
+  toothCapacity: PaperToothCapacityProfile;
+  skipSmudge?: boolean;
+  onPassComplete?: (snap: PassCompleteSnapshot) => void;
   onProgress?: (frame: PastelProgressFrame) => void;
   minInitialDelayMs: number;
   minIntervalMs: number;
@@ -2213,7 +2460,7 @@ interface DryStageRunInput {
 }
 
 /**
- * Isolated dry-stroke synthesis, K-M burnish, and chamois smudge stage.
+ * Isolated dry-stroke synthesis, K-M burnish, tooth-load tracking, and chamois smudge stage.
  * Scoping `dryK` (~32 B/px), `dryPigmentR/G/B`, `toothCap`, and K-M residuals inside
  * this function ensures V8 can reclaim ~500–700 MB at 4068px BEFORE wet wash runs.
  */
@@ -2232,6 +2479,10 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     effectiveWaterWash,
     useSubtractive,
     mixBlendStrength,
+    layerCount,
+    toothCapacity,
+    skipSmudge,
+    onPassComplete,
     onProgress,
     emitWetPreview,
   } = input;
@@ -2242,6 +2493,7 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
   const dryPigmentG = new Float32Array(n);
   const dryPigmentB = new Float32Array(n);
   const dryDeposit = new Float32Array(n);
+  const toothLoad = new Float32Array(n);
   const impastoHeight = new Float32Array(n);
   const toothCap = new Float32Array(n);
 
@@ -2336,13 +2588,18 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       if (isKm) {
         const threshold =
           passIdx === 0
-            ? clamp(prob2 * 0.65, 0, 0.35)
-            : passIdx === 1
+            ? clamp(prob2 * 0.6, 0, 0.32)
+            : passIdx <= 3
               ? clamp(prob2 * (0.95 + 0.85 * mixBlendStrength), 0.14, 0.82)
-              : clamp(prob2 * 0.45, 0, 0.35);
+              : clamp(prob2 * 0.5, 0, 0.38);
         useSecond = roll < threshold;
       } else {
-        const threshold = passIdx === 0 ? Math.min(0.65, prob2 * 1.45) : passIdx === 1 ? prob2 * 0.75 : 0;
+        const threshold =
+          passIdx === 0
+            ? Math.min(0.62, prob2 * 1.35)
+            : passIdx <= 3
+              ? prob2 * 0.85
+              : prob2 * 0.25;
         useSecond = roll < threshold;
       }
     }
@@ -2368,7 +2625,7 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     // instead of stenciling pixel-exact source edges onto the canvas.
     if (isKm && s1 !== s2 && prob2 > 0.01 && mixBlendStrength > 0.05) {
       const mediumScale = isOil ? 0.92 : isNeocolor ? 0.85 : 0.75;
-      const passScale = passIdx === 1 ? 1.0 : 0.82;
+      const passScale = passIdx >= 1 && passIdx <= 3 ? 1.0 : 0.82;
       const bAmt = clamp(mixBlendStrength * mediumScale * passScale, 0, 1);
       const invB = 1 - bAmt;
 
@@ -2497,6 +2754,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
   }
 
   let strokeCount = 0;
+  let passGripSum = 0;
+  let passGripCount = 0;
+  const baseToothCapLayers = Math.max(1.5, toothCapacity.effectiveLayers);
 
   const depositPigmentAtPixel = (
     p: number,
@@ -2511,14 +2771,31 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     strokeErrGVal: number,
     strokeErrBVal: number,
     prevDep: number,
-    coverage: number
+    coverage: number,
+    overwork: number
   ): void => {
     if (!dryK || !dryS || !dryTint || !dryErrR || !dryErrG || !dryErrB || !dryStickState) {
       const colorBlend = prevDep < 0.02 ? 1.0 : coverage;
       const invC = 1 - colorBlend;
-      dryPigmentR[p] = dryPigmentR[p] * invC + pr * colorBlend;
-      dryPigmentG[p] = dryPigmentG[p] * invC + pg * colorBlend;
-      dryPigmentB[p] = dryPigmentB[p] * invC + pb * colorBlend;
+      let nr = dryPigmentR[p] * invC + pr * colorBlend;
+      let ng = dryPigmentG[p] * invC + pg * colorBlend;
+      let nb = dryPigmentB[p] * invC + pb * colorBlend;
+      if (overwork > 0.05 && !params.trueStickColor && prevDep >= 0.02) {
+        const diff =
+          Math.abs(dryPigmentR[p] - pr) +
+          Math.abs(dryPigmentG[p] - pg) +
+          Math.abs(dryPigmentB[p] - pb);
+        if (diff > 18) {
+          const lum = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
+          const dull = overwork * 0.1;
+          nr = nr * (1 - dull) + lum * 0.9 * dull;
+          ng = ng * (1 - dull) + lum * 0.89 * dull;
+          nb = nb * (1 - dull) + lum * 0.87 * dull;
+        }
+      }
+      dryPigmentR[p] = nr;
+      dryPigmentG[p] = ng;
+      dryPigmentB[p] = nb;
       return;
     }
 
@@ -2578,6 +2855,19 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       dryErrG[p] = dryErrG[p] * aPrev + stickErrG[stickIdx] * aNew;
       dryErrB[p] = dryErrB[p] * aPrev + stickErrB[stickIdx] * aNew;
     }
+
+    // Forcing contrasting pigment onto clogged tooth churns & muddies the K/S absorption bands slightly
+    if (overwork > 0.05 && !params.trueStickColor) {
+      let meanK = 0;
+      for (let b = 0; b < FAST_BANDS; b++) meanK += dryK[kOff + b];
+      meanK /= FAST_BANDS;
+      const mudPull = overwork * 0.1;
+      const mudTarget = meanK * 1.12 + dryS[p] * 0.08;
+      for (let b = 0; b < FAST_BANDS; b++) {
+        dryK[kOff + b] = dryK[kOff + b] * (1 - mudPull) + mudTarget * mudPull;
+      }
+    }
+
     dryTint[p] = prevT * (1 - coverage) + newT * coverage;
     dryStickState[p] = -2;
   };
@@ -2601,6 +2891,7 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     strokeErrGVal: number,
     strokeErrBVal: number,
     strokePressure: number,
+    loadPerHitScale: number,
     strokeId: number
   ): void => {
     const perpX = -dirY;
@@ -2692,14 +2983,27 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           0.32 * fastSin(v * 9.5 + phaseA + u * 0.8) +
           0.18 * fastCos(v * 19.0 + phaseB);
 
+        const localCap = baseToothCapLayers * (0.88 + 0.24 * (1 - ph));
+        const fillRatio = toothLoad[p] / localCap;
+        const grip =
+          fillRatio <= 0
+            ? 1
+            : fillRatio >= 1.18
+              ? 0.05
+              : Math.max(0.05, 1 - Math.pow(fillRatio / 1.18, 2.2));
+        const overwork = fillRatio > 0.88 ? clamp((fillRatio - 0.88) / 0.35, 0, 1) : 0;
+
         if (isOil) {
           const toothMask = smoothstep(dryCutoff - 0.14, dryCutoff + 0.22, ph + (1 - absU) * 0.08);
-          const waxCoverage = clamp(
+          const rawCoverage = clamp(
             edgeFade * tipFade * (1 - toothStrength * (1 - toothMask)) * (0.68 + 0.32 * striation) * (0.55 + 0.45 * strokePressure),
             0,
             0.96
           );
-          if (waxCoverage <= 0.02) continue;
+          if (rawCoverage <= 0.02) continue;
+          const waxCoverage = rawCoverage * grip;
+          passGripSum += grip;
+          passGripCount++;
 
           const prevDep = dryDeposit[p];
           depositPigmentAtPixel(
@@ -2715,24 +3019,33 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
             strokeErrGVal,
             strokeErrBVal,
             prevDep,
-            waxCoverage
+            waxCoverage,
+            overwork
           );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * waxCoverage * 0.78);
+          toothLoad[p] = Math.min(
+            localCap * 1.55,
+            toothLoad[p] + rawCoverage * (0.55 + 0.45 * strokePressure) * loadPerHitScale
+          );
 
           const edgeBead = 0.55 + 0.45 * smoothstep(0.45, 0.9, absV) * (1 - smoothstep(0.9, 1.02, absV));
           const ridge = waxCoverage * (0.55 + 0.45 * striation) * edgeBead * cap;
-          impastoHeight[p] = Math.min(1.6, impastoHeight[p] * 0.72 + ridge * 0.85);
+          const burnishFlat = overwork > 0 ? 1 - overwork * 0.12 : 1;
+          impastoHeight[p] = Math.min(1.6, (impastoHeight[p] * 0.72 + ridge * 0.85) * burnishFlat);
         } else if (isNeocolor) {
           const tailDepletion = 1 - (u > 0 ? u * 0.16 : 0);
           const waxGrain = ph * 0.84 + striation * 0.16;
           const toothCatch = smoothstep(dryCutoff - 0.13, dryCutoff + 0.22, waxGrain * tailDepletion);
-          const coverage = clamp(
+          const rawCoverage = clamp(
             edgeFade * tipFade * (1 - toothStrength * (1 - toothCatch)) * (0.76 + 0.24 * striation) * (0.52 + 0.48 * strokePressure),
             0,
             0.94
           );
-          if (coverage <= 0.02) continue;
+          if (rawCoverage <= 0.02) continue;
+          const coverage = rawCoverage * grip;
+          passGripSum += grip;
+          passGripCount++;
 
           const prevDep = dryDeposit[p];
           depositPigmentAtPixel(
@@ -2748,12 +3061,18 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
             strokeErrGVal,
             strokeErrBVal,
             prevDep,
-            coverage
+            coverage,
+            overwork
           );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * coverage * 0.76);
+          toothLoad[p] = Math.min(
+            localCap * 1.55,
+            toothLoad[p] + rawCoverage * (0.55 + 0.45 * strokePressure) * loadPerHitScale
+          );
           const ridge = coverage * (0.65 + 0.35 * striation) * cap;
-          impastoHeight[p] = Math.min(1.1, impastoHeight[p] * 0.78 + ridge * 0.45);
+          const burnishFlat = overwork > 0 ? 1 - overwork * 0.1 : 1;
+          impastoHeight[p] = Math.min(1.1, (impastoHeight[p] * 0.78 + ridge * 0.45) * burnishFlat);
         } else {
           const tailDepletion = 1 - (u > 0 ? u * 0.28 : 0);
           const chalkGrain = ph * 0.8 + striation * 0.2;
@@ -2762,12 +3081,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
             dryCutoff + 0.22,
             chalkGrain * tailDepletion
           );
-          const dryOpacity = clamp(
+          const rawOpacity = clamp(
             edgeFade * tipFade * (1 - toothStrength * (1 - toothCatch)) * (0.45 + 0.55 * strokePressure),
             0,
             0.9
           );
-          if (dryOpacity <= 0.02) continue;
+          if (rawOpacity <= 0.02) continue;
+          const dryOpacity = rawOpacity * grip;
+          passGripSum += grip;
+          passGripCount++;
 
           const prevDep = dryDeposit[p];
           depositPigmentAtPixel(
@@ -2783,57 +3105,24 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
             strokeErrGVal,
             strokeErrBVal,
             prevDep,
-            dryOpacity
+            dryOpacity,
+            overwork
           );
 
           dryDeposit[p] = Math.min(cap, prevDep + (cap - prevDep) * dryOpacity * 0.72);
-          impastoHeight[p] = Math.min(1, impastoHeight[p] + dryOpacity * 0.35 * cap);
+          toothLoad[p] = Math.min(
+            localCap * 1.55,
+            toothLoad[p] + rawOpacity * (0.55 + 0.45 * strokePressure) * loadPerHitScale
+          );
+          const burnishFlat = overwork > 0 ? 1 - overwork * 0.1 : 1;
+          impastoHeight[p] = Math.min(1, (impastoHeight[p] + dryOpacity * 0.35 * cap) * burnishFlat);
         }
       }
     }
   };
 
-  const passes: Array<{
-    label: string;
-    startPct: number;
-    endPct: number;
-    stepMult: number;
-    widthMult: number;
-    lenMult: number;
-    pressureMult: number;
-    detailOnly: boolean;
-  }> = [
-    {
-      label: 'Broad underpainting…',
-      startPct: 12,
-      endPct: 40,
-      stepMult: 1.05,
-      widthMult: 1.45,
-      lenMult: 1.3,
-      pressureMult: isOil ? 0.78 : isNeocolor ? 0.72 : 0.62,
-      detailOnly: false,
-    },
-    {
-      label: 'Layering midtone strokes…',
-      startPct: 40,
-      endPct: 66,
-      stepMult: 0.68,
-      widthMult: 1.0,
-      lenMult: 1.0,
-      pressureMult: 1.0,
-      detailOnly: false,
-    },
-    {
-      label: 'Adding detail & highlights…',
-      startPct: 66,
-      endPct: 78,
-      stepMult: 0.55,
-      widthMult: 0.58,
-      lenMult: 0.68,
-      pressureMult: isOil ? 1.15 : isNeocolor ? 1.1 : 1.08,
-      detailOnly: true,
-    },
-  ];
+  const passes = buildLayerPassSchedule(layerCount, params.medium);
+  const progressSpan = 78 - 12;
 
   emitWetPreview(`Prepared ${sticks.length} sticks & paper tooth…`, 12, dryDeposit, impastoHeight, {
     dryPigmentR,
@@ -2849,11 +3138,22 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
 
   for (let passIdx = 0; passIdx < passes.length; passIdx++) {
     const pass = passes[passIdx];
+    const startPct = 12 + (passIdx / passes.length) * progressSpan;
+    const endPct = 12 + ((passIdx + 1) / passes.length) * progressSpan;
     const stepX = Math.max(2.2, baseWidth * pass.stepMult);
     const stepY = Math.max(2.2, baseWidth * pass.stepMult);
     const cols = Math.ceil(safeW / stepX);
     const rows = Math.ceil(safeH / stepY);
     const totalCells = cols * rows;
+
+    // Normalize per-stroke tooth load by average pass geometric overlap so stroke length doesn't distort layer counts
+    const expectedOverlap = Math.max(
+      1,
+      (baseLength * pass.lenMult * baseWidth * pass.widthMult * 0.6) / (stepX * stepY)
+    );
+    const loadPerHitScale = pass.loadCost / expectedOverlap;
+    passGripSum = 0;
+    passGripCount = 0;
 
     const primeStep = 7919;
     let perm = (params.seed * 31 + passIdx * 997) % Math.max(1, totalCells);
@@ -2862,8 +3162,8 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       if (onProgress && idx > 0 && (idx & 63) === 0) {
         const frac = idx / Math.max(1, totalCells);
         emitWetPreview(
-          pass.label,
-          pass.startPct + frac * (pass.endPct - pass.startPct),
+          pass.progressLabel,
+          startPct + frac * (endPct - startPct),
           dryDeposit,
           impastoHeight,
           {
@@ -2889,9 +3189,21 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       const cy = clamp((gy + 0.5) * stepY + jy, 0, safeH - 1);
       const p = (cy | 0) * safeW + (cx | 0);
 
-      if (pass.detailOnly) {
-        const lum = (0.2126 * tunedRgb[p * 3] + 0.7152 * tunedRgb[p * 3 + 1] + 0.0722 * tunedRgb[p * 3 + 2]) / 255;
-        if (gradMag[p] < 0.22 && lum < 0.74) continue;
+      if (pass.detailMode !== 'all') {
+        const lum =
+          (0.2126 * tunedRgb[p * 3] + 0.7152 * tunedRgb[p * 3 + 1] + 0.0722 * tunedRgb[p * 3 + 2]) /
+          255;
+        const gradThresh = pass.detailMode === 'medium-detail' ? 0.14 : 0.2;
+        const lumThresh = pass.detailMode === 'medium-detail' ? 0.66 : 0.74;
+        const depThresh = pass.detailMode === 'medium-detail' ? 0.72 : 0.62;
+        if (
+          gradMag[p] < gradThresh &&
+          lum < lumThresh &&
+          isKmMixMap[p] === 0 &&
+          dryDeposit[p] >= depThresh
+        ) {
+          continue;
+        }
       }
 
       const picked = pickStickAt(p, passIdx, passIdx * 101 + idx);
@@ -2952,10 +3264,42 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         strokeErrGVal,
         strokeErrBVal,
         effPressure,
+        loadPerHitScale,
         strokeCount
       );
       strokeCount++;
     }
+
+    if (onPassComplete) {
+      onPassComplete({
+        passIdx,
+        layer: pass.layer,
+        label: pass.label,
+        avgGrip: passGripCount > 0 ? passGripSum / passGripCount : 1,
+        dryPigmentR,
+        dryPigmentG,
+        dryPigmentB,
+        dryDeposit,
+        toothLoad,
+        dryK,
+        dryS,
+        dryErrR,
+        dryErrG,
+        dryErrB,
+        dryStickState,
+      });
+    }
+  }
+
+  if (skipSmudge) {
+    return {
+      dryPigmentRgb: new Uint8ClampedArray(0),
+      dryDeposit,
+      toothLoad,
+      impastoHeight,
+      flowAngle: effectiveFlowAngle,
+      strokeCount,
+    };
   }
 
   if (dryK && dryS && dryErrR && dryErrG && dryErrB && dryStickState) {
@@ -3092,9 +3436,319 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
   return {
     dryPigmentRgb,
     dryDeposit,
+    toothLoad,
     impastoHeight,
     flowAngle: effectiveFlowAngle,
     strokeCount,
+  };
+}
+
+const LAYER_ANALYSIS_MAX_DIM = 144;
+
+function downsampleRgbaForAnalysis(
+  src: Uint8ClampedArray | Uint8Array,
+  srcW: number,
+  srcH: number,
+  maxDim: number
+): { width: number; height: number; pixels: Uint8ClampedArray } {
+  const longest = Math.max(srcW, srcH);
+  if (longest <= maxDim) {
+    return {
+      width: srcW,
+      height: srcH,
+      pixels: src instanceof Uint8ClampedArray ? src : new Uint8ClampedArray(src),
+    };
+  }
+  const scale = maxDim / longest;
+  const dstW = Math.max(1, Math.round(srcW * scale));
+  const dstH = Math.max(1, Math.round(srcH * scale));
+  const out = new Uint8ClampedArray(dstW * dstH * 4);
+  for (let dy = 0; dy < dstH; dy++) {
+    const sy0 = Math.floor((dy * srcH) / dstH);
+    const sy1 = Math.max(sy0 + 1, Math.floor(((dy + 1) * srcH) / dstH));
+    const dstRow = dy * dstW;
+    for (let dx = 0; dx < dstW; dx++) {
+      const sx0 = Math.floor((dx * srcW) / dstW);
+      const sx1 = Math.max(sx0 + 1, Math.floor(((dx + 1) * srcW) / dstW));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let cnt = 0;
+      for (let sy = sy0; sy < sy1; sy++) {
+        const sRow = sy * srcW * 4;
+        for (let sx = sx0; sx < sx1; sx++) {
+          const si = sRow + sx * 4;
+          r += src[si];
+          g += src[si + 1];
+          b += src[si + 2];
+          cnt++;
+        }
+      }
+      const di = (dstRow + dx) * 4;
+      const inv = 1 / Math.max(1, cnt);
+      out[di] = Math.round(r * inv);
+      out[di + 1] = Math.round(g * inv);
+      out[di + 2] = Math.round(b * inv);
+      out[di + 3] = 255;
+    }
+  }
+  return { width: dstW, height: dstH, pixels: out };
+}
+
+/**
+ * Evaluate per-layer perceptual diminishing returns (CIELAB ΔE gain vs. paper tooth saturation)
+ * on a fast consistent <=144px analysis pass so the curve stays rock-steady as the user drags
+ * the Layers slider from 1..10.
+ */
+export function computeLayerDiminishingReturns(
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  params: PastelChalkParams,
+  maxEvaluatedLayers = 8
+): LayerDiminishingReturnsAnalysis {
+  const isOil = params.medium === 'oil-pastel';
+  const effectiveWaterWash = isOil ? 0 : clamp(params.waterWash ?? 0, 0, 1);
+  const capacity = getPaperToothCapacity(params.paperType, params.medium, effectiveWaterWash);
+  const evalLayers = clamp(Math.round(maxEvaluatedLayers), 4, PASTEL_LAYERS_MAX);
+
+  if (width <= 0 || height <= 0) {
+    return {
+      capacity,
+      points: [],
+      recommendedLayers: clamp(Math.round(capacity.effectiveLayers), 1, evalLayers),
+      recommendationReason: `${capacity.substrateLabel} holds ${capacity.sweetSpotRange[0]}–${capacity.sweetSpotRange[1]} layers cleanly.`,
+      barePaperDeltaE: 0,
+    };
+  }
+
+  const down = downsampleRgbaForAnalysis(rgba, width, height, LAYER_ANALYSIS_MAX_DIM);
+  const aw = down.width;
+  const ah = down.height;
+  const an = aw * ah;
+
+  // Match pixel-space stroke sizes proportionally if physicalScaleLock is off
+  const analysisParams: PastelChalkParams =
+    !params.physicalScaleLock && width > aw
+      ? {
+          ...params,
+          strokeWidth: Math.max(2, params.strokeWidth * (aw / width)),
+          strokeLength: Math.max(4, params.strokeLength * (aw / width)),
+        }
+      : params;
+
+  const physMetrics = resolvePhysicalStrokeMetrics(aw, analysisParams);
+  const paperHeight = buildPaperHeightmap(
+    aw,
+    ah,
+    analysisParams.paperType,
+    physMetrics.effectivePaperScale,
+    analysisParams.seed
+  );
+  const stickMatch = matchNeocolorStickBox(
+    down.pixels,
+    aw,
+    ah,
+    analysisParams.stickCount,
+    analysisParams.disabledStickCodes ?? [],
+    analysisParams.medium,
+    analysisParams.vibrancy,
+    analysisParams.chalkiness,
+    effectiveWaterWash,
+    analysisParams.calibratedPalette,
+    analysisParams.allowStickMixes !== false
+  );
+  const tensor = computeStructureTensor(stickMatch.tunedRgb, aw, ah);
+  const { tx, ty, gradMag, flowAngle } = resolveStrokeFlowField(
+    tensor,
+    an,
+    analysisParams.contourFollow,
+    analysisParams.strokeAngleDeg
+  );
+
+  // Precompute target source CIELAB & bare paper baseline ΔE (Layer 0)
+  const paperRgb = hexToRgb(analysisParams.paperHex);
+  const toothStrength = clamp(analysisParams.toothStrength, 0, 1);
+  const srcL = new Float32Array(an);
+  const srcA = new Float32Array(an);
+  const srcB = new Float32Array(an);
+  const paperR = new Float32Array(an);
+  const paperG = new Float32Array(an);
+  const paperB = new Float32Array(an);
+
+  let bareDeltaESum = 0;
+  for (let p = 0, j = 0; p < an; p++, j += 3) {
+    const [L, a, b] = rgbToLab(
+      stickMatch.tunedRgb[j],
+      stickMatch.tunedRgb[j + 1],
+      stickMatch.tunedRgb[j + 2]
+    );
+    srcL[p] = L;
+    srcA[p] = a;
+    srcB[p] = b;
+
+    const shade = 1 + (paperHeight[p] - 0.5) * (0.08 + toothStrength * 0.24);
+    const pr = clamp(paperRgb.r * shade, 0, 255);
+    const pg = clamp(paperRgb.g * shade, 0, 255);
+    const pb = clamp(paperRgb.b * shade, 0, 255);
+    paperR[p] = pr;
+    paperG[p] = pg;
+    paperB[p] = pb;
+
+    const [pL, pA, pB] = rgbToLab(pr, pg, pb);
+    bareDeltaESum += Math.hypot(L - pL, a - pA, b - pB);
+  }
+  const barePaperDeltaE = Math.round((bareDeltaESum / an) * 100) / 100;
+
+  const points: LayerCurvePoint[] = [];
+  let prevDeltaE = barePaperDeltaE;
+  let prevFidelity = 0;
+  const noopPreview = () => {};
+
+  runDryStrokeAndSmudgeStage({
+    safeW: aw,
+    safeH: ah,
+    params: analysisParams,
+    physMetrics,
+    paperHeight,
+    stickMatch,
+    tx,
+    ty,
+    gradMag,
+    flowAngle,
+    effectiveWaterWash,
+    useSubtractive: analysisParams.subtractiveMixing !== false,
+    mixBlendStrength: clamp(analysisParams.mixBlendStrength ?? 0.6, 0, 1),
+    layerCount: evalLayers,
+    toothCapacity: capacity,
+    skipSmudge: true,
+    onPassComplete: (snap) => {
+      let deltaESum = 0;
+      let fillRatioSum = 0;
+      let cloggedCount = 0;
+      const capVal = Math.max(1.5, capacity.effectiveLayers);
+
+      for (let p = 0; p < an; p++) {
+        const dep = clamp(snap.dryDeposit[p], 0, 1);
+        let dr: number;
+        let dg: number;
+        let db: number;
+        if (
+          dep > 0.002 &&
+          snap.dryStickState &&
+          snap.dryStickState[p] === -2 &&
+          snap.dryK &&
+          snap.dryS &&
+          snap.dryErrR &&
+          snap.dryErrG &&
+          snap.dryErrB
+        ) {
+          const [mr, mg, mb] = ks8ToSrgbBytes(snap.dryK, p * FAST_BANDS, snap.dryS[p]);
+          dr = clamp(mr + snap.dryErrR[p], 0, 255);
+          dg = clamp(mg + snap.dryErrG[p], 0, 255);
+          db = clamp(mb + snap.dryErrB[p], 0, 255);
+        } else {
+          dr = snap.dryPigmentR[p];
+          dg = snap.dryPigmentG[p];
+          db = snap.dryPigmentB[p];
+        }
+        const invD = 1 - dep;
+        const cr = paperR[p] * invD + dr * dep;
+        const cg = paperG[p] * invD + dg * dep;
+        const cb = paperB[p] * invD + db * dep;
+        const [cL, cA, cB] = rgbToLab(cr, cg, cb);
+        deltaESum += Math.hypot(srcL[p] - cL, srcA[p] - cA, srcB[p] - cB);
+
+        const localCap = capVal * (0.88 + 0.24 * (1 - paperHeight[p]));
+        const fr = snap.toothLoad[p] / localCap;
+        fillRatioSum += fr;
+        if (fr >= 0.9) cloggedCount++;
+      }
+
+      const meanDeltaE = Math.round((deltaESum / an) * 100) / 100;
+      const marginalDeltaEGain = Math.round((prevDeltaE - meanDeltaE) * 100) / 100;
+      const fidelityPct =
+        barePaperDeltaE > 0.5
+          ? Math.round(clamp((1 - meanDeltaE / barePaperDeltaE) * 100, 0, 100) * 10) / 10
+          : 100;
+      const marginalGainPct = Math.round((fidelityPct - prevFidelity) * 10) / 10;
+      const meanToothFillPct = Math.round((fillRatioSum / an) * 1000) / 10;
+      const cloggedAreaPct = Math.round((cloggedCount / an) * 1000) / 10;
+      const avgGripPct = Math.round(clamp(snap.avgGrip, 0, 1) * 1000) / 10;
+
+      points.push({
+        layer: snap.layer,
+        label: snap.label,
+        meanDeltaE,
+        marginalDeltaEGain,
+        fidelityPct,
+        marginalGainPct,
+        meanToothFillPct,
+        cloggedAreaPct,
+        avgGripPct,
+      });
+
+      prevDeltaE = meanDeltaE;
+      prevFidelity = fidelityPct;
+    },
+    minInitialDelayMs: 999999,
+    minIntervalMs: 999999,
+    maxPreviewDim: 64,
+    startTimeMs: 0,
+    progressState: { lastEmitMs: 0, hasEmittedProgress: false },
+    emitWetPreview: noopPreview,
+  });
+
+  // Identify the diminishing-returns elbow (where marginal ΔE gain flattens or tooth saturates)
+  let bestDeltaE = barePaperDeltaE;
+  for (const pt of points) {
+    if (pt.meanDeltaE < bestDeltaE) bestDeltaE = pt.meanDeltaE;
+  }
+  const totalGain = Math.max(0.5, barePaperDeltaE - bestDeltaE);
+  const minWorthwhileGain = Math.max(0.45, totalGain * 0.038);
+  const maxPhysicalLayer = Math.min(evalLayers, Math.max(2, Math.ceil(capacity.effectiveLayers + 0.5)));
+
+  let recommendedLayers = 1;
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (pt.layer === 1) {
+      recommendedLayers = 1;
+      continue;
+    }
+    const worthwhile =
+      pt.marginalDeltaEGain >= minWorthwhileGain &&
+      pt.cloggedAreaPct <= 42 &&
+      pt.layer <= maxPhysicalLayer;
+    if (worthwhile) {
+      recommendedLayers = pt.layer;
+    } else if (pt.layer >= 2) {
+      break;
+    }
+  }
+
+  const recPt = points[recommendedLayers - 1];
+  const nextPt = points[recommendedLayers];
+  let recommendationReason: string;
+  if (recPt && nextPt) {
+    if (nextPt.cloggedAreaPct > 42 || nextPt.layer > maxPhysicalLayer) {
+      recommendationReason = `Layer ${recommendedLayers} reaches ${recPt.fidelityPct.toFixed(0)}% fidelity on ${capacity.substrateLabel}; Layer ${nextPt.layer} clogs ${nextPt.cloggedAreaPct.toFixed(0)}% of tooth and starts burnishing.`;
+    } else if (nextPt.marginalDeltaEGain <= 0.05) {
+      recommendationReason = `Layer ${recommendedLayers} peaks at ${recPt.fidelityPct.toFixed(0)}% fidelity; Layer ${nextPt.layer} yields no further gain (${nextPt.marginalDeltaEGain.toFixed(1)} ΔE).`;
+    } else {
+      recommendationReason = `Layer ${recommendedLayers} captures ${recPt.fidelityPct.toFixed(0)}% fidelity on ${capacity.substrateLabel}; Layer ${nextPt.layer} adds only +${nextPt.marginalDeltaEGain.toFixed(1)} ΔE (${nextPt.meanToothFillPct.toFixed(0)}% tooth fill).`;
+    }
+  } else if (recPt) {
+    recommendationReason = `Layer ${recommendedLayers} reaches ${recPt.fidelityPct.toFixed(0)}% fidelity (${recPt.meanToothFillPct.toFixed(0)}% tooth fill) on ${capacity.substrateLabel}.`;
+  } else {
+    recommendationReason = `${capacity.substrateLabel} holds ${capacity.sweetSpotRange[0]}–${capacity.sweetSpotRange[1]} layers cleanly.`;
+  }
+
+  return {
+    capacity,
+    points,
+    recommendedLayers,
+    recommendationReason,
+    barePaperDeltaE,
   };
 }
 
@@ -3122,6 +3776,16 @@ export function generatePastelChalk(
   const cache = options?.cache;
   const imageKey = options?.imageKey ?? '';
 
+  const requestedLayers = clamp(
+    Math.round(params.layers ?? DEFAULT_PASTEL_PARAMS.layers),
+    PASTEL_LAYERS_MIN,
+    PASTEL_LAYERS_MAX
+  );
+  const isOil = params.medium === 'oil-pastel';
+  const isNeocolor = params.medium === 'neocolor-ii';
+  const effectiveWaterWash = isOil ? 0 : clamp(params.waterWash ?? 0, 0, 1);
+  const toothCapacity = getPaperToothCapacity(params.paperType, params.medium, effectiveWaterWash);
+
   if (n === 0) {
     return {
       width: 0,
@@ -3136,21 +3800,36 @@ export function generatePastelChalk(
       waterMap: new Float32Array(0),
       wetEdgeRing: new Float32Array(0),
       paperHeight: new Float32Array(0),
+      toothLoad: new Float32Array(0),
+      toothCapacity: toothCapacity.effectiveLayers,
       depositMap: new Float32Array(0),
       impastoHeight: new Float32Array(0),
       flowAngle: new Float32Array(0),
       stickMap: new Uint8Array(0),
       sticks: [],
       mixRecipes: [],
+      layerAnalysis: {
+        capacity: toothCapacity,
+        points: [],
+        recommendedLayers: clamp(Math.round(toothCapacity.effectiveLayers), 1, PASTEL_LAYERS_MAX),
+        recommendationReason: `${toothCapacity.substrateLabel} holds ${toothCapacity.sweetSpotRange[0]}–${toothCapacity.sweetSpotRange[1]} layers cleanly.`,
+        barePaperDeltaE: 0,
+      },
       preflight: {
         medium: params.medium,
         paperType: params.paperType,
+        substrateLabel: toothCapacity.substrateLabel,
         physicalWidthMm: Math.round(params.drawingWidthIn * 254) / 10,
         physicalHeightMm: Math.round(params.drawingWidthIn * 254) / 10,
         effectiveStrokeWidthPx: params.strokeWidth,
         effectiveStrokeLengthPx: params.strokeLength,
         stickWidthMm: params.stickTipWidthMm,
         strokeLengthMm: params.strokeLengthMm,
+        layers: requestedLayers,
+        recommendedLayers: clamp(Math.round(toothCapacity.effectiveLayers), 1, PASTEL_LAYERS_MAX),
+        toothCapacityLayers: toothCapacity.effectiveLayers,
+        meanToothFillPct: 0,
+        cloggedAreaPct: 0,
         pigmentCoveragePct: 0,
         wetWashCoveragePct: 0,
         paperShowThroughPct: 100,
@@ -3164,12 +3843,8 @@ export function generatePastelChalk(
   }
 
   const physMetrics = resolvePhysicalStrokeMetrics(safeW, params);
-  const isOil = params.medium === 'oil-pastel';
-  const isNeocolor = params.medium === 'neocolor-ii';
   const pressure = clamp(params.pressure, 0.2, 1.0);
   const toothStrength = clamp(params.toothStrength, 0, 1);
-  const effectiveWaterWash =
-    isOil ? 0 : clamp(params.waterWash ?? 0, 0, 1);
   const useSubtractive = params.subtractiveMixing !== false;
   const allowStickMixes = params.allowStickMixes !== false;
   const mixBlendStrength = clamp(params.mixBlendStrength ?? 0.6, 0, 1);
@@ -3443,6 +4118,8 @@ export function generatePastelChalk(
     physMetrics.effectiveStrokeWidthPx.toFixed(3),
     physMetrics.effectiveStrokeLengthPx.toFixed(3),
     pressure.toFixed(3),
+    requestedLayers,
+    toothCapacity.effectiveLayers.toFixed(2),
     toothStrength.toFixed(3),
     params.contourFollow.toFixed(3),
     params.strokeAngleDeg,
@@ -3454,8 +4131,53 @@ export function generatePastelChalk(
     mixBlendStrength.toFixed(3),
   ].join('|');
 
+  // Cached per-image diminishing-returns curve across layers 1..max(8, requestedLayers).
+  // Keyed without `requestedLayers` (up to 8) so dragging the Layers slider reuses the exact curve.
+  const evalCurveLayers = Math.max(8, requestedLayers);
+  const layerAnalysisKey = [
+    paperKey,
+    stickMatchKey,
+    params.paperHex.toLowerCase(),
+    physMetrics.effectiveStrokeWidthPx.toFixed(3),
+    physMetrics.effectiveStrokeLengthPx.toFixed(3),
+    pressure.toFixed(3),
+    toothCapacity.effectiveLayers.toFixed(2),
+    toothStrength.toFixed(3),
+    params.contourFollow.toFixed(3),
+    params.strokeAngleDeg,
+    params.colorAngleSpreadDeg ?? 0,
+    stickAnglesKey,
+    params.trueStickColor ? 1 : 0,
+    useSubtractive ? 1 : 0,
+    mixBlendStrength.toFixed(3),
+    evalCurveLayers,
+  ].join('|');
+
+  let layerAnalysis: LayerDiminishingReturnsAnalysis;
+  if (
+    cache &&
+    imageKey !== '' &&
+    cache.layerAnalysisKey === layerAnalysisKey &&
+    cache.layerAnalysis
+  ) {
+    layerAnalysis = cache.layerAnalysis;
+  } else {
+    layerAnalysis = computeLayerDiminishingReturns(
+      rgba,
+      safeW,
+      safeH,
+      params,
+      evalCurveLayers
+    );
+    if (cache && imageKey !== '') {
+      cache.layerAnalysisKey = layerAnalysisKey;
+      cache.layerAnalysis = layerAnalysis;
+    }
+  }
+
   let dryPigmentRgb: Uint8ClampedArray;
   let dryDeposit: Float32Array;
+  let toothLoad: Float32Array;
   let impastoHeight: Float32Array;
   let effectiveFlowAngle: Float32Array;
   let strokeCount: number;
@@ -3467,9 +4189,10 @@ export function generatePastelChalk(
     cache.dryStage &&
     cache.dryStage.dryDeposit.length === n
   ) {
-    // Clone cached post-smudge dry buffers because wet wash mutates dryDeposit & impastoHeight in-place
+    // Clone cached post-smudge dry buffers because wet wash mutates dryDeposit, toothLoad & impastoHeight in-place
     dryPigmentRgb = new Uint8ClampedArray(cache.dryStage.dryPigmentRgb);
     dryDeposit = new Float32Array(cache.dryStage.dryDeposit);
+    toothLoad = new Float32Array(cache.dryStage.toothLoad);
     impastoHeight = new Float32Array(cache.dryStage.impastoHeight);
     effectiveFlowAngle = new Float32Array(cache.dryStage.flowAngle);
     strokeCount = cache.dryStage.strokeCount;
@@ -3494,6 +4217,8 @@ export function generatePastelChalk(
       effectiveWaterWash,
       useSubtractive,
       mixBlendStrength,
+      layerCount: requestedLayers,
+      toothCapacity,
       onProgress,
       minInitialDelayMs,
       minIntervalMs,
@@ -3504,6 +4229,7 @@ export function generatePastelChalk(
     });
     dryPigmentRgb = dryRes.dryPigmentRgb;
     dryDeposit = dryRes.dryDeposit;
+    toothLoad = dryRes.toothLoad;
     impastoHeight = dryRes.impastoHeight;
     effectiveFlowAngle = dryRes.flowAngle;
     strokeCount = dryRes.strokeCount;
@@ -3513,6 +4239,7 @@ export function generatePastelChalk(
       cache.dryStage = {
         dryPigmentRgb: new Uint8ClampedArray(dryPigmentRgb),
         dryDeposit: new Float32Array(dryDeposit),
+        toothLoad: new Float32Array(toothLoad),
         impastoHeight: new Float32Array(impastoHeight),
         flowAngle: new Float32Array(effectiveFlowAngle),
         strokeCount,
@@ -3618,6 +4345,8 @@ export function generatePastelChalk(
       }
     }
 
+    const preWashDry = new Float32Array(dryDeposit);
+
     applyWetBrushSimulation({
       width: safeW,
       height: safeH,
@@ -3640,6 +4369,17 @@ export function generatePastelChalk(
         });
       },
     });
+
+    // Dissolving dry wax into paper valleys frees part of the surface tooth for additional layering
+    for (let p = 0; p < n; p++) {
+      const before = preWashDry[p];
+      if (before > 0.01) {
+        const dissolvedFrac = clamp((before - dryDeposit[p]) / before, 0, 1);
+        if (dissolvedFrac > 0.01) {
+          toothLoad[p] = Math.max(0, toothLoad[p] * (1 - dissolvedFrac * 0.42));
+        }
+      }
+    }
 
     emitProgressPreview('Flowing wash blooms…', 96, dryDeposit, impastoHeight, {
       dryResolved: dryPigmentRgb,
@@ -3676,24 +4416,42 @@ export function generatePastelChalk(
     }
   );
 
-  // Compute pigment coverage, wet wash coverage & paper show-through metrics
+  // Compute pigment coverage, wet wash coverage, paper show-through & tooth saturation metrics
   let sumDeposit = 0;
   let barePaperPixels = 0;
   let wetPixels = 0;
+  let sumToothFillRatio = 0;
+  let cloggedPixels = 0;
+  const effToothCap = Math.max(1.5, toothCapacity.effectiveLayers);
   for (let p = 0; p < n; p++) {
     sumDeposit += depositMap[p];
     if (depositMap[p] < 0.35) barePaperPixels++;
     if (wetDeposit[p] > 0.08) wetPixels++;
+    const localCap = effToothCap * (0.88 + 0.24 * (1 - paperHeight[p]));
+    const fr = toothLoad[p] / localCap;
+    sumToothFillRatio += fr;
+    if (fr >= 0.9) cloggedPixels++;
   }
   const pigmentCoveragePct = Math.round((sumDeposit / n) * 1000) / 10;
   const wetWashCoveragePct = Math.round((wetPixels / n) * 1000) / 10;
   const paperShowThroughPct = Math.round((barePaperPixels / n) * 1000) / 10;
+  const meanToothFillPct = Math.round((sumToothFillRatio / n) * 1000) / 10;
+  const cloggedAreaPct = Math.round((cloggedPixels / n) * 1000) / 10;
   const physicalWidthMm = Math.round(Math.max(20, params.drawingWidthIn * 25.4) * 10) / 10;
   const physicalHeightMm = Math.round(physicalWidthMm * (safeH / safeW) * 10) / 10;
 
   const fugitiveSticks = sticks.filter((s) => s.lightfastness === 1);
   const warnings: string[] = [];
   let status: PastelPreflight['status'] = 'safe';
+  if (
+    requestedLayers > Math.ceil(toothCapacity.effectiveLayers) ||
+    cloggedAreaPct >= 30
+  ) {
+    warnings.push(
+      `${requestedLayers} layers saturates ${cloggedAreaPct.toFixed(0)}% of ${toothCapacity.substrateLabel} tooth (capacity ~${toothCapacity.sweetSpotRange[0]}–${toothCapacity.sweetSpotRange[1]} layers) — stop around Layer ${layerAnalysis.recommendedLayers}, lighten early pressure, or wash layer 1 wet to preserve bite.`
+    );
+    status = 'caution';
+  }
   if (params.medium === 'soft-pastel' && pressure > 0.92 && toothStrength > 0.25) {
     warnings.push(
       'Very heavy soft-pastel pressure fills the paper tooth completely — lower pressure slightly to let toned paper breathe.'
@@ -3708,7 +4466,7 @@ export function generatePastelChalk(
   }
   if (isNeocolor && effectiveWaterWash > 0.2 && params.paperType === 'laid') {
     warnings.push(
-      'Thin laid Ingres paper buckles under wet Neocolor II washes — switch to 300gsm Cold-Press Rag or UArt Sanded board for wet brushing.'
+      'Thin laid Ingres paper buckles under wet Neocolor II washes — switch to 300gsm Cold-Press Rag or UArt 400 Sanded board for wet brushing.'
     );
     status = 'caution';
   }
@@ -3736,12 +4494,15 @@ export function generatePastelChalk(
     waterMap,
     wetEdgeRing,
     paperHeight: outPaperHeight,
+    toothLoad,
+    toothCapacity: effToothCap,
     depositMap,
     impastoHeight,
     flowAngle: effectiveFlowAngle,
     stickMap: outStickMap,
     sticks,
     mixRecipes,
+    layerAnalysis,
     compositedWith: {
       paperHex: params.paperHex,
       toothStrength,
@@ -3750,12 +4511,18 @@ export function generatePastelChalk(
     preflight: {
       medium: params.medium,
       paperType: params.paperType,
+      substrateLabel: toothCapacity.substrateLabel,
       physicalWidthMm,
       physicalHeightMm,
       effectiveStrokeWidthPx: Math.round(physMetrics.effectiveStrokeWidthPx * 10) / 10,
       effectiveStrokeLengthPx: Math.round(physMetrics.effectiveStrokeLengthPx * 10) / 10,
       stickWidthMm: physMetrics.stickWidthMm,
       strokeLengthMm: physMetrics.strokeLengthMm,
+      layers: requestedLayers,
+      recommendedLayers: layerAnalysis.recommendedLayers,
+      toothCapacityLayers: toothCapacity.effectiveLayers,
+      meanToothFillPct,
+      cloggedAreaPct,
       pigmentCoveragePct,
       wetWashCoveragePct,
       paperShowThroughPct,
@@ -3945,8 +4712,62 @@ export function compositePastelSurface(
 }
 
 /**
+ * Map a normalized tooth fill ratio (`toothLoad / localCapacity`, where 1.0 = full substrate tooth)
+ * to a perceptual heatmap RGB color with subtle paper grain shading:
+ *   0.00 (bare paper) -> cool slate-blue
+ *   0.35 (light)      -> teal
+ *   0.65 (sweet spot) -> fresh green
+ *   0.85 (nearing full) -> amber
+ *   1.00 (clogged)    -> red
+ *   1.20+ (burnished) -> deep crimson-magenta
+ */
+export function sampleToothFillHeatmapRgb(
+  fillRatio: number,
+  paperHeight = 0.5
+): [number, number, number] {
+  const f = clamp(fillRatio, 0, 1.25);
+  let r: number;
+  let g: number;
+  let b: number;
+
+  if (f < 0.35) {
+    const t = f / 0.35;
+    r = 226 + (45 - 226) * t;
+    g = 238 + (212 - 238) * t;
+    b = 247 + (191 - 247) * t;
+  } else if (f < 0.65) {
+    const t = (f - 0.35) / 0.3;
+    r = 45 + (132 - 45) * t;
+    g = 212 + (204 - 212) * t;
+    b = 191 + (22 - 191) * t;
+  } else if (f < 0.85) {
+    const t = (f - 0.65) / 0.2;
+    r = 132 + (245 - 132) * t;
+    g = 204 + (158 - 204) * t;
+    b = 22 + (11 - 22) * t;
+  } else if (f < 1.0) {
+    const t = (f - 0.85) / 0.15;
+    r = 245 + (239 - 245) * t;
+    g = 158 + (68 - 158) * t;
+    b = 11 + (68 - 11) * t;
+  } else {
+    const t = clamp((f - 1.0) / 0.25, 0, 1);
+    r = 239 + (159 - 239) * t;
+    g = 68 + (18 - 68) * t;
+    b = 68 + (57 - 68) * t;
+  }
+
+  const grainShade = 0.91 + clamp(paperHeight, 0, 1) * 0.18;
+  return [
+    clamp(Math.round(r * grainShade), 0, 255),
+    clamp(Math.round(g * grainShade), 0, 255),
+    clamp(Math.round(b * grainShade), 0, 255),
+  ];
+}
+
+/**
  * Dirty-rectangle view renderer writing directly into an existing `targetRgba` buffer
- * (supports `'composite'` and `'wet-wash'` live touch-up repaints without scanning the full canvas).
+ * (supports `'composite'`, `'wet-wash'`, and `'tooth-fill'` live touch-up repaints without scanning the full canvas).
  */
 export function renderPastelViewRectRgba(
   result: PastelChalkResult,
@@ -3966,6 +4787,8 @@ export function renderPastelViewRectRgba(
     waterMap,
     wetEdgeRing,
     paperHeight,
+    toothLoad,
+    toothCapacity,
     impastoHeight,
   } = result;
   const n = width * height;
@@ -4025,6 +4848,26 @@ export function renderPastelViewRectRgba(
     return { x0, y0, x1, y1 };
   }
 
+  if (viewMode === 'tooth-fill') {
+    const capBase = Math.max(1.5, toothCapacity || 5);
+    for (let y = y0; y <= y1; y++) {
+      const row = y * width;
+      for (let x = x0; x <= x1; x++) {
+        const p = row + x;
+        const i = p * 4;
+        const ph = paperHeight[p];
+        const localCap = capBase * (0.88 + 0.24 * (1 - ph));
+        const fillRatio = (toothLoad[p] ?? 0) / localCap;
+        const [hr, hg, hb] = sampleToothFillHeatmapRgb(fillRatio, ph);
+        targetRgba[i] = hr;
+        targetRgba[i + 1] = hg;
+        targetRgba[i + 2] = hb;
+        targetRgba[i + 3] = 255;
+      }
+    }
+    return { x0, y0, x1, y1 };
+  }
+
   // Fallback for static diagnostic views ('paper-tooth', 'stroke-flow', 'stick-map')
   const full = renderPastelViewRgba(result, viewMode, paperHex, finishOpts);
   targetRgba.set(full);
@@ -4049,6 +4892,8 @@ export function renderPastelViewRgba(
     waterMap,
     wetEdgeRing,
     paperHeight,
+    toothLoad,
+    toothCapacity,
     depositMap,
     impastoHeight,
     flowAngle,
@@ -4130,6 +4975,21 @@ export function renderPastelViewRgba(
     return out;
   }
 
+  if (viewMode === 'tooth-fill') {
+    const capBase = Math.max(1.5, toothCapacity || 5);
+    for (let p = 0, i = 0; p < n; p++, i += 4) {
+      const ph = paperHeight[p];
+      const localCap = capBase * (0.88 + 0.24 * (1 - ph));
+      const fillRatio = (toothLoad[p] ?? 0) / localCap;
+      const [hr, hg, hb] = sampleToothFillHeatmapRgb(fillRatio, ph);
+      out[i] = hr;
+      out[i + 1] = hg;
+      out[i + 2] = hb;
+      out[i + 3] = 255;
+    }
+    return out;
+  }
+
   if (viewMode === 'stroke-flow') {
     for (let p = 0, i = 0; p < n; p++, i += 4) {
       const ang = flowAngle[p] * 2;
@@ -4178,7 +5038,8 @@ export function buildPastelRecipeNotes(
 
   const lines: string[] = [
     `--- ${title.toUpperCase()} — PASTEL & CHALK STUDIO SHEET ---`,
-    `Medium: ${mediumLabel} | Paper: ${params.paperType} (${params.paperHex})`,
+    `Medium: ${mediumLabel} | Paper: ${result.preflight.substrateLabel} (${params.paperHex})`,
+    `Layers: ${result.preflight.layers} (Recommended: ${result.preflight.recommendedLayers} · Capacity ~${result.preflight.toothCapacityLayers.toFixed(1)} layers · Mean Tooth Fill ${result.preflight.meanToothFillPct.toFixed(0)}%, Clogged ${result.preflight.cloggedAreaPct.toFixed(0)}%)`,
     `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px) | Stroke Length: ${Math.round(result.preflight.strokeLengthMm)} mm (${result.preflight.effectiveStrokeLengthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
     `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}% | Angle: ${Math.round(params.strokeAngleDeg)}°${(params.colorAngleSpreadDeg ?? 0) > 0 ? ` (±${Math.round((params.colorAngleSpreadDeg ?? 0) / 2)}° color spread)` : ''}${params.stickAngles && Object.keys(params.stickAngles).length > 0 ? ` | ${Object.keys(params.stickAngles).length} custom stick angle(s)` : ''}`,
     params.medium === 'oil-pastel'

@@ -54,6 +54,8 @@ export interface PastelWorkingSurface {
   paperHeight: Float32Array;
   dryPigmentRgb: Uint8ClampedArray;
   dryDeposit: Float32Array;
+  toothLoad: Float32Array;
+  toothCapacity: number;
   wetPigmentRgb: Uint8ClampedArray;
   wetDeposit: Float32Array;
   waterMap: Float32Array;
@@ -77,6 +79,7 @@ export interface SurfacePatchSlice {
   h: number;
   dryPigmentRgb: Uint8ClampedArray;
   dryDeposit: Float32Array;
+  toothLoad: Float32Array;
   wetPigmentRgb: Uint8ClampedArray;
   wetDeposit: Float32Array;
   waterMap: Float32Array;
@@ -184,6 +187,7 @@ export function buildBeforePatchFromCow(
         const srcStart = (gy - tile.y0) * tile.w + (ox0 - tile.x0);
         const dstStart = (gy - ry0) * patch.w + (ox0 - rx0);
         patch.dryDeposit.set(tile.dryDeposit.subarray(srcStart, srcStart + copyW), dstStart);
+        patch.toothLoad.set(tile.toothLoad.subarray(srcStart, srcStart + copyW), dstStart);
         patch.wetDeposit.set(tile.wetDeposit.subarray(srcStart, srcStart + copyW), dstStart);
         patch.waterMap.set(tile.waterMap.subarray(srcStart, srcStart + copyW), dstStart);
         patch.wetEdgeRing.set(tile.wetEdgeRing.subarray(srcStart, srcStart + copyW), dstStart);
@@ -222,6 +226,8 @@ export function cloneWorkingSurface(result: PastelChalkResult): PastelWorkingSur
     paperHeight: result.paperHeight, // read-only substrate heightmap
     dryPigmentRgb: new Uint8ClampedArray(result.dryPigmentRgb),
     dryDeposit: new Float32Array(result.dryDeposit),
+    toothLoad: new Float32Array(result.toothLoad),
+    toothCapacity: result.toothCapacity,
     wetPigmentRgb: new Uint8ClampedArray(result.wetPigmentRgb),
     wetDeposit: new Float32Array(result.wetDeposit),
     waterMap: new Float32Array(result.waterMap),
@@ -242,6 +248,8 @@ export function surfaceToResultView(
     compositedWith: undefined,
     dryPigmentRgb: surface.dryPigmentRgb,
     dryDeposit: surface.dryDeposit,
+    toothLoad: surface.toothLoad,
+    toothCapacity: surface.toothCapacity,
     wetPigmentRgb: surface.wetPigmentRgb,
     wetDeposit: surface.wetDeposit,
     waterMap: surface.waterMap,
@@ -267,6 +275,7 @@ export function captureSurfacePatch(
 
   const dryPigmentRgb = new Uint8ClampedArray(n * 3);
   const dryDeposit = new Float32Array(n);
+  const toothLoad = new Float32Array(n);
   const wetPigmentRgb = new Uint8ClampedArray(n * 3);
   const wetDeposit = new Float32Array(n);
   const waterMap = new Float32Array(n);
@@ -277,6 +286,7 @@ export function captureSurfacePatch(
     const gStart = (y0 + ly) * surface.width + x0;
     const lStart = ly * w;
     dryDeposit.set(surface.dryDeposit.subarray(gStart, gStart + w), lStart);
+    toothLoad.set(surface.toothLoad.subarray(gStart, gStart + w), lStart);
     wetDeposit.set(surface.wetDeposit.subarray(gStart, gStart + w), lStart);
     waterMap.set(surface.waterMap.subarray(gStart, gStart + w), lStart);
     wetEdgeRing.set(surface.wetEdgeRing.subarray(gStart, gStart + w), lStart);
@@ -292,6 +302,7 @@ export function captureSurfacePatch(
     h,
     dryPigmentRgb,
     dryDeposit,
+    toothLoad,
     wetPigmentRgb,
     wetDeposit,
     waterMap,
@@ -311,6 +322,7 @@ export function restoreSurfacePatch(
     const gStart = (y0 + ly) * width + x0;
     const lStart = ly * w;
     surface.dryDeposit.set(slice.dryDeposit.subarray(lStart, lStart + w), gStart);
+    surface.toothLoad.set(slice.toothLoad.subarray(lStart, lStart + w), gStart);
     surface.wetDeposit.set(slice.wetDeposit.subarray(lStart, lStart + w), gStart);
     surface.waterMap.set(slice.waterMap.subarray(lStart, lStart + w), gStart);
     surface.wetEdgeRing.set(slice.wetEdgeRing.subarray(lStart, lStart + w), gStart);
@@ -586,6 +598,11 @@ function applyPaintDab(
       }
 
       dryDeposit[p] = Math.min(Math.max(prevDep, cap), prevDep + Math.max(0, cap - prevDep) * cov * 0.78);
+      const localCap = Math.max(1.5, surface.toothCapacity || 5) * (0.88 + 0.24 * (1 - ph));
+      surface.toothLoad[p] = Math.min(
+        localCap * 1.55,
+        surface.toothLoad[p] + cov * (0.35 + 0.35 * strength) * 0.32
+      );
       const ridgeGain = isOil ? 0.55 : isNeocolor ? 0.32 : 0.18;
       impastoHeight[p] = Math.min(isOil ? 1.6 : 1.1, impastoHeight[p] * 0.86 + cov * ridgeGain * cap);
     }
@@ -791,6 +808,12 @@ export function applyTouchUpSegment(
       }
     }
 
+    const preWetDry = new Float32Array(bw * bh);
+    for (let ly = 0; ly < bh; ly++) {
+      const gStart = (rect.y0 + ly) * width + rect.x0;
+      preWetDry.set(surface.dryDeposit.subarray(gStart, gStart + bw), ly * bw);
+    }
+
     applyWetBrushSimulation({
       width,
       height,
@@ -808,6 +831,20 @@ export function applyTouchUpSegment(
       impulseLocal,
       subtractiveMixing: params.subtractiveMixing !== false,
     });
+
+    for (let ly = 0; ly < bh; ly++) {
+      const gRow = (rect.y0 + ly) * width;
+      const lRow = ly * bw;
+      for (let lx = 0; lx < bw; lx++) {
+        const before = preWetDry[lRow + lx];
+        if (before <= 0.01) continue;
+        const gp = gRow + rect.x0 + lx;
+        const dissolvedFrac = clamp((before - surface.dryDeposit[gp]) / before, 0, 1);
+        if (dissolvedFrac > 0.01) {
+          surface.toothLoad[gp] = Math.max(0, surface.toothLoad[gp] * (1 - dissolvedFrac * 0.42));
+        }
+      }
+    }
   }
 
   // Sync combined buffers inside dirty rect
