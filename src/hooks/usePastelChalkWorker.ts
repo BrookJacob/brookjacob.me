@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  generatePastelChalk,
-  type PastelChalkParams,
-  type PastelChalkResult,
-  type PastelProgressFrame,
-} from '../lib/pastelChalk';
-import {
-  buildPastelReductionBundle,
-  type BuildPastelReductionBundleInput,
-} from '../lib/pastelExport';
+import type {
+  PastelChalkParams,
+  PastelChalkResult,
+  PastelProgressFrame,
+} from '../lib/pastelTypesAndComposite';
+import type { BuildPastelReductionBundleInput } from '../lib/pastelExport';
 import {
   replayTouchUpOpsTiled,
   type PastelTouchUpOp,
   type PastelWorkingSurface,
   type TiledTouchUpHistoryEntry,
 } from '../lib/pastelTouchUp';
+import type {
+  NeocolorCalibrationLayout,
+  NeocolorScanIngestionResult,
+} from '../lib/pastelCalibration';
 import type { PastelWorkerRequest, PastelWorkerResponse } from '../workers/pastelChalk.worker';
 
 const HIGH_RES_PROXY_THRESHOLD = 1200;
@@ -107,6 +107,15 @@ export function usePastelChalkWorker(
       }
     >
   >(new Map());
+  const pendingCalibrationsRef = useRef<
+    Map<
+      number,
+      {
+        resolve: (res: NeocolorScanIngestionResult) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
 
   const spawnFullWorker = useCallback((): Worker | null => {
     if (typeof Worker === 'undefined') return null;
@@ -140,6 +149,15 @@ export function usePastelChalkWorker(
         return;
       }
 
+      if (msg.kind === 'calibrate-result') {
+        const cal = pendingCalibrationsRef.current.get(msg.requestId);
+        if (cal) {
+          pendingCalibrationsRef.current.delete(msg.requestId);
+          cal.resolve(msg.result);
+        }
+        return;
+      }
+
       if (msg.kind === 'error') {
         const exp = pendingExportsRef.current.get(msg.requestId);
         if (exp) {
@@ -151,6 +169,12 @@ export function usePastelChalkWorker(
         if (rep) {
           pendingReplaysRef.current.delete(msg.requestId);
           rep.reject(new Error(msg.error));
+          return;
+        }
+        const cal = pendingCalibrationsRef.current.get(msg.requestId);
+        if (cal) {
+          pendingCalibrationsRef.current.delete(msg.requestId);
+          cal.reject(new Error(msg.error));
           return;
         }
       }
@@ -191,6 +215,10 @@ export function usePastelChalkWorker(
         rep.reject(new Error(err.message || 'Pastel worker failed.'));
       }
       pendingReplaysRef.current.clear();
+      for (const [, cal] of pendingCalibrationsRef.current) {
+        cal.reject(new Error(err.message || 'Pastel worker failed.'));
+      }
+      pendingCalibrationsRef.current.clear();
       flushPending();
     };
     syncedFullImageKeyRef.current = '';
@@ -253,6 +281,10 @@ export function usePastelChalkWorker(
         rep.reject(new Error('Pastel worker terminated.'));
       }
       pendingReplaysRef.current.clear();
+      for (const [, cal] of pendingCalibrationsRef.current) {
+        cal.reject(new Error('Pastel worker terminated.'));
+      }
+      pendingCalibrationsRef.current.clear();
       workerRef.current?.terminate();
       workerRef.current = null;
       proxyWorkerRef.current?.terminate();
@@ -457,18 +489,26 @@ export function usePastelChalkWorker(
         };
         worker.postMessage(msg, transfers);
       } else {
+        // Dynamic import keeps the worker-only synthesis DSP engine out of the main-thread bundle
         const ctx = c.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
         const imgData = ctx.getImageData(0, 0, c.width, c.height);
-        try {
-          const res = generatePastelChalk(imgData.data, c.width, c.height, params);
-          setResult(res);
-          setError(null);
-        } catch (err) {
-          setError(err instanceof Error ? err.message : 'Pastel rendering failed.');
-        } finally {
-          setIsProcessing(false);
-        }
+        const w = c.width;
+        const h = c.height;
+        void import('../lib/pastelChalk')
+          .then(({ generatePastelChalk }) => {
+            if (reqId !== latestGenReqIdRef.current) return;
+            const res = generatePastelChalk(imgData.data, w, h, params);
+            setResult(res);
+            setError(null);
+          })
+          .catch((err) => {
+            if (reqId !== latestGenReqIdRef.current) return;
+            setError(err instanceof Error ? err.message : 'Pastel rendering failed.');
+          })
+          .finally(() => {
+            if (reqId === latestGenReqIdRef.current) setIsProcessing(false);
+          });
       }
     };
 
@@ -484,11 +524,12 @@ export function usePastelChalkWorker(
     const scheduleFull = () => {
       const worker = workerRef.current;
       if (worker && busyRef.current) {
-        // Only terminate & respawn a stale high-res full job if it's been running >800ms with no export/replay in flight
+        // Only terminate & respawn a stale high-res full job if it's been running >800ms with no side jobs in flight
         if (
           busyIsFullHighResRef.current &&
           pendingExportsRef.current.size === 0 &&
           pendingReplaysRef.current.size === 0 &&
+          pendingCalibrationsRef.current.size === 0 &&
           performance.now() - busyStartedAtRef.current > FULL_RES_ABORT_MS
         ) {
           worker.terminate();
@@ -523,14 +564,17 @@ export function usePastelChalkWorker(
 
   const exportReductionBundle = useCallback(
     (
-      input: BuildPastelReductionBundleInput
+      input: BuildPastelReductionBundleInput,
+      options?: { transferComposite?: boolean }
     ): Promise<{ zipBytes: Uint8Array; passCount: number }> => {
       const worker = workerRef.current;
       if (!worker) {
-        return buildPastelReductionBundle(input).then((b) => ({
-          zipBytes: b.zipBytes,
-          passCount: b.passCount,
-        }));
+        return import('../lib/pastelExport').then(({ buildPastelReductionBundle }) =>
+          buildPastelReductionBundle(input).then((b) => ({
+            zipBytes: b.zipBytes,
+            passCount: b.passCount,
+          }))
+        );
       }
       const reqId = ++reqIdRef.current;
       return new Promise((resolve, reject) => {
@@ -540,7 +584,14 @@ export function usePastelChalkWorker(
           requestId: reqId,
           input,
         };
-        worker.postMessage(msg);
+        const transfers: Transferable[] = [];
+        if (options?.transferComposite) {
+          const comp = 'source' in input ? input.source.compositeRgba : input.compositeRgba;
+          if (comp && comp.buffer instanceof ArrayBuffer) {
+            transfers.push(comp.buffer);
+          }
+        }
+        worker.postMessage(msg, transfers);
       });
     },
     []
@@ -572,5 +623,83 @@ export function usePastelChalkWorker(
     []
   );
 
-  return { result, progress, isProcessing, error, exportReductionBundle, replayTouchUpOpsAsync };
+  const calibrateSwatchScanAsync = useCallback(
+    (
+      rgba: Uint8ClampedArray,
+      width: number,
+      height: number,
+      layout: NeocolorCalibrationLayout
+    ): Promise<NeocolorScanIngestionResult> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        return import('../lib/pastelCalibration').then(({ ingestNeocolorSwatchScan }) =>
+          ingestNeocolorSwatchScan(rgba, width, height, layout, { includeWarpedPreview: false })
+        );
+      }
+      const reqId = ++reqIdRef.current;
+      return new Promise((resolve, reject) => {
+        pendingCalibrationsRef.current.set(reqId, { resolve, reject });
+        const msg: PastelWorkerRequest = {
+          type: 'calibrate-scan',
+          requestId: reqId,
+          rgba,
+          width,
+          height,
+          layout,
+          includeWarpedPreview: false,
+        };
+        const transfers: Transferable[] = rgba.buffer instanceof ArrayBuffer ? [rgba.buffer] : [];
+        worker.postMessage(msg, transfers);
+      });
+    },
+    []
+  );
+
+  const runSyntheticCalibrationAsync = useCallback(
+    (
+      layout: NeocolorCalibrationLayout,
+      paperHex: string
+    ): Promise<NeocolorScanIngestionResult> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        return import('../lib/pastelCalibration').then(
+          ({ generateSyntheticNeocolorScan, ingestNeocolorSwatchScan }) => {
+            const synth = generateSyntheticNeocolorScan(layout, {
+              width: 900,
+              paperHex,
+              distort: true,
+            });
+            return ingestNeocolorSwatchScan(synth.rgba, synth.width, synth.height, layout, {
+              includeWarpedPreview: false,
+            });
+          }
+        );
+      }
+      const reqId = ++reqIdRef.current;
+      return new Promise((resolve, reject) => {
+        pendingCalibrationsRef.current.set(reqId, { resolve, reject });
+        const msg: PastelWorkerRequest = {
+          type: 'calibrate-synthetic',
+          requestId: reqId,
+          layout,
+          paperHex,
+          width: 900,
+          distort: true,
+        };
+        worker.postMessage(msg);
+      });
+    },
+    []
+  );
+
+  return {
+    result,
+    progress,
+    isProcessing,
+    error,
+    exportReductionBundle,
+    replayTouchUpOpsAsync,
+    calibrateSwatchScanAsync,
+    runSyntheticCalibrationAsync,
+  };
 }

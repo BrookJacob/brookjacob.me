@@ -61,7 +61,7 @@ import {
   type PastelStickSwatch,
   type PastelViewMode,
   type StickGripMode,
-} from '../lib/pastelChalk';
+} from '../lib/pastelTypesAndComposite';
 import {
   deleteCalibrationProfile,
   listCalibrationProfiles,
@@ -120,7 +120,7 @@ import {
 } from '../lib/studioHandoff';
 import { getStudioUrl } from '../lib/urls';
 import { rgbToHex } from '../lib/colorMath';
-import { PastelMixLab, type ActiveMixBrushSelection } from './pastel/PastelMixLab';
+import type { ActiveMixBrushSelection } from './pastel/PastelMixLab';
 import { LayerDiminishingReturnsChart } from './pastel/LayerDiminishingReturnsChart';
 import type { ImageCoord } from '../lib/viewport';
 import {
@@ -149,6 +149,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  bytesToBlob,
   clampWorkingResolution,
   clearDraft,
   downloadBlob,
@@ -179,6 +180,9 @@ const StudioTransferTileTab = lazy(() =>
 );
 const SwatchCalibrationDialog = lazy(() =>
   import('./pastel/SwatchCalibrationDialog').then((m) => ({ default: m.SwatchCalibrationDialog }))
+);
+const PastelMixLab = lazy(() =>
+  import('./pastel/PastelMixLab').then((m) => ({ default: m.PastelMixLab }))
 );
 
 interface PastelSnapshot {
@@ -1150,6 +1154,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     error: workerError,
     exportReductionBundle,
     replayTouchUpOpsAsync,
+    calibrateSwatchScanAsync,
+    runSyntheticCalibrationAsync,
   } = usePastelChalkWorker(sourceCanvasRef, image.imageVersion, params);
 
   // Sync mutable working surface lazily: avoid cloning ~500 MB until the user actually draws a touch-up.
@@ -1716,6 +1722,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     key: string;
     canvas: HTMLCanvasElement;
   } | null>(null);
+  const exportRawPngCacheRef = useRef<{
+    canvasKey: string;
+    rawBytes: Uint8Array;
+  } | null>(null);
   const exportEncodedCacheRef = useRef<{
     canvasKey: string;
     format: ExportImageFormat;
@@ -1725,7 +1735,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   } | null>(null);
 
   const exportCanvasKey = result
-    ? `${result.width}x${result.height}|${touchUpVersion}|${isMirrored ? 1 : 0}|${params.paperHex}|${params.toothStrength}|${params.impastoRelief}`
+    ? `${result.width}x${result.height}|${outputRenderVersion}|${touchUpVersion}|${isMirrored ? 1 : 0}|${params.paperHex}|${params.toothStrength}|${params.impastoRelief}`
     : '';
 
   const renderCompositeCanvas = useCallback((): HTMLCanvasElement | null => {
@@ -1733,36 +1743,63 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     if (exportCanvasCacheRef.current?.key === exportCanvasKey) {
       return exportCanvasCacheRef.current.canvas;
     }
-    const c = document.createElement('canvas');
-    c.width = result.width;
-    c.height = result.height;
-    const ctx = c.getContext('2d');
-    if (!ctx) return null;
-    const rgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
-      toothStrength: params.toothStrength,
-      impastoRelief: params.impastoRelief,
-    });
-    ctx.putImageData(
-      createZeroCopyImageData(rgba, result.width, result.height),
-      0,
-      0
-    );
-    let finalCanvas = c;
+
+    // Reuse already-painted live output canvas when in composite view (avoids 66 MB offscreen canvas + re-composite)
+    const liveCanvas = outputCanvasRef.current;
+    const canReuseLive =
+      Boolean(liveCanvas) &&
+      Boolean(outputImageDataRef.current) &&
+      !liveProgress &&
+      viewMode === 'composite' &&
+      liveCanvas!.width === result.width &&
+      liveCanvas!.height === result.height;
+
+    let baseCanvas: HTMLCanvasElement;
+    if (canReuseLive) {
+      baseCanvas = liveCanvas!;
+    } else {
+      const c = document.createElement('canvas');
+      c.width = result.width;
+      c.height = result.height;
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      const rgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
+        toothStrength: params.toothStrength,
+        impastoRelief: params.impastoRelief,
+      });
+      ctx.putImageData(
+        createZeroCopyImageData(rgba, result.width, result.height),
+        0,
+        0
+      );
+      baseCanvas = c;
+    }
+
+    let finalCanvas = baseCanvas;
     if (isMirrored) {
       const m = document.createElement('canvas');
-      m.width = c.width;
-      m.height = c.height;
+      m.width = baseCanvas.width;
+      m.height = baseCanvas.height;
       const mCtx = m.getContext('2d');
       if (mCtx) {
-        mCtx.translate(c.width, 0);
+        mCtx.translate(baseCanvas.width, 0);
         mCtx.scale(-1, 1);
-        mCtx.drawImage(c, 0, 0);
+        mCtx.drawImage(baseCanvas, 0, 0);
         finalCanvas = m;
       }
     }
     exportCanvasCacheRef.current = { key: exportCanvasKey, canvas: finalCanvas };
     return finalCanvas;
-  }, [result, exportCanvasKey, isMirrored, params.paperHex, params.toothStrength, params.impastoRelief]);
+  }, [
+    result,
+    exportCanvasKey,
+    isMirrored,
+    liveProgress,
+    viewMode,
+    params.paperHex,
+    params.toothStrength,
+    params.impastoRelief,
+  ]);
 
   const encodeActiveOutputBlob = useCallback(
     async (includePngDpi: boolean): Promise<Blob | null> => {
@@ -1776,17 +1813,24 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       ) {
         return cached.blob;
       }
-      const canvas = renderCompositeCanvas();
-      if (!canvas) return null;
 
       let blob: Blob;
       if (exportFormat === 'png' && includePngDpi) {
-        const rawBytes = await canvasToPngBytes(canvas);
+        // Cache raw PNG bytes separately from pHYs DPI injection so toggling 300 <-> 600 DPI takes < 1 ms
+        let rawBytes: Uint8Array;
+        if (exportRawPngCacheRef.current?.canvasKey === exportCanvasKey) {
+          rawBytes = exportRawPngCacheRef.current.rawBytes;
+        } else {
+          const canvas = renderCompositeCanvas();
+          if (!canvas) return null;
+          rawBytes = await canvasToPngBytes(canvas);
+          exportRawPngCacheRef.current = { canvasKey: exportCanvasKey, rawBytes };
+        }
         const dpiBytes = injectPngDpi(rawBytes, exportDpi);
-        const copy = new Uint8Array(dpiBytes.byteLength);
-        copy.set(dpiBytes);
-        blob = new Blob([copy], { type: 'image/png' });
+        blob = bytesToBlob(dpiBytes, 'image/png');
       } else {
+        const canvas = renderCompositeCanvas();
+        if (!canvas) return null;
         blob = await encodeCanvasToBlob(canvas, {
           format: exportFormat,
           quality: exportQuality,
@@ -1826,17 +1870,18 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           if (!cancelled) setIsEstimatingExportSize(false);
         }
       })();
-    }, 90);
+    }, 250);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
   }, [ws.isExportOpen, result, isProcessing, encodeActiveOutputBlob]);
 
-  // Clear cached composite canvas when dialog closes to free memory
+  // Clear cached composite canvas & raw PNG bytes when dialog closes to free memory
   useEffect(() => {
     if (!ws.isExportOpen) {
       exportCanvasCacheRef.current = null;
+      exportRawPngCacheRef.current = null;
       exportEncodedCacheRef.current = null;
       setExportPreviewBytes(null);
     }
@@ -1986,10 +2031,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     }
 
     const bytes = injectPngDpi(await canvasToPngBytes(canvas), 300);
-    const copy = new Uint8Array(bytes.byteLength);
-    copy.set(bytes);
     downloadBlob(
-      new Blob([copy], { type: 'image/png' }),
+      bytesToBlob(bytes, 'image/png'),
       `${getFilenameStem(image.sourceFilenameStem)}-neocolor-ii-sticks-${sticks.length}.png`
     );
     ws.notify(`Exported Caran d'Ache Neocolor II (${sticks.length} sticks) Reference Card PNG.`);
@@ -2011,13 +2054,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         toothStrength: params.toothStrength,
         impastoRelief: params.impastoRelief,
       });
-      const bundle = await exportReductionBundle({
-        name: image.sourceFilenameStem,
-        result,
-        params,
-        compositeRgba,
-        mirrorForTransfer: mirrorTransferLayers,
-      });
+      const bundle = await exportReductionBundle(
+        {
+          name: image.sourceFilenameStem,
+          source: {
+            width: result.width,
+            height: result.height,
+            sticks: result.sticks,
+            stickMap: result.stickMap,
+            compositeRgba,
+            paperHex: params.paperHex,
+          },
+          mirrorForTransfer: mirrorTransferLayers,
+        },
+        { transferComposite: compositeRgba.buffer !== result.compositeRgba.buffer }
+      );
       await saveStudioHandoff({
         sourceStudio: 'pastel-chalk',
         targetStudio: 'block-transfer',
@@ -2037,7 +2088,17 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     } finally {
       setIsExportingLayers(false);
     }
-  }, [result, params, image.sourceFilenameStem, mirrorTransferLayers, exportReductionBundle, ws.notify]);
+  }, [
+    result,
+    params.paperHex,
+    params.toothStrength,
+    params.impastoRelief,
+    params.drawingWidthIn,
+    image.sourceFilenameStem,
+    mirrorTransferLayers,
+    exportReductionBundle,
+    ws.notify,
+  ]);
 
   const handleDownloadReductionLayersZip = useCallback(async () => {
     if (!result || result.width === 0) return;
@@ -2047,17 +2108,23 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         toothStrength: params.toothStrength,
         impastoRelief: params.impastoRelief,
       });
-      const bundle = await exportReductionBundle({
-        name: image.sourceFilenameStem,
-        result,
-        params,
-        compositeRgba,
-        mirrorForTransfer: mirrorTransferLayers,
-      });
-      const copy = new Uint8Array(bundle.zipBytes.byteLength);
-      copy.set(bundle.zipBytes);
+      const bundle = await exportReductionBundle(
+        {
+          name: image.sourceFilenameStem,
+          source: {
+            width: result.width,
+            height: result.height,
+            sticks: result.sticks,
+            stickMap: result.stickMap,
+            compositeRgba,
+            paperHex: params.paperHex,
+          },
+          mirrorForTransfer: mirrorTransferLayers,
+        },
+        { transferComposite: compositeRgba.buffer !== result.compositeRgba.buffer }
+      );
       downloadBlob(
-        new Blob([copy], { type: 'application/zip' }),
+        bytesToBlob(bundle.zipBytes, 'application/zip'),
         `${getFilenameStem(image.sourceFilenameStem)}-neocolor-layers-${bundle.passCount}passes${mirrorTransferLayers ? '-mirrored' : ''}.zip`
       );
       ws.notify(
@@ -2071,7 +2138,16 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     } finally {
       setIsExportingLayers(false);
     }
-  }, [result, params, image.sourceFilenameStem, mirrorTransferLayers, exportReductionBundle, ws.notify]);
+  }, [
+    result,
+    params.paperHex,
+    params.toothStrength,
+    params.impastoRelief,
+    image.sourceFilenameStem,
+    mirrorTransferLayers,
+    exportReductionBundle,
+    ws.notify,
+  ]);
 
   const buildOutputPngPayload = useCallback(async () => {
     if (!result) return null;
@@ -3995,20 +4071,28 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 title="Pastel Mix Lab & Recipe Solver"
                 badge={`${enabledStickCodes.length} sticks`}
               >
-                <PastelMixLab
-                  enabledCodes={enabledStickCodes}
-                  medium={params.medium}
-                  paperHex={params.paperHex}
-                  calibratedPalette={params.calibratedPalette}
-                  targetHex={solverTargetHex}
-                  onTargetHexChange={setSolverTargetHex}
-                  artworkMixRecipes={result?.mixRecipes}
-                  inspectMixRequest={inspectMixRequest}
-                  onLoadMixBrush={handleLoadMixBrush}
-                  onPickSingleStick={handlePickSingleStick}
-                  onEnableStickCode={handleEnableStickCode}
-                  onActivateEyedropper={handleActivateMixEyedropper}
-                />
+                <Suspense
+                  fallback={
+                    <div className="py-4 text-center text-xs font-mono text-paper-muted dark:text-carbon-muted">
+                      Loading Mix Lab &amp; Recipe Solver…
+                    </div>
+                  }
+                >
+                  <PastelMixLab
+                    enabledCodes={enabledStickCodes}
+                    medium={params.medium}
+                    paperHex={params.paperHex}
+                    calibratedPalette={params.calibratedPalette}
+                    targetHex={solverTargetHex}
+                    onTargetHexChange={setSolverTargetHex}
+                    artworkMixRecipes={result?.mixRecipes}
+                    inspectMixRequest={inspectMixRequest}
+                    onLoadMixBrush={handleLoadMixBrush}
+                    onPickSingleStick={handlePickSingleStick}
+                    onEnableStickCode={handleEnableStickCode}
+                    onActivateEyedropper={handleActivateMixEyedropper}
+                  />
+                </Suspense>
               </StudioSection>
             </Accordion.Root>
           )}
@@ -4343,8 +4427,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 }}
                 onSaveProfile={async (profile, activate, applyPaperHex) => {
                   await saveCalibrationProfile(profile);
-                  const updated = await listCalibrationProfiles();
-                  setCalibrationProfiles(updated);
+                  setCalibrationProfiles((prev) =>
+                    [profile, ...prev.filter((p) => p.id !== profile.id)].sort((a, b) =>
+                      b.createdAt.localeCompare(a.createdAt)
+                    )
+                  );
                   if (activate) setActiveCalibrationId(profile.id);
                   if (applyPaperHex) updateParams({ paperHex: profile.paperHex });
                   ws.notify(
@@ -4353,11 +4440,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 }}
                 onDeleteProfile={async (id) => {
                   await deleteCalibrationProfile(id);
-                  const updated = await listCalibrationProfiles();
-                  setCalibrationProfiles(updated);
+                  setCalibrationProfiles((prev) => prev.filter((p) => p.id !== id));
                   if (activeCalibrationId === id) setActiveCalibrationId(null);
                   ws.notify('Deleted calibration profile.');
                 }}
+                onIngestScan={calibrateSwatchScanAsync}
+                onRunSyntheticScan={runSyntheticCalibrationAsync}
                 onNotify={ws.notify}
               />
             </Suspense>
