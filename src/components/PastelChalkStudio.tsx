@@ -58,6 +58,7 @@ import {
   type PastelFormMode,
   type PastelMedium,
   type PastelPaperType,
+  type PastelStickSwatch,
   type PastelViewMode,
   type StickGripMode,
 } from '../lib/pastelChalk';
@@ -68,23 +69,28 @@ import {
 } from '../lib/pastelCalibrationDb';
 import type { NeocolorCalibrationProfile } from '../lib/pastelCalibration';
 import {
+  DEFAULT_TOUCHUP_HISTORY_MAX_BYTES,
   applyTouchUpSegment,
-  buildBeforePatchFromCow,
+  applyWetBrushPointsBatch,
+  buildTiledPatchFromCow,
   captureCowTilesForRect,
-  captureSurfacePatch,
+  captureTiledAfterPatch,
   cloneWorkingSurface,
   computeOpDirtyRect,
   createTiledCowSnapshot,
-  replayTouchUpOps,
-  restoreSurfacePatch,
+  replayTouchUpOpsTiled,
+  resolvePaintStickSpec,
+  restoreTiledSurfacePatch,
   surfaceToResultView,
+  trimTiledHistoryStack,
   unionDirtyRects,
   type DirtyRect,
   type PastelTouchUpOp,
   type PastelTouchUpTool,
   type PastelWorkingSurface,
+  type ResolvedPaintBrushSpec,
   type TiledCowSurfaceSnapshot,
-  type TouchUpHistoryEntry,
+  type TiledTouchUpHistoryEntry,
   type TouchUpPoint,
 } from '../lib/pastelTouchUp';
 import { createZeroCopyImageData, getReusableImageData } from '../lib/canvasUtils';
@@ -406,7 +412,7 @@ const StickAngleInput: FC<{
   name: string;
   value?: number;
   autoAngleDeg: number;
-  onChange: (next?: number) => void;
+  onChange: (code: string, next?: number) => void;
 }> = memo(({ code, name, value, autoAngleDeg, onChange }) => {
   const [draft, setDraft] = useState<string | null>(null);
   const isCustom = typeof value === 'number' && Number.isFinite(value);
@@ -414,12 +420,12 @@ const StickAngleInput: FC<{
   const commit = (raw: string) => {
     const trimmed = raw.trim();
     if (trimmed === '') {
-      if (isCustom) onChange(undefined);
+      if (isCustom) onChange(code, undefined);
     } else {
       const parsed = parseFloat(trimmed);
       if (Number.isFinite(parsed)) {
         const clamped = Math.min(180, Math.max(0, Math.round(parsed)));
-        if (clamped !== value) onChange(clamped);
+        if (clamped !== value) onChange(code, clamped);
       }
     }
     setDraft(null);
@@ -445,12 +451,12 @@ const StickAngleInput: FC<{
           const raw = e.target.value;
           setDraft(raw);
           if (raw.trim() === '') {
-            if (isCustom) onChange(undefined);
+            if (isCustom) onChange(code, undefined);
             return;
           }
           const parsed = parseFloat(raw);
           if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 180) {
-            onChange(Math.round(parsed));
+            onChange(code, Math.round(parsed));
           }
         }}
         onBlur={(e) => commit(e.target.value)}
@@ -472,7 +478,7 @@ const StickAngleInput: FC<{
       {isCustom && (
         <button
           type="button"
-          onClick={() => onChange(undefined)}
+          onClick={() => onChange(code, undefined)}
           aria-label={`Reset ${code} ${name} angle to auto`}
           title="Reset to automatic angle"
           className="px-1 py-0.5 text-[10px] leading-none rounded text-paper-muted hover:text-paper-text dark:text-carbon-muted dark:hover:text-carbon-text cursor-pointer"
@@ -814,15 +820,19 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const strokeCowSnapshotRef = useRef<TiledCowSurfaceSnapshot | null>(null);
   const strokeDirtyRectRef = useRef<DirtyRect | null>(null);
   const pendingPaintDirtyRectRef = useRef<DirtyRect | null>(null);
+  const skipNextTouchUpPaintRef = useRef<boolean>(false);
   const outputImageDataRef = useRef<ImageData | null>(null);
   const strokePointsRef = useRef<TouchUpPoint[]>([]);
+  const pendingStrokePointsRef = useRef<TouchUpPoint[]>([]);
+  const activePaintBrushRef = useRef<ResolvedPaintBrushSpec | null>(null);
   const activeStrokeToolRef = useRef<PastelTouchUpTool | null>(null);
   const lastPointRef = useRef<TouchUpPoint | null>(null);
-  const touchUpUndoRef = useRef<TouchUpHistoryEntry[]>([]);
-  const touchUpRedoRef = useRef<TouchUpHistoryEntry[]>([]);
+  const touchUpUndoRef = useRef<TiledTouchUpHistoryEntry[]>([]);
+  const touchUpRedoRef = useRef<TiledTouchUpHistoryEntry[]>([]);
   const undoTimelineRef = useRef<TimelineKind[]>([]);
   const redoTimelineRef = useRef<TimelineKind[]>([]);
   const rafPaintRef = useRef<number | null>(null);
+  const rafStrokeFlushRef = useRef<number | null>(null);
 
   const trueStickColorId = useId();
   const subtractiveMixingId = useId();
@@ -848,11 +858,15 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     };
   }, [baseParams, activeCalibrationProfile]);
 
+  const disabledStickSet = useMemo(
+    () => new Set(params.disabledStickCodes),
+    [params.disabledStickCodes]
+  );
+
   const enabledStickCodes = useMemo(() => {
-    const disabled = new Set(params.disabledStickCodes);
-    const list = NEOCOLOR_II_30_SET.filter((s) => !disabled.has(s.code)).map((s) => s.code);
+    const list = NEOCOLOR_II_30_SET.filter((s) => !disabledStickSet.has(s.code)).map((s) => s.code);
     return list.length > 0 ? list : NEOCOLOR_II_30_SET.map((s) => s.code);
-  }, [params.disabledStickCodes]);
+  }, [disabledStickSet]);
 
   const syncTouchUpFlags = useCallback(() => {
     setTouchUpCount(touchUpUndoRef.current.length);
@@ -860,17 +874,53 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     setCanRedoTouchUp(touchUpRedoRef.current.length > 0);
   }, []);
 
+  const historyUpdate = history.update;
+  const historyUndo = history.undo;
+  const historyRedo = history.redo;
+  const historyCanUndoRef = useRef(history.canUndo);
+  historyCanUndoRef.current = history.canUndo;
+  const historyCanRedoRef = useRef(history.canRedo);
+  historyCanRedoRef.current = history.canRedo;
+
   const updateParams = useCallback(
     (patch: Partial<PastelChalkParams>, coalesceKey: string | null = null) => {
       setActiveRecipeId(null);
-      history.update((prev) => ({ ...prev, params: { ...prev.params, ...patch } }), coalesceKey);
+      historyUpdate((prev) => ({ ...prev, params: { ...prev.params, ...patch } }), coalesceKey);
       const last = undoTimelineRef.current[undoTimelineRef.current.length - 1];
       if (!coalesceKey || last !== 'param') {
         undoTimelineRef.current.push('param');
       }
       redoTimelineRef.current = [];
     },
-    [history.update]
+    [historyUpdate]
+  );
+
+  const handleSelectLayersFromChart = useCallback(
+    (next: number) => updateParams({ layers: next }, 'layers'),
+    [updateParams]
+  );
+
+  const handleToggleToothFillView = useCallback(() => {
+    setViewMode((prev) => (prev === 'tooth-fill' ? 'composite' : 'tooth-fill'));
+  }, []);
+
+  const handleStickAngleChange = useCallback(
+    (code: string, nextDeg?: number) => {
+      setActiveRecipeId(null);
+      historyUpdate((prev) => {
+        const nextMap = { ...(prev.params.stickAngles ?? {}) };
+        if (typeof nextDeg === 'number') {
+          nextMap[code] = nextDeg;
+        } else {
+          delete nextMap[code];
+        }
+        return { ...prev, params: { ...prev.params, stickAngles: nextMap } };
+      }, `stickAngle:${code}`);
+      const last = undoTimelineRef.current[undoTimelineRef.current.length - 1];
+      if (last !== 'param') undoTimelineRef.current.push('param');
+      redoTimelineRef.current = [];
+    },
+    [historyUpdate]
   );
 
   // Unified chronological Undo / Redo across both parameter changes and manual touch-up strokes
@@ -879,7 +929,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     if (top === 'touchup' && touchUpUndoRef.current.length > 0 && workingSurfaceRef.current) {
       undoTimelineRef.current.pop();
       const entry = touchUpUndoRef.current.pop()!;
-      const dirty = restoreSurfacePatch(workingSurfaceRef.current, entry.before);
+      const dirty = restoreTiledSurfacePatch(workingSurfaceRef.current, entry.before);
       pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, dirty);
       touchUpRedoRef.current.push(entry);
       redoTimelineRef.current.push('touchup');
@@ -887,30 +937,30 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       setTouchUpVersion((v) => v + 1);
       return;
     }
-    if (history.canUndo) {
+    if (historyCanUndoRef.current) {
       if (top === 'param') {
         undoTimelineRef.current.pop();
         redoTimelineRef.current.push('param');
       }
-      history.undo();
+      historyUndo();
       return;
     }
     if (touchUpUndoRef.current.length > 0 && workingSurfaceRef.current) {
       const entry = touchUpUndoRef.current.pop()!;
-      const dirty = restoreSurfacePatch(workingSurfaceRef.current, entry.before);
+      const dirty = restoreTiledSurfacePatch(workingSurfaceRef.current, entry.before);
       pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, dirty);
       touchUpRedoRef.current.push(entry);
       syncTouchUpFlags();
       setTouchUpVersion((v) => v + 1);
     }
-  }, [history, syncTouchUpFlags]);
+  }, [historyUndo, syncTouchUpFlags]);
 
   const handleUnifiedRedo = useCallback(() => {
     const top = redoTimelineRef.current[redoTimelineRef.current.length - 1];
     if (top === 'touchup' && touchUpRedoRef.current.length > 0 && workingSurfaceRef.current) {
       redoTimelineRef.current.pop();
       const entry = touchUpRedoRef.current.pop()!;
-      const dirty = restoreSurfacePatch(workingSurfaceRef.current, entry.after);
+      const dirty = restoreTiledSurfacePatch(workingSurfaceRef.current, entry.after);
       pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, dirty);
       touchUpUndoRef.current.push(entry);
       undoTimelineRef.current.push('touchup');
@@ -918,30 +968,30 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       setTouchUpVersion((v) => v + 1);
       return;
     }
-    if (history.canRedo) {
+    if (historyCanRedoRef.current) {
       if (top === 'param') {
         redoTimelineRef.current.pop();
         undoTimelineRef.current.push('param');
       }
-      history.redo();
+      historyRedo();
       return;
     }
     if (touchUpRedoRef.current.length > 0 && workingSurfaceRef.current) {
       const entry = touchUpRedoRef.current.pop()!;
-      const dirty = restoreSurfacePatch(workingSurfaceRef.current, entry.after);
+      const dirty = restoreTiledSurfacePatch(workingSurfaceRef.current, entry.after);
       pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, dirty);
       touchUpUndoRef.current.push(entry);
       syncTouchUpFlags();
       setTouchUpVersion((v) => v + 1);
     }
-  }, [history, syncTouchUpFlags]);
+  }, [historyRedo, syncTouchUpFlags]);
 
   const wsRef = useRef<{ setActiveRailTool?: (tool: string) => void }>({});
 
   const handleExtraKey = useCallback(
     (key: string) => {
       if (key === 'm') {
-        history.update((prev) => ({ ...prev, isMirrored: !prev.isMirrored }), null);
+        historyUpdate((prev) => ({ ...prev, isMirrored: !prev.isMirrored }), null);
         undoTimelineRef.current.push('param');
         redoTimelineRef.current = [];
       } else if (key === '1') {
@@ -970,7 +1020,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         setBrushRadiusPx((r) => Math.min(60, r + 3));
       }
     },
-    [history]
+    [historyUpdate]
   );
 
   const ws = useStudioWorkspace({
@@ -1099,10 +1149,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     isProcessing,
     error: workerError,
     exportReductionBundle,
+    replayTouchUpOpsAsync,
   } = usePastelChalkWorker(sourceCanvasRef, image.imageVersion, params);
 
   // Sync mutable working surface lazily: avoid cloning ~500 MB until the user actually draws a touch-up.
-  // When recorded touch-up strokes exist, replay them deterministically onto the fresh base render.
+  // When recorded touch-up strokes exist, replay them deterministically (offloading heavy replays to the worker).
   useEffect(() => {
     if (!rawResult || rawResult.width === 0) {
       workingSurfaceRef.current = null;
@@ -1111,17 +1162,61 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       return;
     }
     const existingOps = touchUpUndoRef.current.map((e) => e.op);
-    if (existingOps.length > 0) {
-      const replayed = replayTouchUpOps(rawResult, existingOps, params);
+    if (existingOps.length === 0) {
+      workingSurfaceRef.current = null;
+      pendingPaintDirtyRectRef.current = null;
+      // The rawResult repaint effect handles the single full paint; skip duplicate touchUpVersion repaint
+      skipNextTouchUpPaintRef.current = true;
+      setTouchUpVersion((v) => v + 1);
+      return;
+    }
+
+    const offloadToWorker =
+      existingOps.length > 2 || Math.max(rawResult.width, rawResult.height) > 1200;
+
+    if (!offloadToWorker) {
+      const replayed = replayTouchUpOpsTiled(rawResult, existingOps, params);
+      trimTiledHistoryStack(replayed.history, MAX_TOUCHUP_UNDO, DEFAULT_TOUCHUP_HISTORY_MAX_BYTES);
       workingSurfaceRef.current = replayed.surface;
       touchUpUndoRef.current = replayed.history;
       touchUpRedoRef.current = [];
       syncTouchUpFlags();
-    } else {
-      workingSurfaceRef.current = null;
+      pendingPaintDirtyRectRef.current = null;
+      // rawResult effect in this same commit paints the already-replayed workingSurfaceRef once
+      skipNextTouchUpPaintRef.current = true;
+      setTouchUpVersion((v) => v + 1);
+      return;
     }
-    pendingPaintDirtyRectRef.current = null;
-    setTouchUpVersion((v) => v + 1);
+
+    let cancelled = false;
+    workingSurfaceRef.current = null;
+    void replayTouchUpOpsAsync(rawResult, existingOps, params)
+      .then((replayed) => {
+        if (cancelled) return;
+        trimTiledHistoryStack(replayed.history, MAX_TOUCHUP_UNDO, DEFAULT_TOUCHUP_HISTORY_MAX_BYTES);
+        workingSurfaceRef.current = replayed.surface;
+        touchUpUndoRef.current = replayed.history;
+        touchUpRedoRef.current = [];
+        syncTouchUpFlags();
+        pendingPaintDirtyRectRef.current = null;
+        skipNextTouchUpPaintRef.current = false;
+        setTouchUpVersion((v) => v + 1);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const replayed = replayTouchUpOpsTiled(rawResult, existingOps, params);
+        trimTiledHistoryStack(replayed.history, MAX_TOUCHUP_UNDO, DEFAULT_TOUCHUP_HISTORY_MAX_BYTES);
+        workingSurfaceRef.current = replayed.surface;
+        touchUpUndoRef.current = replayed.history;
+        touchUpRedoRef.current = [];
+        syncTouchUpFlags();
+        pendingPaintDirtyRectRef.current = null;
+        skipNextTouchUpPaintRef.current = false;
+        setTouchUpVersion((v) => v + 1);
+      });
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawResult]);
 
@@ -1156,6 +1251,19 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     [result?.sticks]
   );
 
+  const usedStickByCode = useMemo(() => {
+    const map = new Map<string, PastelStickSwatch>();
+    if (result?.sticks) {
+      for (const s of result.sticks) map.set(s.code, s);
+    }
+    return map;
+  }, [result?.sticks]);
+
+  const sortedUsedSticks = useMemo(
+    () => (result?.sticks ? [...result.sticks].sort((a, b) => b.coveragePct - a.coveragePct) : []),
+    [result?.sticks]
+  );
+
   const physicalMetrics = useMemo(
     () =>
       resolvePhysicalStrokeMetrics(
@@ -1171,6 +1279,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
 
   const paintOutputCanvasNow = useCallback(
     (dirtyRect?: DirtyRect | null) => {
+      if (rafPaintRef.current !== null) {
+        window.cancelAnimationFrame(rafPaintRef.current);
+        rafPaintRef.current = null;
+      }
       const canvas = outputCanvasRef.current;
       if (!canvas || !rawResult || rawResult.width === 0 || rawResult.height === 0) return;
       const activeView =
@@ -1218,12 +1330,18 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         return;
       }
 
-      const rgba = renderPastelViewRgba(activeView, viewMode, params.paperHex, {
-        toothStrength: params.toothStrength,
-        impastoRelief: params.impastoRelief,
-      });
+      // Direct-write into reusable ImageData.data (zero 66 MB intermediate buffer allocation or memcpy)
       const reusable = getReusableImageData(canvas, ctx, w, h);
-      reusable.data.set(rgba);
+      renderPastelViewRgba(
+        activeView,
+        viewMode,
+        params.paperHex,
+        {
+          toothStrength: params.toothStrength,
+          impastoRelief: params.impastoRelief,
+        },
+        reusable.data
+      );
       outputImageDataRef.current = reusable;
       ctx.putImageData(reusable, 0, 0);
     },
@@ -1238,14 +1356,19 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     setOutputRenderVersion((v) => v + 1);
   }, [paintOutputCanvasNow, rawResult]);
 
-  // Dirty-rect repaint when touch-up undo/redo/completion bumps touchUpVersion
+  // Dirty-rect repaint when touch-up undo/redo/replay bumps touchUpVersion
   useEffect(() => {
     if (!rawResult || rawResult.width === 0 || rawResult.height === 0 || touchUpVersion === 0) return;
+    if (skipNextTouchUpPaintRef.current) {
+      skipNextTouchUpPaintRef.current = false;
+      pendingPaintDirtyRectRef.current = null;
+      return;
+    }
     const dirty = pendingPaintDirtyRectRef.current;
     pendingPaintDirtyRectRef.current = null;
     if (dirty) {
       paintOutputCanvasNow(dirty);
-    } else if (workingSurfaceRef.current) {
+    } else {
       paintOutputCanvasNow(null);
     }
     setOutputRenderVersion((v) => v + 1);
@@ -1271,6 +1394,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         rafPaintRef.current = null;
         const rect = pendingPaintDirtyRectRef.current;
         pendingPaintDirtyRectRef.current = null;
+        // Guard against race where synchronous commit already flushed pending dirty rect
+        if (!rect) return;
         paintOutputCanvasNow(rect);
       });
     },
@@ -1280,6 +1405,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   useEffect(() => {
     return () => {
       if (rafPaintRef.current !== null) window.cancelAnimationFrame(rafPaintRef.current);
+      if (rafStrokeFlushRef.current !== null) window.cancelAnimationFrame(rafStrokeFlushRef.current);
     };
   }, []);
 
@@ -1290,13 +1416,90 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     ws.activeRailTool === 'wet' ||
     ws.activeRailTool === 'eyedropper';
 
+  const activeRailToolRef = useRef(ws.activeRailTool);
+  activeRailToolRef.current = ws.activeRailTool;
+  const setActiveRailTool = ws.setActiveRailTool;
+  const wsNotify = ws.notify;
+
+  const flushPendingStrokePoints = useCallback(() => {
+    if (rafStrokeFlushRef.current !== null) {
+      window.cancelAnimationFrame(rafStrokeFlushRef.current);
+      rafStrokeFlushRef.current = null;
+    }
+    const tool = activeStrokeToolRef.current;
+    const surface = workingSurfaceRef.current;
+    const cow = strokeCowSnapshotRef.current;
+    const queued = pendingStrokePointsRef.current;
+    if (!tool || !surface || !cow || queued.length === 0) return;
+
+    pendingStrokePointsRef.current = [];
+    const prev = lastPointRef.current ?? queued[0];
+    const batchPts = [prev, ...queued];
+    lastPointRef.current = queued[queued.length - 1];
+
+    let batchDirty: DirtyRect | null = null;
+    if (tool === 'wet') {
+      const preRect = computeOpDirtyRect(
+        { tool: 'wet', brushRadiusPx, waterLoad: brushWaterLoad, points: batchPts },
+        surface.width,
+        surface.height
+      );
+      if (preRect) captureCowTilesForRect(cow, surface, preRect);
+      batchDirty = applyWetBrushPointsBatch(
+        surface,
+        batchPts,
+        { brushRadiusPx, strength: brushStrength, waterLoad: brushWaterLoad },
+        params
+      );
+    } else {
+      const segOpts = {
+        stickCode: activeMixBrush ? activeMixBrush.primaryCode : activeStickCode,
+        mixStickCode: activeMixBrush?.secondaryCode,
+        mixRatio: activeMixBrush?.secondaryRatio,
+        brushRadiusPx,
+        strength: brushStrength,
+        waterLoad: brushWaterLoad,
+        preResolvedBrush: activePaintBrushRef.current ?? undefined,
+      };
+      for (let i = 1; i < batchPts.length; i++) {
+        const a = batchPts[i - 1];
+        const b = batchPts[i];
+        const preRect = computeOpDirtyRect(
+          { tool, brushRadiusPx, waterLoad: brushWaterLoad, points: [a, b] },
+          surface.width,
+          surface.height
+        );
+        if (preRect) captureCowTilesForRect(cow, surface, preRect);
+        const segDirty = applyTouchUpSegment(surface, a, b, tool, segOpts, params);
+        batchDirty = unionDirtyRects(batchDirty, segDirty);
+      }
+    }
+
+    if (batchDirty) {
+      strokeDirtyRectRef.current = unionDirtyRects(strokeDirtyRectRef.current, batchDirty);
+      pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, batchDirty);
+      const rect = pendingPaintDirtyRectRef.current;
+      pendingPaintDirtyRectRef.current = null;
+      if (rect) paintOutputCanvasNow(rect);
+    }
+  }, [
+    activeStickCode,
+    activeMixBrush,
+    brushRadiusPx,
+    brushStrength,
+    brushWaterLoad,
+    params,
+    paintOutputCanvasNow,
+  ]);
+
   const handleToolPointerDown = useCallback(
     (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
       if (!rawResult || rawResult.width === 0) return;
+      const activeTool = activeRailToolRef.current;
       const px = Math.max(0, Math.min(rawResult.width - 1, Math.round(coord.x)));
       const py = Math.max(0, Math.min(rawResult.height - 1, Math.round(coord.y)));
 
-      if (ws.activeRailTool === 'eyedropper' || e.altKey) {
+      if (activeTool === 'eyedropper' || e.altKey) {
         // Also sample exact source image RGB at (px, py) into the Mix Lab Target Solver
         let sampledHex: string | null = null;
         const srcCanvas = sourceCanvasRef.current;
@@ -1313,8 +1516,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         if (picked) {
           setActiveStickCode(picked.code);
           setActiveMixBrush(null);
-          ws.setActiveRailTool('paint');
-          ws.notify(
+          setActiveRailTool('paint');
+          wsNotify(
             sampledHex
               ? `Picked ${picked.code} ${picked.name} · Target ${sampledHex.toUpperCase()} sent to Mix Lab Solver.`
               : `Picked ${picked.code} ${picked.name} (${picked.hex.toUpperCase()}).`
@@ -1323,11 +1526,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         return;
       }
 
-      if (
-        ws.activeRailTool !== 'paint' &&
-        ws.activeRailTool !== 'smudge' &&
-        ws.activeRailTool !== 'wet'
-      ) {
+      if (activeTool !== 'paint' && activeTool !== 'smudge' && activeTool !== 'wet') {
         return;
       }
 
@@ -1335,13 +1534,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         workingSurfaceRef.current = cloneWorkingSurface(rawResult);
       }
 
-      const tool = ws.activeRailTool as PastelTouchUpTool;
+      const tool = activeTool as PastelTouchUpTool;
       activeStrokeToolRef.current = tool;
+      // Pre-resolve paint stick K8 once per stroke instead of on every coalesced pointerMove
+      activePaintBrushRef.current =
+        tool === 'paint'
+          ? resolvePaintStickSpec(
+              activeMixBrush ? activeMixBrush.primaryCode : activeStickCode,
+              activeMixBrush?.secondaryCode,
+              activeMixBrush?.secondaryRatio,
+              params
+            )
+          : null;
       // Tile-based Copy-on-Write snapshot: captures only touched 64×64 tiles (~120 KB) instead of cloning ~500 MB
-      const cow = createTiledCowSnapshot(workingSurfaceRef.current.width, workingSurfaceRef.current.height);
+      const cow = createTiledCowSnapshot(
+        workingSurfaceRef.current.width,
+        workingSurfaceRef.current.height
+      );
       strokeCowSnapshotRef.current = cow;
       const pt: TouchUpPoint = { x: coord.x, y: coord.y, pressure: e.pressure > 0 ? e.pressure : 1 };
       strokePointsRef.current = [pt];
+      pendingStrokePointsRef.current = [];
       lastPointRef.current = pt;
 
       const preRect = computeOpDirtyRect(
@@ -1363,6 +1576,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           brushRadiusPx,
           strength: brushStrength,
           waterLoad: brushWaterLoad,
+          preResolvedBrush: activePaintBrushRef.current ?? undefined,
         },
         params
       );
@@ -1371,7 +1585,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     },
     [
       rawResult,
-      ws,
+      setActiveRailTool,
+      wsNotify,
       activeStickCode,
       activeMixBrush,
       brushRadiusPx,
@@ -1384,11 +1599,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
 
   const handleToolPointerMove = useCallback(
     (coord: ImageCoord, e: ReactPointerEvent<HTMLDivElement>) => {
-      const tool = activeStrokeToolRef.current;
-      const surface = workingSurfaceRef.current;
-      const cow = strokeCowSnapshotRef.current;
-      const prev = lastPointRef.current;
-      if (!tool || !surface || !cow || !prev) return;
+      if (!activeStrokeToolRef.current || !workingSurfaceRef.current || !strokeCowSnapshotRef.current) {
+        return;
+      }
+      const prev =
+        pendingStrokePointsRef.current.length > 0
+          ? pendingStrokePointsRef.current[pendingStrokePointsRef.current.length - 1]
+          : lastPointRef.current;
+      if (!prev) return;
 
       const next: TouchUpPoint = {
         x: coord.x,
@@ -1398,37 +1616,18 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       if (Math.hypot(next.x - prev.x, next.y - prev.y) < 0.75) return;
 
       strokePointsRef.current.push(next);
-      lastPointRef.current = next;
+      pendingStrokePointsRef.current.push(next);
 
-      const preRect = computeOpDirtyRect(
-        { tool, brushRadiusPx, waterLoad: brushWaterLoad, points: [prev, next] },
-        surface.width,
-        surface.height
-      );
-      if (preRect) captureCowTilesForRect(cow, surface, preRect);
-
-      const dirty = applyTouchUpSegment(
-        surface,
-        prev,
-        next,
-        tool,
-        {
-          stickCode: activeMixBrush ? activeMixBrush.primaryCode : activeStickCode,
-          mixStickCode: activeMixBrush?.secondaryCode,
-          mixRatio: activeMixBrush?.secondaryRatio,
-          brushRadiusPx,
-          strength: brushStrength,
-          waterLoad: brushWaterLoad,
-        },
-        params
-      );
-      strokeDirtyRectRef.current = unionDirtyRects(strokeDirtyRectRef.current, dirty);
-      scheduleCanvasRepaint(dirty);
+      if (rafStrokeFlushRef.current === null) {
+        rafStrokeFlushRef.current = window.requestAnimationFrame(flushPendingStrokePoints);
+      }
     },
-    [activeStickCode, activeMixBrush, brushRadiusPx, brushStrength, brushWaterLoad, params, scheduleCanvasRepaint]
+    [flushPendingStrokePoints]
   );
 
   const finishManualStroke = useCallback(() => {
+    flushPendingStrokePoints();
+
     const tool = activeStrokeToolRef.current;
     const surface = workingSurfaceRef.current;
     const cow = strokeCowSnapshotRef.current;
@@ -1436,12 +1635,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     const points = strokePointsRef.current;
 
     activeStrokeToolRef.current = null;
+    activePaintBrushRef.current = null;
     strokeCowSnapshotRef.current = null;
     strokeDirtyRectRef.current = null;
     lastPointRef.current = null;
     strokePointsRef.current = [];
+    pendingStrokePointsRef.current = [];
 
     if (!tool || !surface || !cow || !dirty || points.length === 0) return;
+
+    // Flush any unpainted dirty pixels once before committing the stroke
+    if (pendingPaintDirtyRectRef.current) {
+      const rem = pendingPaintDirtyRectRef.current;
+      pendingPaintDirtyRectRef.current = null;
+      paintOutputCanvasNow(rem);
+    }
 
     const op: PastelTouchUpOp = {
       id: `tu-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1455,36 +1663,53 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       points,
     };
 
-    const entry: TouchUpHistoryEntry = {
+    // Store sparse 64×64 COW tiles directly (~50× less RAM than dense bounding-box slices on diagonal strokes)
+    const before = buildTiledPatchFromCow(cow, dirty);
+    const after = captureTiledAfterPatch(surface, before);
+    const entry: TiledTouchUpHistoryEntry = {
       op,
-      before: buildBeforePatchFromCow(cow, surface, dirty),
-      after: captureSurfacePatch(surface, dirty),
+      before,
+      after,
+      byteLength: before.byteLength + after.byteLength,
     };
 
     touchUpUndoRef.current.push(entry);
-    if (touchUpUndoRef.current.length > MAX_TOUCHUP_UNDO) {
-      touchUpUndoRef.current.shift();
-    }
+    trimTiledHistoryStack(
+      touchUpUndoRef.current,
+      MAX_TOUCHUP_UNDO,
+      DEFAULT_TOUCHUP_HISTORY_MAX_BYTES
+    );
     touchUpRedoRef.current = [];
     undoTimelineRef.current.push('touchup');
     redoTimelineRef.current = [];
-    pendingPaintDirtyRectRef.current = unionDirtyRects(pendingPaintDirtyRectRef.current, dirty);
     syncTouchUpFlags();
+    // Canvas is already painted up to the final point; skip redundant full-bbox repaint on pointerUp
+    skipNextTouchUpPaintRef.current = true;
     setTouchUpVersion((v) => v + 1);
-  }, [activeStickCode, activeMixBrush, brushRadiusPx, brushStrength, brushWaterLoad, syncTouchUpFlags]);
+    setOutputRenderVersion((v) => v + 1);
+  }, [
+    flushPendingStrokePoints,
+    paintOutputCanvasNow,
+    activeStickCode,
+    activeMixBrush,
+    brushRadiusPx,
+    brushStrength,
+    brushWaterLoad,
+    syncTouchUpFlags,
+  ]);
 
   const handleApplyRecipe = useCallback(
     (recipe: StudioRecipeItem<Partial<PastelChalkParams>>) => {
       setActiveRecipeId(recipe.id);
-      history.update((prev) => ({ ...prev, params: { ...prev.params, ...recipe.payload } }), null);
+      historyUpdate((prev) => ({ ...prev, params: { ...prev.params, ...recipe.payload } }), null);
       undoTimelineRef.current.push('param');
       redoTimelineRef.current = [];
-      ws.notify(`Applied "${recipe.label}" recipe.`, 'info', {
+      wsNotify(`Applied "${recipe.label}" recipe.`, 'info', {
         label: 'Undo',
         onAction: handleUnifiedUndo,
       });
     },
-    [history, ws.notify, handleUnifiedUndo]
+    [historyUpdate, wsNotify, handleUnifiedUndo]
   );
 
   const exportCanvasCacheRef = useRef<{
@@ -1903,9 +2128,9 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   }, [result]);
 
   const notesText = useMemo(() => {
-    if (!result) return '';
+    if (!result || !ws.isExportOpen) return '';
     return buildPastelRecipeNotes(image.sourceFilenameStem, params, result);
-  }, [image.sourceFilenameStem, params, result]);
+  }, [image.sourceFilenameStem, params, result, ws.isExportOpen]);
 
   const activeStickDef = NEOCOLOR_II_BY_CODE.get(activeStickCode) ?? NEOCOLOR_II_30_SET[0];
 
@@ -2595,10 +2820,9 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       type="button"
                       onClick={() => {
                         clearTouchUps();
-                        if (rawResult) {
-                          workingSurfaceRef.current = cloneWorkingSurface(rawResult);
-                          setTouchUpVersion((v) => v + 1);
-                        }
+                        workingSurfaceRef.current = null;
+                        pendingPaintDirtyRectRef.current = null;
+                        setTouchUpVersion((v) => v + 1);
                       }}
                       className="px-2 py-0.5 rounded border border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 font-mono cursor-pointer"
                     >
@@ -2750,10 +2974,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   analysis={result.layerAnalysis}
                   currentLayers={params.layers}
                   isToothFillView={viewMode === 'tooth-fill'}
-                  onSelectLayers={(next) => updateParams({ layers: next }, 'layers')}
-                  onToggleToothFillView={() =>
-                    setViewMode((prev) => (prev === 'tooth-fill' ? 'composite' : 'tooth-fill'))
-                  }
+                  onSelectLayers={handleSelectLayersFromChart}
+                  onToggleToothFillView={handleToggleToothFillView}
                 />
               )}
               {params.medium !== 'oil-pastel' ? (
@@ -3060,10 +3282,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     analysis={result.layerAnalysis}
                     currentLayers={params.layers}
                     isToothFillView={viewMode === 'tooth-fill'}
-                    onSelectLayers={(next) => updateParams({ layers: next }, 'layers')}
-                    onToggleToothFillView={() =>
-                      setViewMode((prev) => (prev === 'tooth-fill' ? 'composite' : 'tooth-fill'))
-                    }
+                    onSelectLayers={handleSelectLayersFromChart}
+                    onToggleToothFillView={handleToggleToothFillView}
                   />
                 )}
                 <SliderField
@@ -3504,8 +3724,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   {/* 30-stick tin grid */}
                   <div className="grid grid-cols-6 gap-1">
                     {NEOCOLOR_II_30_SET.map((def) => {
-                      const disabled = params.disabledStickCodes.includes(def.code);
-                      const usedStick = result?.sticks.find((s) => s.code === def.code);
+                      const disabled = disabledStickSet.has(def.code);
+                      const usedStick = usedStickByCode.get(def.code);
                       const calEntry = activeCalibrationProfile?.entries[def.code];
                       const displayHex = calEntry?.dryHex ?? def.hex;
                       const isLight = (calEntry?.dryLab[0] ?? def.lab[0]) > 68;
@@ -3580,47 +3800,37 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       </span>
                     </div>
                     <div className="max-h-52 overflow-y-auto space-y-1 pr-1">
-                      {[...result.sticks]
-                        .sort((a, b) => b.coveragePct - a.coveragePct)
-                        .map((st) => {
-                          const customDeg = params.stickAngles?.[st.code];
-                          const autoDeg = resolveEffectiveStickAngleDeg(
-                            st.index,
-                            result.sticks.length,
-                            params.strokeAngleDeg,
-                            params.colorAngleSpreadDeg ?? 0
-                          );
-                          return (
-                            <div
-                              key={st.code}
-                              className="flex items-center justify-between gap-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-paper-border/15 dark:bg-carbon-border/15"
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0 truncate">
-                                <span
-                                  className="w-3 h-3 rounded-xs border border-black/20 shrink-0"
-                                  style={{ backgroundColor: st.hex }}
-                                />
-                                <span className="font-semibold">{st.code}</span>
-                                <span className="truncate text-paper-muted dark:text-carbon-muted">
-                                  {st.name}
-                                </span>
+                      {sortedUsedSticks.map((st) => {
+                        const customDeg = params.stickAngles?.[st.code];
+                        const autoDeg = resolveEffectiveStickAngleDeg(
+                          st.index,
+                          result.sticks.length,
+                          params.strokeAngleDeg,
+                          params.colorAngleSpreadDeg ?? 0
+                        );
+                        return (
+                          <div
+                            key={st.code}
+                            className="flex items-center justify-between gap-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-paper-border/15 dark:bg-carbon-border/15"
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0 truncate">
+                              <span
+                                className="w-3 h-3 rounded-xs border border-black/20 shrink-0"
+                                style={{ backgroundColor: st.hex }}
+                              />
+                              <span className="font-semibold">{st.code}</span>
+                              <span className="truncate text-paper-muted dark:text-carbon-muted">
+                                {st.name}
                               </span>
-                              <span className="flex items-center gap-1.5 shrink-0">
-                                <StickAngleInput
-                                  code={st.code}
-                                  name={st.name}
-                                  value={customDeg}
-                                  autoAngleDeg={autoDeg}
-                                  onChange={(nextDeg) => {
-                                    const nextMap = { ...(params.stickAngles ?? {}) };
-                                    if (typeof nextDeg === 'number') {
-                                      nextMap[st.code] = nextDeg;
-                                    } else {
-                                      delete nextMap[st.code];
-                                    }
-                                    updateParams({ stickAngles: nextMap }, `stickAngle:${st.code}`);
-                                  }}
-                                />
+                            </span>
+                            <span className="flex items-center gap-1.5 shrink-0">
+                              <StickAngleInput
+                                code={st.code}
+                                name={st.name}
+                                value={customDeg}
+                                autoAngleDeg={autoDeg}
+                                onChange={handleStickAngleChange}
+                              />
                                 <span
                                   title={describeLightfastness(st.lightfastness)}
                                   className={
@@ -3815,9 +4025,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
             className="hidden"
           />
           <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} isCompact={ws.isCompact} />
-          <StudioExportDialog
-            open={ws.isExportOpen}
-            onOpenChange={ws.setIsExportOpen}
+          {ws.isExportOpen && (
+            <StudioExportDialog
+              open={ws.isExportOpen}
+              onOpenChange={ws.setIsExportOpen}
             title="Export Pastel Artwork, Swatches & Layers"
             description="High-DPI proof PNG, printable Neocolor II stick & lightfastness card, light-to-dark reduction layers ZIP, Google Photos, or tiled transfer PDF."
             tabs={[
@@ -4056,17 +4267,31 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       defaultMirrored={mirrorTransferLayers}
                       defaultRenderMode="full-tone"
                       resolveSource={() => {
-                        const canvas = outputCanvasRef.current;
-                        if (!canvas || !result) return null;
-                        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-                        if (!ctx) return null;
+                        if (!result || result.width === 0 || result.height === 0) return null;
+                        // Reuse already-composited ImageData buffer when in composite view (avoids GPU readback + 66 MB clone)
+                        const cachedImg = outputImageDataRef.current;
+                        if (
+                          viewMode === 'composite' &&
+                          cachedImg &&
+                          cachedImg.width === result.width &&
+                          cachedImg.height === result.height
+                        ) {
+                          return {
+                            title: `${image.sourceFilenameStem}-${params.medium}`,
+                            width: cachedImg.width,
+                            height: cachedImg.height,
+                            rgba: cachedImg.data,
+                          };
+                        }
+                        const rgba = renderPastelViewRgba(result, 'composite', params.paperHex, {
+                          toothStrength: params.toothStrength,
+                          impastoRelief: params.impastoRelief,
+                        });
                         return {
                           title: `${image.sourceFilenameStem}-${params.medium}`,
-                          width: canvas.width,
-                          height: canvas.height,
-                          rgba: new Uint8ClampedArray(
-                            ctx.getImageData(0, 0, canvas.width, canvas.height).data
-                          ),
+                          width: result.width,
+                          height: result.height,
+                          rgba,
                         };
                       }}
                       onNotify={ws.notify}
@@ -4094,7 +4319,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 ),
               },
             ]}
-          />
+            />
+          )}
           {isCalibrationOpen && (
             <Suspense fallback={null}>
               <SwatchCalibrationDialog
