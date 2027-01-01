@@ -188,12 +188,57 @@ async function zlibCompress(raw: Uint8Array): Promise<Uint8Array> {
   if (typeof CompressionStream === 'undefined') {
     throw new Error('CompressionStream is unavailable in this environment.');
   }
-  const copy = new Uint8Array(raw.byteLength);
-  copy.set(raw);
+  let blobPart: Uint8Array<ArrayBuffer>;
+  if (
+    raw.buffer instanceof ArrayBuffer &&
+    raw.byteOffset === 0 &&
+    raw.byteLength === raw.buffer.byteLength
+  ) {
+    blobPart = raw as Uint8Array<ArrayBuffer>;
+  } else if (raw.buffer instanceof ArrayBuffer) {
+    blobPart = raw.subarray(0, raw.byteLength) as Uint8Array<ArrayBuffer>;
+  } else {
+    const copy = new Uint8Array(raw.byteLength);
+    copy.set(raw);
+    blobPart = copy;
+  }
   const cs = new CompressionStream('deflate');
-  const stream = new Blob([copy]).stream().pipeThrough(cs);
+  const stream = new Blob([blobPart]).stream().pipeThrough(cs);
   const buffer = await new Response(stream).arrayBuffer();
   return new Uint8Array(buffer);
+}
+
+async function finalize1BitPngFromScanlines(
+  scanlines: Uint8Array,
+  width: number,
+  height: number,
+  dpi: number
+): Promise<Uint8Array> {
+  const ihdrData = new Uint8Array(13);
+  writeU32BE(ihdrData, 0, width);
+  writeU32BE(ihdrData, 4, height);
+  ihdrData[8] = 1; // bit depth: 1
+  ihdrData[9] = 0; // color type: grayscale
+  ihdrData[10] = 0; // compression: deflate
+  ihdrData[11] = 0; // filter: adaptive
+  ihdrData[12] = 0; // interlace: none
+
+  const compressed = await zlibCompress(scanlines);
+
+  const ihdrChunk = makePngChunk('IHDR', ihdrData);
+  const physChunk = makePhysChunk(dpi);
+  const idatChunk = makePngChunk('IDAT', compressed);
+  const iendChunk = makePngChunk('IEND', new Uint8Array(0));
+
+  const out = new Uint8Array(
+    PNG_SIGNATURE.length + ihdrChunk.length + physChunk.length + idatChunk.length + iendChunk.length
+  );
+  let cursor = 0;
+  for (const part of [PNG_SIGNATURE, ihdrChunk, physChunk, idatChunk, iendChunk]) {
+    out.set(part, cursor);
+    cursor += part.length;
+  }
+  return out;
 }
 
 /**
@@ -223,29 +268,65 @@ export async function encode1BitGrayscalePng(
     }
   }
 
-  const ihdrData = new Uint8Array(13);
-  writeU32BE(ihdrData, 0, width);
-  writeU32BE(ihdrData, 4, height);
-  ihdrData[8] = 1; // bit depth: 1
-  ihdrData[9] = 0; // color type: grayscale
-  ihdrData[10] = 0; // compression: deflate
-  ihdrData[11] = 0; // filter: adaptive
-  ihdrData[12] = 0; // interlace: none
+  return finalize1BitPngFromScanlines(scanlines, width, height, dpi);
+}
 
-  const compressed = await zlibCompress(scanlines);
+/**
+ * Encode a 1-bit grayscale PNG directly from a `(x, y) => boolean` white-pixel predicate
+ * without allocating an intermediate full-size 8-bit grayscale mask buffer.
+ */
+export async function encode1BitGrayscalePngFromPredicate(
+  width: number,
+  height: number,
+  dpi: number,
+  isWhiteAt: (x: number, y: number) => boolean
+): Promise<Uint8Array> {
+  const rowBytes = Math.ceil(width / 8);
+  const scanlines = new Uint8Array((rowBytes + 1) * height);
 
-  const ihdrChunk = makePngChunk('IHDR', ihdrData);
-  const physChunk = makePhysChunk(dpi);
-  const idatChunk = makePngChunk('IDAT', compressed);
-  const iendChunk = makePngChunk('IEND', new Uint8Array(0));
-
-  const out = new Uint8Array(
-    PNG_SIGNATURE.length + ihdrChunk.length + physChunk.length + idatChunk.length + iendChunk.length
-  );
-  let cursor = 0;
-  for (const part of [PNG_SIGNATURE, ihdrChunk, physChunk, idatChunk, iendChunk]) {
-    out.set(part, cursor);
-    cursor += part.length;
+  for (let y = 0; y < height; y++) {
+    const dstRow = y * (rowBytes + 1);
+    scanlines[dstRow] = 0; // filter type: None
+    for (let x = 0; x < width; x++) {
+      if (isWhiteAt(x, y)) {
+        scanlines[dstRow + 1 + (x >> 3)] |= 1 << (7 - (x & 7));
+      }
+    }
   }
-  return out;
+
+  return finalize1BitPngFromScanlines(scanlines, width, height, dpi);
+}
+
+/**
+ * Encode a 1-bit grayscale PNG directly from a sub-rectangle of an RGBA buffer
+ * (avoids allocating both an RGBA crop buffer and an intermediate 8-bit gray mask).
+ */
+export async function encode1BitGrayscalePngFromRgbaRect(
+  rgba: Uint8ClampedArray | Uint8Array,
+  srcWidth: number,
+  x0: number,
+  y0: number,
+  width: number,
+  height: number,
+  dpi: number,
+  threshold = 128
+): Promise<Uint8Array> {
+  const safeT = Math.max(0, Math.min(255, threshold));
+  const rowBytes = Math.ceil(width / 8);
+  const scanlines = new Uint8Array((rowBytes + 1) * height);
+
+  for (let y = 0; y < height; y++) {
+    const dstRow = y * (rowBytes + 1);
+    scanlines[dstRow] = 0;
+    const srcRow = ((y0 + y) * srcWidth + x0) * 4;
+    for (let x = 0; x < width; x++) {
+      const si = srcRow + x * 4;
+      const luma = 0.2126 * rgba[si] + 0.7152 * rgba[si + 1] + 0.0722 * rgba[si + 2];
+      if (luma >= safeT) {
+        scanlines[dstRow + 1 + (x >> 3)] |= 1 << (7 - (x & 7));
+      }
+    }
+  }
+
+  return finalize1BitPngFromScanlines(scanlines, width, height, dpi);
 }
