@@ -13,7 +13,7 @@ import {
   TRANSFER_SHEET_LIST,
   TRANSFER_SHEETS,
   buildRegistrationJigSvg,
-  buildTiledTransferPdf,
+  buildTiledTransferPdfBlobCompressed,
   buildTransferRgba,
   computePosterTileLayout,
   type BlockTransferConfig,
@@ -22,12 +22,12 @@ import {
   type TransferRenderMode,
   type TransferSheetId,
 } from '../../../lib/blockTransfer';
-import { encode1BitGrayscalePng, thresholdRgbaToGray } from '../../../lib/pngExport';
+import { encode1BitGrayscalePngFromRgbaRect } from '../../../lib/pngExport';
 import { buildZipArchive, type ZipEntry } from '../../../lib/zipExport';
 import { IconExport } from './StudioIcons';
 import { SliderField } from './SliderField';
 import { StudioPreflightCard, type PreflightMetric } from './StudioPreflightCard';
-import { downloadBlob, getFilenameStem } from './downloadUtils';
+import { bytesToBlob, downloadBlob, getFilenameStem } from './downloadUtils';
 import { STUDIO_SELECT_CLS } from './studioClasses';
 
 export interface TransferTileSource {
@@ -156,7 +156,7 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
         labels: src.labels,
         activePassIndex: src.activePassIndex,
       });
-      const pdfBytes = buildTiledTransferPdf({
+      const pdfBlob = await buildTiledTransferPdfBlobCompressed({
         title: src.title,
         transferRgba,
         width: src.width,
@@ -164,10 +164,8 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
         config: cfg,
         layout: exactLayout,
       });
-      const copy = new Uint8Array(pdfBytes.byteLength);
-      copy.set(pdfBytes);
       downloadBlob(
-        new Blob([copy], { type: 'application/pdf' }),
+        pdfBlob,
         `${getFilenameStem(src.title)}-transfer-${exactLayout.cols}x${exactLayout.rows}-${sheetId}.pdf`
       );
       onNotify?.(`Exported ${exactLayout.pageCount}-page exact-scale transfer PDF.`);
@@ -196,30 +194,33 @@ export const StudioTransferTileTab: FC<StudioTransferTileTabProps> = ({
         labels: src.labels,
         activePassIndex: src.activePassIndex,
       });
-      const entries: ZipEntry[] = [];
-      for (const tile of exactLayout.tiles) {
-        if (!tile.hasArtwork) continue;
-        const x0 = Math.max(0, Math.floor(tile.u0 * src.width));
-        const y0 = Math.max(0, Math.floor(tile.v0 * src.height));
-        const x1 = Math.max(x0 + 1, Math.min(src.width, Math.ceil(tile.u1 * src.width)));
-        const y1 = Math.max(y0 + 1, Math.min(src.height, Math.ceil(tile.v1 * src.height)));
-        const tw = x1 - x0;
-        const th = y1 - y0;
-        const crop = new Uint8ClampedArray(tw * th * 4);
-        for (let y = 0; y < th; y++) {
-          const srcOff = ((y0 + y) * src.width + x0) * 4;
-          crop.set(transferRgba.subarray(srcOff, srcOff + tw * 4), y * tw * 4);
-        }
-        entries.push({
-          name: `tile-${tile.id}.png`,
-          data: await encode1BitGrayscalePng(thresholdRgbaToGray(crop, 200), tw, th, 300),
-        });
-      }
+      const activeTiles = exactLayout.tiles.filter((tile) => tile.hasArtwork);
+      const entries: ZipEntry[] = await Promise.all(
+        activeTiles.map(async (tile) => {
+          const x0 = Math.max(0, Math.floor(tile.u0 * src.width));
+          const y0 = Math.max(0, Math.floor(tile.v0 * src.height));
+          const x1 = Math.max(x0 + 1, Math.min(src.width, Math.ceil(tile.u1 * src.width)));
+          const y1 = Math.max(y0 + 1, Math.min(src.height, Math.ceil(tile.v1 * src.height)));
+          const tw = x1 - x0;
+          const th = y1 - y0;
+          return {
+            name: `tile-${tile.id}.png`,
+            data: await encode1BitGrayscalePngFromRgbaRect(
+              transferRgba,
+              src.width,
+              x0,
+              y0,
+              tw,
+              th,
+              300,
+              200
+            ),
+          };
+        })
+      );
       const zipBytes = buildZipArchive(entries);
-      const copy = new Uint8Array(zipBytes.byteLength);
-      copy.set(zipBytes);
       downloadBlob(
-        new Blob([copy], { type: 'application/zip' }),
+        bytesToBlob(zipBytes, 'application/zip'),
         `${getFilenameStem(src.title)}-tiles-${exactLayout.cols}x${exactLayout.rows}.zip`
       );
       onNotify?.(`Exported ${entries.length} 1-bit tile PNGs (.zip).`);
