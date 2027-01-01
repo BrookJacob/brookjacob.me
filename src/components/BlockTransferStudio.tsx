@@ -4,7 +4,7 @@
  * Built on shared StudioShell, useStudioWorkspace, StudioArtworkSourcePanel,
  * StudioCanvasStage, StudioInspector, StudioExportDialog, and decodeProjectZipBundle.
  */
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FC } from 'react';
+import { Suspense, lazy, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ChangeEvent, type FC } from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
@@ -460,6 +460,8 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
 
   const layout = useMemo(() => computePosterTileLayout(fullConfig), [fullConfig]);
 
+  const deferredEdgeThreshold = useDeferredValue(config.edgeThreshold);
+
   const transferRgba = useMemo(() => {
     if (!activeArtwork) return null;
     return buildTransferRgba({
@@ -468,12 +470,19 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
       height: activeArtwork.height,
       mode: config.renderMode,
       mirrorHorizontal: config.mirrorHorizontal,
-      edgeThreshold: config.edgeThreshold,
+      edgeThreshold: deferredEdgeThreshold,
       hatchCarvedAreas: config.hatchCarvedAreas,
       labels: activeArtwork.labels,
       activePassIndex,
     });
-  }, [activeArtwork, config.renderMode, config.mirrorHorizontal, config.edgeThreshold, config.hatchCarvedAreas, activePassIndex]);
+  }, [activeArtwork, config.renderMode, config.mirrorHorizontal, deferredEdgeThreshold, config.hatchCarvedAreas, activePassIndex]);
+
+  const artCanvasCacheRef = useRef<{
+    rgba: Uint8ClampedArray;
+    width: number;
+    height: number;
+    canvas: HTMLCanvasElement;
+  } | null>(null);
 
   useEffect(() => {
     const canvas = outputCanvasRef.current;
@@ -497,10 +506,26 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvasW, canvasH);
 
-    const artCanvas = document.createElement('canvas');
-    artCanvas.width = activeArtwork.width;
-    artCanvas.height = activeArtwork.height;
-    drawRgbaToCanvas(artCanvas, transferRgba, activeArtwork.width, activeArtwork.height);
+    let cached = artCanvasCacheRef.current;
+    if (
+      !cached ||
+      cached.rgba !== transferRgba ||
+      cached.width !== activeArtwork.width ||
+      cached.height !== activeArtwork.height
+    ) {
+      const artCanvas = cached?.canvas ?? document.createElement('canvas');
+      artCanvas.width = activeArtwork.width;
+      artCanvas.height = activeArtwork.height;
+      drawRgbaToCanvas(artCanvas, transferRgba, activeArtwork.width, activeArtwork.height);
+      cached = {
+        rgba: transferRgba,
+        width: activeArtwork.width,
+        height: activeArtwork.height,
+        canvas: artCanvas,
+      };
+      artCanvasCacheRef.current = cached;
+    }
+    const artCanvas = cached.canvas;
 
     const ax = layout.jigMarginMm * scalePxPerMm;
     const ay = layout.jigMarginMm * scalePxPerMm;
@@ -1044,6 +1069,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" onChange={image.handleFileUpload} aria-label="Upload source image" className="hidden" />
           <input ref={zipInputRef} type="file" accept=".zip,application/zip" onChange={(e) => void handleUploadProjectZip(e)} aria-label="Import Quantization project ZIP" className="hidden" />
           <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} isCompact={ws.isCompact} />
+          {ws.isExportOpen && (
           <StudioExportDialog
             open={ws.isExportOpen}
             onOpenChange={ws.setIsExportOpen}
@@ -1094,6 +1120,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
               },
             ]}
           />
+          )}
           {ws.isImageEditorOpen && (
             <Suspense fallback={null}>
               <ImageEditorDialog
