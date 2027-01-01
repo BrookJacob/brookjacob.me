@@ -4,19 +4,27 @@ import {
   type AquatintEngineCache,
   type AquatintMezzotintParams,
   type AquatintMezzotintResult,
+  type IntaglioRenderOptions,
 } from '../lib/aquatintMezzotint';
 
-export interface AquatintWorkerRequest {
-  requestId: number;
-  imageVersion: number;
-  width: number;
-  height: number;
-  /** Provided only when `imageVersion` changes (or after worker respawn). */
-  pixels?: Uint8ClampedArray;
-  params: AquatintMezzotintParams;
-  proxy?: boolean;
-  proxyMaxDim?: number;
-}
+export type AquatintWorkerRequest =
+  | {
+      type?: 'generate';
+      requestId: number;
+      imageVersion: number;
+      width: number;
+      height: number;
+      /** Provided only when `imageVersion` changes (or after worker respawn). */
+      pixels?: Uint8ClampedArray;
+      params: AquatintMezzotintParams;
+      proxy?: boolean;
+      proxyMaxDim?: number;
+    }
+  | {
+      type: 'render-preview';
+      requestId: number;
+      options: IntaglioRenderOptions;
+    };
 
 export interface AquatintProgressFrame {
   width: number;
@@ -42,6 +50,13 @@ export type AquatintWorkerResponse =
       result: AquatintMezzotintResult;
     }
   | {
+      kind: 'preview-rgba';
+      requestId: number;
+      width: number;
+      height: number;
+      rgba: Uint8ClampedArray;
+    }
+  | {
       kind: 'error';
       requestId: number;
       error: string;
@@ -59,6 +74,8 @@ let cachedProxyPixels: Uint8ClampedArray | null = null;
 
 let fullCache: AquatintEngineCache = {};
 let proxyCache: AquatintEngineCache = {};
+/** Retained full-res result in worker so wipe/tooth/plate-tone/ink preview renders run completely off-thread. */
+let cachedFullResult: AquatintMezzotintResult | null = null;
 
 function downsampleRgba(
   src: Uint8ClampedArray,
@@ -90,8 +107,41 @@ function downsampleRgba(
 }
 
 self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
-  const { requestId, imageVersion, width, height, pixels, params, proxy } = event.data;
+  const msg = event.data;
   const workerSelf = self as unknown as Worker;
+
+  if (msg.type === 'render-preview') {
+    try {
+      if (!cachedFullResult || cachedFullResult.width === 0) {
+        workerSelf.postMessage({
+          kind: 'error',
+          requestId: msg.requestId,
+          error: 'No cached intaglio plate in worker.',
+        } satisfies AquatintWorkerResponse);
+        return;
+      }
+      const rgba = renderIntaglioPreviewRgba(cachedFullResult, msg.options);
+      workerSelf.postMessage(
+        {
+          kind: 'preview-rgba',
+          requestId: msg.requestId,
+          width: cachedFullResult.width,
+          height: cachedFullResult.height,
+          rgba,
+        } satisfies AquatintWorkerResponse,
+        [rgba.buffer]
+      );
+    } catch (err) {
+      workerSelf.postMessage({
+        kind: 'error',
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : 'Intaglio preview render failed.',
+      } satisfies AquatintWorkerResponse);
+    }
+    return;
+  }
+
+  const { requestId, imageVersion, width, height, pixels, params, proxy } = msg;
   try {
     if (pixels) {
       cachedPixels = pixels;
@@ -102,6 +152,7 @@ self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
       cachedProxyPixels = null;
       fullCache = {};
       proxyCache = {};
+      cachedFullResult = null;
     } else if (
       !cachedPixels ||
       cachedImageVersion !== imageVersion ||
@@ -117,7 +168,7 @@ self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
     }
 
     if (proxy) {
-      const proxyMaxDim = Math.max(256, Math.round(event.data.proxyMaxDim ?? 960));
+      const proxyMaxDim = Math.max(256, Math.round(msg.proxyMaxDim ?? 960));
       const pKey = `${imageVersion}|${width}x${height}|${proxyMaxDim}`;
       if (cachedProxyKey !== pKey || !cachedProxyPixels) {
         const down = downsampleRgba(cachedPixels, width, height, proxyMaxDim);
@@ -138,7 +189,7 @@ self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
         cachedProxyWidth,
         cachedProxyHeight,
         proxyParams,
-        { cache: proxyCache, imageKey: `proxy:${pKey}` }
+        { cache: proxyCache, imageKey: `proxy:${pKey}`, skipDepthClone: true }
       );
       const rgba = renderIntaglioPreviewRgba(proxyRes, {
         viewMode: 'composite',
@@ -172,15 +223,30 @@ self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
     const result = generateAquatintMezzotint(cachedPixels, width, height, params, {
       cache: fullCache,
       imageKey: `full:${imageVersion}:${width}x${height}`,
+      skipDepthClone: true,
     });
-    const transfers: Transferable[] = [
-      result.inkRetention.buffer,
-      result.stageMap.buffer,
-      result.depthMap.buffer,
-      result.binaryFilmMask.buffer,
-    ];
+    // Retain full-res buffers in worker for off-thread `render-preview`; send slim export masks + stageCounts to main thread
+    cachedFullResult = result;
+    const stageMapCopy = new Uint8Array(result.stageMap);
+    const filmCopy = new Uint8Array(result.binaryFilmMask);
+    const stageCountsCopy = result.stageCounts ? new Uint32Array(result.stageCounts) : undefined;
+    const mainThreadResult: AquatintMezzotintResult = {
+      width: result.width,
+      height: result.height,
+      process: result.process,
+      biteSteps: result.biteSteps,
+      inkRetention: new Float32Array(0),
+      depthMap: new Float32Array(0),
+      stageMap: stageMapCopy,
+      binaryFilmMask: filmCopy,
+      stageCounts: stageCountsCopy,
+      schedule: result.schedule,
+      preflight: result.preflight,
+    };
+    const transfers: Transferable[] = [stageMapCopy.buffer, filmCopy.buffer];
+    if (stageCountsCopy) transfers.push(stageCountsCopy.buffer);
     workerSelf.postMessage(
-      { kind: 'result', requestId, result } satisfies AquatintWorkerResponse,
+      { kind: 'result', requestId, result: mainThreadResult } satisfies AquatintWorkerResponse,
       transfers
     );
   } catch (err) {
