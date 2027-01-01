@@ -89,17 +89,41 @@ export function useStudioWorkspace({
     [notify]
   );
 
+  const imageTransformsRef = useRef(imageTransforms);
+  imageTransformsRef.current = imageTransforms;
+
   const handleResetImageTransforms = useCallback(() => {
-    if (isDefaultImageTransforms(imageTransforms)) return;
+    if (isDefaultImageTransforms(imageTransformsRef.current)) return;
     setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
     viewportApiRef.current?.resetZoom();
     notify('Reset image crop and edits.', 'info');
-  }, [imageTransforms, notify]);
+  }, [notify]);
+
+  // Keep mutable shortcut handlers & modal flags in a ref so the global keydown listener attaches once
+  const shortcutStateRef = useRef({
+    isFullscreen,
+    isExportOpen,
+    isImageEditorOpen,
+    isShortcutsOpen,
+    onUndo,
+    onRedo,
+    onExtraKey,
+  });
+  shortcutStateRef.current = {
+    isFullscreen,
+    isExportOpen,
+    isImageEditorOpen,
+    isShortcutsOpen,
+    onUndo,
+    onRedo,
+    onExtraKey,
+  };
 
   // Unified global keyboard shortcuts (Undo/Redo, V, Z, +, -, 0, ?, Esc, plus studio extras)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isExportOpen || isImageEditorOpen) return;
+      const s = shortcutStateRef.current;
+      if (s.isExportOpen || s.isImageEditorOpen) return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -115,12 +139,12 @@ export function useStudioWorkspace({
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         if (key === 'z' && !e.shiftKey) {
           e.preventDefault();
-          onUndo();
+          s.onUndo();
           return;
         }
         if (key === 'y' || (key === 'z' && e.shiftKey)) {
           e.preventDefault();
-          onRedo();
+          s.onRedo();
           return;
         }
       }
@@ -130,8 +154,8 @@ export function useStudioWorkspace({
         e.preventDefault();
         setIsShortcutsOpen((v) => !v);
       } else if (e.key === 'Escape') {
-        if (isShortcutsOpen) setIsShortcutsOpen(false);
-        else if (isFullscreen) setIsFullscreen(false);
+        if (s.isShortcutsOpen) setIsShortcutsOpen(false);
+        else if (s.isFullscreen) setIsFullscreen(false);
       } else if (key === 'v') {
         setActiveRailTool('pan');
       } else if (key === 'z') {
@@ -146,49 +170,73 @@ export function useStudioWorkspace({
         e.preventDefault();
         viewportApiRef.current?.resetZoom();
       } else {
-        onExtraKey?.(key, e);
+        s.onExtraKey?.(key, e);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, isExportOpen, isImageEditorOpen, isShortcutsOpen, onUndo, onRedo, onExtraKey]);
+  }, []);
 
-  return {
-    studioMode,
-    setStudioMode,
-    compareMode,
-    setCompareMode,
-    activeRailTool,
-    setActiveRailTool,
-    isFullscreen,
-    setIsFullscreen,
-    isExportOpen,
-    setIsExportOpen,
-    isImageEditorOpen,
-    setIsImageEditorOpen,
-    isShortcutsOpen,
-    setIsShortcutsOpen,
-    isPixelatedZoom,
-    setIsPixelatedZoom,
-    viewportZoom,
-    setViewportZoom,
-    splitPercent,
-    setSplitPercent,
-    shellEl,
-    setShellEl,
-    isCompact,
-    notices,
-    notify,
-    dismissNotice,
-    liveAnnouncement,
-    setLiveAnnouncement,
-    imageTransforms,
-    setImageTransforms,
-    imageTransformsSummary,
-    handleApplyImageTransforms,
-    handleResetImageTransforms,
-    fullscreenButtonRef,
-    viewportApiRef,
-    innerStageRef,
-  };
+  return useMemo(
+    () => ({
+      studioMode,
+      setStudioMode,
+      compareMode,
+      setCompareMode,
+      activeRailTool,
+      setActiveRailTool,
+      isFullscreen,
+      setIsFullscreen,
+      isExportOpen,
+      setIsExportOpen,
+      isImageEditorOpen,
+      setIsImageEditorOpen,
+      isShortcutsOpen,
+      setIsShortcutsOpen,
+      isPixelatedZoom,
+      setIsPixelatedZoom,
+      viewportZoom,
+      setViewportZoom,
+      splitPercent,
+      setSplitPercent,
+      shellEl,
+      setShellEl,
+      isCompact,
+      notices,
+      notify,
+      dismissNotice,
+      liveAnnouncement,
+      setLiveAnnouncement,
+      imageTransforms,
+      setImageTransforms,
+      imageTransformsSummary,
+      handleApplyImageTransforms,
+      handleResetImageTransforms,
+      fullscreenButtonRef,
+      viewportApiRef,
+      innerStageRef,
+    }),
+    [
+      studioMode,
+      compareMode,
+      activeRailTool,
+      isFullscreen,
+      isExportOpen,
+      isImageEditorOpen,
+      isShortcutsOpen,
+      isPixelatedZoom,
+      viewportZoom,
+      splitPercent,
+      shellEl,
+      isCompact,
+      notices,
+      notify,
+      dismissNotice,
+      liveAnnouncement,
+      imageTransforms,
+      imageTransformsSummary,
+      handleApplyImageTransforms,
+      handleResetImageTransforms,
+    ]
+  );
 }

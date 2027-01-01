@@ -7,7 +7,7 @@
  *   - No-op equality check so unchanged updates never pollute history
  *   - Ready to power any future boilerplate studio
  */
-import { useCallback, useReducer, useRef } from 'react';
+import { useCallback, useMemo, useReducer, useRef } from 'react';
 
 export const DEFAULT_MAX_HISTORY = 50;
 export const DEFAULT_COALESCE_WINDOW_MS = 600;
@@ -158,17 +158,23 @@ export function useSnapshotHistory<T>(
   const redo = useCallback(() => dispatch({ type: 'REDO' }), []);
   const clearFuture = useCallback(() => dispatch({ type: 'CLEAR_FUTURE' }), []);
 
-  return {
-    state: history.present,
-    presentRef,
-    pastLength: history.past.length,
-    futureLength: history.future.length,
-    canUndo: history.past.length > 0,
-    canRedo: history.future.length > 0,
-    update,
-    replace,
-    undo,
-    redo,
-    clearFuture,
-  };
+  const pastLength = history.past.length;
+  const futureLength = history.future.length;
+
+  return useMemo(
+    () => ({
+      state: history.present,
+      presentRef,
+      pastLength,
+      futureLength,
+      canUndo: pastLength > 0,
+      canRedo: futureLength > 0,
+      update,
+      replace,
+      undo,
+      redo,
+      clearFuture,
+    }),
+    [history.present, pastLength, futureLength, update, replace, undo, redo, clearFuture]
+  );
 }
