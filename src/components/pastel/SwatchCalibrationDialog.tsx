@@ -16,12 +16,13 @@ import {
   buildNeocolorCalibrationPdf,
   generateSyntheticNeocolorScan,
   ingestNeocolorSwatchScan,
+  type NeocolorCalibrationLayout,
   type NeocolorCalibrationProfile,
   type NeocolorScanIngestionResult,
 } from '../../lib/pastelCalibration';
 import { parseCalibrationProfileJson } from '../../lib/pastelCalibrationDb';
-import type { CalibratedStickSwatch } from '../../lib/pastelChalk';
-import { downloadBlob } from '../studios/shared/downloadUtils';
+import type { CalibratedStickSwatch } from '../../lib/pastelTypesAndComposite';
+import { bytesToBlob, downloadBlob } from '../studios/shared/downloadUtils';
 import { STUDIO_SELECT_CLS } from '../studios/shared/studioClasses';
 
 export interface SwatchCalibrationDialogProps {
@@ -34,6 +35,18 @@ export interface SwatchCalibrationDialogProps {
   onSaveProfile: (profile: NeocolorCalibrationProfile, activate: boolean, applyPaperHex: boolean) => Promise<void>;
   onDeleteProfile: (id: string) => Promise<void>;
   onNotify: (msg: string, tone?: 'info' | 'error') => void;
+  /** Optional worker-offloaded scan ingestion (falls back to main thread if omitted). */
+  onIngestScan?: (
+    rgba: Uint8ClampedArray,
+    width: number,
+    height: number,
+    layout: NeocolorCalibrationLayout
+  ) => Promise<NeocolorScanIngestionResult>;
+  /** Optional worker-offloaded synthetic scan generation + ingestion. */
+  onRunSyntheticScan?: (
+    layout: NeocolorCalibrationLayout,
+    paperHex: string
+  ) => Promise<NeocolorScanIngestionResult>;
 }
 
 export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
@@ -46,6 +59,8 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
   onSaveProfile,
   onDeleteProfile,
   onNotify,
+  onIngestScan,
+  onRunSyntheticScan,
 }) => {
   const [paperSize, setPaperSize] = useState<'letter' | 'a4'>('letter');
   const [setSize, setSetSize] = useState<NeocolorSetSize>(30);
@@ -73,10 +88,8 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
   const handleDownloadPdf = useCallback(
     (filledPreview: boolean) => {
       const pdfBytes = buildNeocolorCalibrationPdf(layout, { filledPreview });
-      const copy = new Uint8Array(pdfBytes.byteLength);
-      copy.set(pdfBytes);
       downloadBlob(
-        new Blob([copy], { type: 'application/pdf' }),
+        bytesToBlob(pdfBytes, 'application/pdf'),
         `neocolor-ii-${setSize}-swatch-card-${paperSize}${filledPreview ? '-preview' : ''}.pdf`
       );
       onNotify(`Downloaded ${setSize}-stick Dry & Wet calibration PDF (${paperSize.toUpperCase()}).`);
@@ -84,9 +97,8 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
     [layout, setSize, paperSize, onNotify]
   );
 
-  const processScanRgba = useCallback(
-    (rgba: Uint8ClampedArray, width: number, height: number) => {
-      const res = ingestNeocolorSwatchScan(rgba, width, height, layout);
+  const applyIngestionResult = useCallback(
+    (res: NeocolorScanIngestionResult) => {
       setScanResult(res);
       if (res.ok) {
         setDraftEntries(res.entries);
@@ -98,22 +110,34 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
         onNotify(res.error || 'Could not calibrate scan.', 'error');
       }
     },
-    [layout, onNotify]
+    [onNotify]
   );
 
-  const handleSyntheticTest = useCallback(() => {
+  const handleSyntheticTest = useCallback(async () => {
     setIsScanning(true);
     try {
-      const synth = generateSyntheticNeocolorScan(layout, {
-        width: 900,
-        paperHex: currentPaperHex,
-        distort: true,
-      });
-      processScanRgba(synth.rgba, synth.width, synth.height);
+      const res = onRunSyntheticScan
+        ? await onRunSyntheticScan(layout, currentPaperHex)
+        : (() => {
+            const synth = generateSyntheticNeocolorScan(layout, {
+              width: 900,
+              paperHex: currentPaperHex,
+              distort: true,
+            });
+            return ingestNeocolorSwatchScan(synth.rgba, synth.width, synth.height, layout, {
+              includeWarpedPreview: false,
+            });
+          })();
+      applyIngestionResult(res);
+    } catch (err) {
+      onNotify(
+        err instanceof Error ? err.message : 'Synthetic calibration test failed.',
+        'error'
+      );
     } finally {
       setIsScanning(false);
     }
-  }, [layout, currentPaperHex, processScanRgba]);
+  }, [layout, currentPaperHex, onRunSyntheticScan, applyIngestionResult, onNotify]);
 
   const handleScanFileChange = useCallback(
     async (e: ChangeEvent<HTMLInputElement>) => {
@@ -134,15 +158,21 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
         if (!ctx) throw new Error('Canvas 2D context unavailable.');
         ctx.drawImage(bmp, 0, 0, w, h);
         bmp.close();
+        // Zero-copy: imgData.data owns a fresh unshared ArrayBuffer transferred directly to worker
         const imgData = ctx.getImageData(0, 0, w, h);
-        processScanRgba(new Uint8ClampedArray(imgData.data), w, h);
+        const res = onIngestScan
+          ? await onIngestScan(imgData.data, w, h, layout)
+          : ingestNeocolorSwatchScan(imgData.data, w, h, layout, {
+              includeWarpedPreview: false,
+            });
+        applyIngestionResult(res);
       } catch (err) {
         onNotify(err instanceof Error ? err.message : 'Failed to decode calibration scan image.', 'error');
       } finally {
         setIsScanning(false);
       }
     },
-    [processScanRgba, onNotify]
+    [layout, onIngestScan, applyIngestionResult, onNotify]
   );
 
   const handleManualEntryColor = useCallback(
@@ -322,7 +352,7 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
                 <button
                   type="button"
                   disabled={isScanning}
-                  onClick={handleSyntheticTest}
+                  onClick={() => void handleSyntheticTest()}
                   className="px-3 py-1.5 rounded-md border border-paper-border dark:border-carbon-border hover:bg-paper-border/20 cursor-pointer"
                 >
                   Run Synthetic Test Scan
