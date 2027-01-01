@@ -1,5 +1,5 @@
 import { memo, type FC } from 'react';
-import type { LayerDiminishingReturnsAnalysis } from '../../lib/pastelChalk';
+import type { LayerDiminishingReturnsAnalysis } from '../../lib/pastelTypesAndComposite';
 
 export interface LayerDiminishingReturnsChartProps {
   analysis: LayerDiminishingReturnsAnalysis;

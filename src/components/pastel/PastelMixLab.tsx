@@ -6,7 +6,7 @@ import {
   type CalibratedStickSwatch,
   type PastelMedium,
   type PastelMixRecipeSummary,
-} from '../../lib/pastelChalk';
+} from '../../lib/pastelTypesAndComposite';
 import {
   simulatePastelMix,
   solvePastelRecipes,

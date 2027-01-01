@@ -9,12 +9,12 @@
  */
 import { NEOCOLOR_II_BY_CODE } from './neocolorCatalog';
 import {
-  applyWetBrushSimulation,
   resolveStickCatalogEntry,
   tunePigmentRgb,
   type PastelChalkParams,
   type PastelChalkResult,
-} from './pastelChalk';
+} from './pastelTypesAndComposite';
+import { applyWetBrushSimulation } from './pastelWetSim';
 import {
   computePastelScatteringScale,
   mixRgbSubtractiveFast,
