@@ -23,6 +23,7 @@ import {
   replaceInkAsEdit,
   stampBrushSegment,
   stampCarveBrushSegment,
+  type DirtyRect,
   type EdgeAwareContext,
   type Point2D,
   type StrokeRecorder,
@@ -104,6 +105,53 @@ export const usePaintTools = ({
     kind: 'fill' | 'carve';
     points: Point2D[];
   } | null>(null);
+  const pendingDirtyRectRef = useRef<DirtyRect | null>(null);
+  const paintRafRef = useRef<number | null>(null);
+
+  const flushPendingDirtyRect = useCallback(() => {
+    if (paintRafRef.current !== null) {
+      window.cancelAnimationFrame(paintRafRef.current);
+      paintRafRef.current = null;
+    }
+    const rect = pendingDirtyRectRef.current;
+    pendingDirtyRectRef.current = null;
+    if (rect) {
+      repaintDirtyRect(rect);
+    }
+  }, [repaintDirtyRect]);
+
+  const scheduleDirtyRectRepaint = useCallback(
+    (rect: DirtyRect) => {
+      const prev = pendingDirtyRectRef.current;
+      if (!prev) {
+        pendingDirtyRectRef.current = { ...rect };
+      } else {
+        const x0 = Math.min(prev.x, rect.x);
+        const y0 = Math.min(prev.y, rect.y);
+        const x1 = Math.max(prev.x + prev.width, rect.x + rect.width);
+        const y1 = Math.max(prev.y + prev.height, rect.y + rect.height);
+        pendingDirtyRectRef.current = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
+      }
+      if (paintRafRef.current === null) {
+        paintRafRef.current = window.requestAnimationFrame(() => {
+          paintRafRef.current = null;
+          const next = pendingDirtyRectRef.current;
+          pendingDirtyRectRef.current = null;
+          if (next) repaintDirtyRect(next);
+        });
+      }
+    },
+    [repaintDirtyRect]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (paintRafRef.current !== null) {
+        window.cancelAnimationFrame(paintRafRef.current);
+        paintRafRef.current = null;
+      }
+    };
+  }, []);
 
   const clearLassoOverlay = useCallback(() => {
     const overlay = overlayCanvasRef.current;
@@ -144,6 +192,11 @@ export const usePaintTools = ({
   );
 
   const cancelActiveStroke = useCallback((): boolean => {
+    if (paintRafRef.current !== null) {
+      window.cancelAnimationFrame(paintRafRef.current);
+      paintRafRef.current = null;
+    }
+    pendingDirtyRectRef.current = null;
     if (activeStrokeRef.current?.active) {
       const layer = editLayerRef.current;
       if (layer) {
@@ -477,11 +530,18 @@ export const usePaintTools = ({
         stroke.lastX = coord.x;
         stroke.lastY = coord.y;
         if (dirty) {
-          repaintDirtyRect(dirty);
+          scheduleDirtyRectRepaint(dirty);
         }
       }
     },
-    [brushSize, clusterAssignmentsRef, drawLassoOverlay, editLayerRef, inks.length, repaintDirtyRect]
+    [
+      brushSize,
+      clusterAssignmentsRef,
+      drawLassoOverlay,
+      editLayerRef,
+      inks.length,
+      scheduleDirtyRectRepaint,
+    ]
   );
 
   const handlePaintPointerUp = useCallback(() => {
@@ -533,6 +593,7 @@ export const usePaintTools = ({
     }
 
     if (activeStrokeRef.current?.active) {
+      flushPendingDirtyRect();
       const stroke = activeStrokeRef.current;
       activeStrokeRef.current = null;
       const layer = editLayerRef.current;
@@ -557,6 +618,7 @@ export const usePaintTools = ({
     currentStep,
     editLayerRef,
     ensureEditLayer,
+    flushPendingDirtyRect,
     inks.length,
     isCumulativeMode,
     pushEditDiff,

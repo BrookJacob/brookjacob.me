@@ -437,6 +437,7 @@ export const useQuantizationWorker = ({
   });
 
   const workerRef = useRef<Worker | null>(null);
+  const syncedWorkerImageKeyRef = useRef<string>('');
   const syncBaseLabRef = useRef<{ imageVersion: number; buffer: Float32Array } | null>(null);
   const syncFilteredRef = useRef<{
     key: string;
@@ -447,6 +448,13 @@ export const useQuantizationWorker = ({
   const smoothRequestIdRef = useRef<number>(0);
   const overprintPlanRef = useRef<OverprintPlan | null>(null);
   const compiledRainbowRollsRef = useRef<CompiledRainbowRollSet | undefined>(undefined);
+  const compiledRollsCacheRef = useRef<{
+    labels: Uint8Array;
+    editLayer: Uint8Array | null;
+    rolls: RainbowRoll[];
+    stackKey: string;
+    result: CompiledRainbowRollSet | undefined;
+  } | null>(null);
   const renderCountersRef = useRef<RenderCounters>({ heavy: 0, medium: 0, fast: 0 });
 
   const inksRef = useRef<Ink[]>(inks);
@@ -528,20 +536,41 @@ export const useQuantizationWorker = ({
       overprintPlanRef.current = plan;
       setOverprintPlan(plan);
 
-      const compiledRolls =
-        activeRolls && activeRolls.length > 0 && activeInks.length > 0
-          ? compileRainbowRolls({
-              rolls: activeRolls,
-              inkIds: activeInks.map((ink) => ink.id),
-              stackColors: plan.stack,
-              labels: cache.indices,
-              baseWidth: cache.width,
-              baseHeight: cache.height,
-              outputWidth: cache.previewWidth,
-              outputHeight: cache.previewHeight,
-              editLayer: editLayerRef.current,
-            })
-          : undefined;
+      let compiledRolls: CompiledRainbowRollSet | undefined;
+      if (activeRolls && activeRolls.length > 0 && activeInks.length > 0) {
+        const stackKey = `${cache.previewWidth}x${cache.previewHeight}|${activeInks.map((i) => i.id).join(',')}|${plan.stack.map((c) => c.hex).join(',')}`;
+        const cachedRoll = compiledRollsCacheRef.current;
+        if (
+          cachedRoll &&
+          cachedRoll.labels === cache.indices &&
+          cachedRoll.editLayer === editLayerRef.current &&
+          cachedRoll.rolls === activeRolls &&
+          cachedRoll.stackKey === stackKey
+        ) {
+          compiledRolls = cachedRoll.result;
+        } else {
+          compiledRolls = compileRainbowRolls({
+            rolls: activeRolls,
+            inkIds: activeInks.map((ink) => ink.id),
+            stackColors: plan.stack,
+            labels: cache.indices,
+            baseWidth: cache.width,
+            baseHeight: cache.height,
+            outputWidth: cache.previewWidth,
+            outputHeight: cache.previewHeight,
+            editLayer: editLayerRef.current,
+          });
+          compiledRollsCacheRef.current = {
+            labels: cache.indices,
+            editLayer: editLayerRef.current,
+            rolls: activeRolls,
+            stackKey,
+            result: compiledRolls,
+          };
+        }
+      } else {
+        compiledRollsCacheRef.current = null;
+      }
       compiledRainbowRollsRef.current = compiledRolls;
       setCompiledRainbowRolls(compiledRolls);
 
@@ -665,6 +694,8 @@ export const useQuantizationWorker = ({
     );
     setRevision((r) => r + 1);
     if (rainbowRollsRef.current && rainbowRollsRef.current.length > 0) {
+      // Invalidate rainbow-roll geometry cache because editLayer pixels were mutated in place
+      compiledRollsCacheRef.current = null;
       renderPassOutput(cache, activeInks);
     }
   }, [renderPassOutput]);
@@ -901,10 +932,12 @@ export const useQuantizationWorker = ({
     };
 
     workerRef.current = worker;
+    syncedWorkerImageKeyRef.current = '';
 
     return () => {
       quantizeRequestIdRef.current++;
       smoothRequestIdRef.current++;
+      syncedWorkerImageKeyRef.current = '';
       worker?.terminate();
       workerRef.current = null;
     };
@@ -915,20 +948,14 @@ export const useQuantizationWorker = ({
     const origCanvas = originalCanvasRef.current;
     if (!origCanvas) return;
 
-    const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
-    if (!origCtx) return;
-
     const width = origCanvas.width;
     const height = origCanvas.height;
     if (width <= 0 || height <= 0) return;
 
     setIsProcessing(true);
     const requestId = ++quantizeRequestIdRef.current;
-    const imgData = origCtx.getImageData(0, 0, width, height);
-    const pixels = new Uint8ClampedArray(imgData.data);
 
-    const payload = {
-      pixels,
+    const basePayload = {
       width,
       height,
       paletteSize,
@@ -943,17 +970,37 @@ export const useQuantizationWorker = ({
     };
 
     if (workerRef.current) {
+      const imgKey = `${imageVersion}|${width}x${height}`;
+      const needsPixels = syncedWorkerImageKeyRef.current !== imgKey;
+      let pixels: Uint8ClampedArray | undefined;
+      const transfers: Transferable[] = [];
+      if (needsPixels) {
+        const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
+        if (!origCtx) return;
+        const imgData = origCtx.getImageData(0, 0, width, height);
+        // Zero-copy transfer: imgData.data owns a fresh unshared ArrayBuffer
+        pixels = imgData.data;
+        transfers.push(pixels.buffer);
+        syncedWorkerImageKeyRef.current = imgKey;
+      }
       const message: QuantizeWorkerRequest = {
         type: 'quantize',
         requestId,
         imageVersion,
         preFilterMode,
         preFilterRadius,
-        ...payload,
+        pixels,
+        ...basePayload,
       };
-      workerRef.current.postMessage(message, [pixels.buffer]);
+      workerRef.current.postMessage(message, transfers);
       return;
     }
+
+    const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
+    if (!origCtx) return;
+    const imgData = origCtx.getImageData(0, 0, width, height);
+    const pixels = imgData.data;
+    const payload = { pixels, ...basePayload };
 
     // Synchronous fallback when Web Workers are unavailable
     const numPixels = width * height;

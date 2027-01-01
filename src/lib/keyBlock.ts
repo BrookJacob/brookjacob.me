@@ -135,11 +135,11 @@ export function composePreviewLabels(
  * Linear O(n), safe against all-INF inputs.
  */
 function edt1d(
-  f: Float64Array,
-  out: Float64Array,
+  f: Float32Array,
+  out: Float32Array,
   n: number,
   v: Int32Array,
-  z: Float64Array
+  z: Float32Array
 ): void {
   let first = -1;
   for (let q = 0; q < n; q++) {
@@ -253,13 +253,13 @@ export function computeKeyBlockMask(options: KeyBlockRasterOptions): {
     return { mask, inkPixelCount: seedCount };
   }
 
-  // Exact 2D squared Euclidean Distance Transform for circular, uniform-width dilation
+  // Exact 2D squared Euclidean Distance Transform using Float32Array (2× less RAM & faster cache bandwidth)
   const maxDim = Math.max(width, height);
-  const f = new Float64Array(maxDim);
-  const d = new Float64Array(maxDim);
+  const f = new Float32Array(maxDim);
+  const d = new Float32Array(maxDim);
   const v = new Int32Array(maxDim);
-  const z = new Float64Array(maxDim + 1);
-  const tmp = new Float64Array(n);
+  const z = new Float32Array(maxDim + 1);
+  const tmp = new Float32Array(n);
 
   // Vertical pass
   for (let x = 0; x < width; x++) {
