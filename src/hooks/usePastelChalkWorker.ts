@@ -169,8 +169,9 @@ export function usePastelChalkWorker(
     facetAngleSpreadDeg: params.facetAngleSpreadDeg ?? 45,
     errorFocus: params.errorFocus ?? 0.68,
     contourLineStrength: params.contourLineStrength ?? 0.72,
-    contourLineWidth: params.contourLineWidth ?? 0.55,
+    contourLineWidth: params.contourLineWidth ?? 0.75,
     planarOutlineStrength: params.planarOutlineStrength ?? 0,
+    formSimplification: params.formSimplification ?? 0.55,
   });
 
   useEffect(() => {

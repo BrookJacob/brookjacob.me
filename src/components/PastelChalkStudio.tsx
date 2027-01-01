@@ -546,8 +546,9 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     (p.facetAngleSpreadDeg ?? 45) === (q.facetAngleSpreadDeg ?? 45) &&
     (p.errorFocus ?? 0.68) === (q.errorFocus ?? 0.68) &&
     (p.contourLineStrength ?? 0.72) === (q.contourLineStrength ?? 0.72) &&
-    (p.contourLineWidth ?? 0.55) === (q.contourLineWidth ?? 0.55) &&
+    (p.contourLineWidth ?? 0.75) === (q.contourLineWidth ?? 0.75) &&
     (p.planarOutlineStrength ?? 0) === (q.planarOutlineStrength ?? 0) &&
+    (p.formSimplification ?? 0.55) === (q.formSimplification ?? 0.55) &&
     stringArraysEqual(p.disabledStickCodes, q.disabledStickCodes) &&
     numberRecordsEqual(p.stickAngles, q.stickAngles)
   );
@@ -693,12 +694,12 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
     )
   );
   merged.contourLineWidth = Math.min(
-    1.4,
+    1.6,
     Math.max(
-      0.3,
+      0.4,
       typeof rawParams.contourLineWidth === 'number' && Number.isFinite(rawParams.contourLineWidth)
         ? rawParams.contourLineWidth
-        : DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.55
+        : DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.75
     )
   );
   merged.planarOutlineStrength = Math.min(
@@ -709,6 +710,16 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
         Number.isFinite(rawParams.planarOutlineStrength)
         ? rawParams.planarOutlineStrength
         : DEFAULT_PASTEL_PARAMS.planarOutlineStrength ?? 0
+    )
+  );
+  merged.formSimplification = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.formSimplification === 'number' &&
+        Number.isFinite(rawParams.formSimplification)
+        ? rawParams.formSimplification
+        : DEFAULT_PASTEL_PARAMS.formSimplification ?? 0.55
     )
   );
   delete merged.calibratedPalette;
@@ -1853,6 +1864,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         {activeFormOption.description}
       </p>
 
+      {activeFormMode !== 'classic-scatter' && (
+        <div className="pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+          <SliderField
+            label="Detail Simplification"
+            helpSlot={
+              <StudioHelpTip
+                label="Stick-Scale Form Simplification"
+                body="Smooths away sub-stick photographic intricacy (individual tree leaves, twigs, thin skyline wires) before shaping forms so shapes and contours stay bold and physically paintable with a real Ø 8.65 mm stick."
+              />
+            }
+            value={Math.round((params.formSimplification ?? 0.55) * 100)}
+            min={0}
+            max={100}
+            step={5}
+            valueDisplay={`${Math.round((params.formSimplification ?? 0.55) * 100)}%`}
+            hint="Higher groups intricate trees & skylines into bolder pastel masses."
+            onChange={(v) => updateParams({ formSimplification: v / 100 }, 'formSimplification')}
+          />
+        </div>
+      )}
+
       {activeFormMode === 'curved-ribbons' && (
         <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
           <SliderField
@@ -2071,12 +2103,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           />
           <SliderField
             label="Line Tip Weight"
-            value={Math.round((params.contourLineWidth ?? 0.55) * 100)}
-            min={30}
-            max={140}
+            value={Math.round((params.contourLineWidth ?? 0.75) * 100)}
+            min={40}
+            max={160}
             step={5}
-            valueDisplay={`${Math.round((params.contourLineWidth ?? 0.55) * 100)}%`}
-            hint="Width of drawn contour strokes relative to your stick contact width."
+            valueDisplay={`${Math.round((params.contourLineWidth ?? 0.75) * 100)}%`}
+            hint="Physical stick-tip thickness for drawn contour lines (never razor-thin hairlines)."
             onChange={(v) => updateParams({ contourLineWidth: v / 100 }, 'contourLineWidth')}
           />
           <SliderField
