@@ -48,6 +48,14 @@ export const useRgbDotMatrixWorker = ({
   const previewBusyRef = useRef<boolean>(false);
   const pendingPreviewRef = useRef<(() => void) | null>(null);
   const syncedImageKeyRef = useRef<string>('');
+  const geometryIdMapRef = useRef<WeakMap<DotMatrixResult, number>>(new WeakMap());
+  const nextGeometryIdRef = useRef<number>(1);
+  const syncedSpectralGeomIdRef = useRef<number>(-1);
+  const spectralBusyRef = useRef<boolean>(false);
+  const queuedSpectralRef = useRef<{
+    req: SpectralCompositeRequest;
+    resolve: (res: { width: number; height: number; rgba: Uint8ClampedArray } | null) => void;
+  } | null>(null);
   const pendingExportsRef = useRef<Map<number, (res: DotMatrixResult) => void>>(new Map());
   const pendingSpectralRef = useRef<
     Map<number, (res: { width: number; height: number; rgba: Uint8ClampedArray } | null) => void>
@@ -71,24 +79,71 @@ export const useRgbDotMatrixWorker = ({
       if (next) next();
     };
 
+    const dispatchSpectralNow = (
+      req: SpectralCompositeRequest,
+      resolve: (res: { width: number; height: number; rgba: Uint8ClampedArray } | null) => void
+    ) => {
+      const activeWorker = workerRef.current;
+      if (!activeWorker) {
+        resolve(null);
+        return;
+      }
+      let geomId = geometryIdMapRef.current.get(req.result);
+      if (geomId === undefined) {
+        geomId = nextGeometryIdRef.current++;
+        geometryIdMapRef.current.set(req.result, geomId);
+      }
+      const needsResult = syncedSpectralGeomIdRef.current !== geomId;
+      if (needsResult) {
+        syncedSpectralGeomIdRef.current = geomId;
+      }
+      spectralBusyRef.current = true;
+      const requestId = nextReqIdRef.current++;
+      pendingSpectralRef.current.set(requestId, resolve);
+      const msg: RgbDotMatrixWorkerRequest = {
+        type: 'composite-spectral',
+        requestId,
+        geometryId: geomId,
+        result: needsResult ? req.result : undefined,
+        substrateHex: req.substrateHex,
+        inkColors: req.inkColors,
+        inkThickness: req.inkThickness,
+        alphaEnabled: req.alphaEnabled,
+        opacityPercent: req.opacityPercent,
+      };
+      activeWorker.postMessage(msg);
+    };
+
+    const flushQueuedSpectral = () => {
+      const queued = queuedSpectralRef.current;
+      queuedSpectralRef.current = null;
+      if (queued) {
+        dispatchSpectralNow(queued.req, queued.resolve);
+      }
+    };
+
     worker.onmessage = (event: MessageEvent<RgbDotMatrixWorkerResponse>) => {
       const msg = event.data;
 
       if (msg.type === 'spectral-composited') {
+        spectralBusyRef.current = false;
         const resolver = pendingSpectralRef.current.get(msg.requestId);
         if (resolver) {
           pendingSpectralRef.current.delete(msg.requestId);
           resolver({ width: msg.width, height: msg.height, rgba: msg.rgba });
         }
+        flushQueuedSpectral();
         return;
       }
 
       if (msg.type === 'spectral-unsupported') {
+        spectralBusyRef.current = false;
         const resolver = pendingSpectralRef.current.get(msg.requestId);
         if (resolver) {
           pendingSpectralRef.current.delete(msg.requestId);
           resolver(null);
         }
+        flushQueuedSpectral();
         return;
       }
 
@@ -103,6 +158,7 @@ export const useRgbDotMatrixWorker = ({
 
       previewBusyRef.current = false;
       if (msg.requestId === previewReqIdRef.current) {
+        geometryIdMapRef.current.set(msg.result, nextGeometryIdRef.current++);
         setResult(msg.result);
         if (!pendingPreviewRef.current) setIsProcessing(false);
       }
@@ -111,20 +167,32 @@ export const useRgbDotMatrixWorker = ({
 
     worker.onerror = () => {
       previewBusyRef.current = false;
+      spectralBusyRef.current = false;
+      syncedSpectralGeomIdRef.current = -1;
       setIsProcessing(false);
+      if (queuedSpectralRef.current) {
+        queuedSpectralRef.current.resolve(null);
+        queuedSpectralRef.current = null;
+      }
       for (const [, res] of pendingSpectralRef.current) res(null);
       pendingSpectralRef.current.clear();
       flushPendingPreview();
     };
 
     syncedImageKeyRef.current = '';
+    syncedSpectralGeomIdRef.current = -1;
     workerRef.current = worker;
 
     return () => {
       previewReqIdRef.current = -1;
       previewBusyRef.current = false;
+      spectralBusyRef.current = false;
       pendingPreviewRef.current = null;
       pendingExportsRef.current.clear();
+      if (queuedSpectralRef.current) {
+        queuedSpectralRef.current.resolve(null);
+        queuedSpectralRef.current = null;
+      }
       for (const [, res] of pendingSpectralRef.current) res(null);
       pendingSpectralRef.current.clear();
       worker?.terminate();
@@ -158,7 +226,8 @@ export const useRgbDotMatrixWorker = ({
           const ctx = canvas.getContext('2d', { willReadFrequently: true });
           if (!ctx) return;
           const imgData = ctx.getImageData(0, 0, width, height);
-          pixels = new Uint8ClampedArray(imgData.data);
+          // Zero-copy transfer: imgData.data owns a fresh unshared ArrayBuffer
+          pixels = imgData.data;
           transfers.push(pixels.buffer);
           syncedImageKeyRef.current = imgKey;
         }
@@ -208,13 +277,32 @@ export const useRgbDotMatrixWorker = ({
       if (!worker || typeof OffscreenCanvas === 'undefined') {
         return Promise.resolve(null);
       }
-      const requestId = nextReqIdRef.current++;
       return new Promise((resolve) => {
+        if (spectralBusyRef.current) {
+          // Latest-wins coalescing: supersede any queued spectral frame while one is running
+          if (queuedSpectralRef.current) {
+            queuedSpectralRef.current.resolve(null);
+          }
+          queuedSpectralRef.current = { req, resolve };
+          return;
+        }
+        let geomId = geometryIdMapRef.current.get(req.result);
+        if (geomId === undefined) {
+          geomId = nextGeometryIdRef.current++;
+          geometryIdMapRef.current.set(req.result, geomId);
+        }
+        const needsResult = syncedSpectralGeomIdRef.current !== geomId;
+        if (needsResult) {
+          syncedSpectralGeomIdRef.current = geomId;
+        }
+        spectralBusyRef.current = true;
+        const requestId = nextReqIdRef.current++;
         pendingSpectralRef.current.set(requestId, resolve);
         const msg: RgbDotMatrixWorkerRequest = {
           type: 'composite-spectral',
           requestId,
-          result: req.result,
+          geometryId: geomId,
+          result: needsResult ? req.result : undefined,
           substrateHex: req.substrateHex,
           inkColors: req.inkColors,
           inkThickness: req.inkThickness,

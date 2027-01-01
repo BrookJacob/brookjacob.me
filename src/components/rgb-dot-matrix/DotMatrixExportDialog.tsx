@@ -42,6 +42,7 @@ import {
   IconUpload,
   IconWarn,
   GooglePhotosExportButton,
+  bytesToBlob,
   downloadBlob,
   exportPlainText,
   exportSettingsJson,
@@ -88,12 +89,6 @@ async function canvasToDpiPngBytes(canvas: HTMLCanvasElement, dpi: number): Prom
     }, 'image/png');
   });
   return injectPngDpi(new Uint8Array(await rawBlob.arrayBuffer()), dpi);
-}
-
-function bytesToBlob(bytes: Uint8Array, type: string): Blob {
-  const copy = new Uint8Array(bytes.byteLength);
-  copy.set(bytes);
-  return new Blob([copy], { type });
 }
 
 export const DotMatrixExportDialog: FC<DotMatrixExportDialogProps> = ({

@@ -37,7 +37,10 @@ export type RgbDotMatrixWorkerRequest =
   | {
       type: 'composite-spectral';
       requestId: number;
-      result: DotMatrixResult;
+      /** Geometry revision ID so the worker reuses cached rasterized alphaMasks across color/thickness drags. */
+      geometryId?: number;
+      /** Only required on the first spectral composite for a given `geometryId`. */
+      result?: DotMatrixResult;
       substrateHex: string;
       inkColors: Record<ChannelKey, string>;
       inkThickness: number;
@@ -75,6 +78,14 @@ let cachedPixels: Uint8ClampedArray | null = null;
 let cachedIntegral: IntegralRgb | null = null;
 let reusableOffscreen: OffscreenCanvas | null = null;
 
+// Cached rasterized dot alpha masks keyed by geometryId (eliminates OffscreenCanvas re-rasterization on ink color/thickness drags)
+let cachedSpectralGeomId = -1;
+let cachedSpectralWidth = 0;
+let cachedSpectralHeight = 0;
+let cachedSpectralColorModel: DotMatrixResult['colorModel'] = 'cmyk';
+let cachedSpectralChannels: ChannelKey[] = [];
+let cachedSpectralMasks: Uint8Array[] = [];
+
 workerScope.onmessage = (event: MessageEvent<RgbDotMatrixWorkerRequest>) => {
   const msg = event.data;
 
@@ -83,52 +94,83 @@ workerScope.onmessage = (event: MessageEvent<RgbDotMatrixWorkerRequest>) => {
       workerScope.postMessage({ type: 'spectral-unsupported', requestId: msg.requestId });
       return;
     }
-    const { result, substrateHex, inkColors, inkThickness, alphaEnabled, opacityPercent } = msg;
-    const w = result.width;
-    const h = result.height;
-    if (w <= 0 || h <= 0) {
-      workerScope.postMessage({
-        type: 'spectral-composited',
-        requestId: msg.requestId,
-        width: 0,
-        height: 0,
-        rgba: new Uint8ClampedArray(0),
-      });
-      return;
-    }
+    const { geometryId, result, substrateHex, inkColors, inkThickness, alphaEnabled, opacityPercent } = msg;
 
-    if (!reusableOffscreen || reusableOffscreen.width !== w || reusableOffscreen.height !== h) {
-      reusableOffscreen = new OffscreenCanvas(w, h);
-    }
-    const lctx = reusableOffscreen.getContext('2d', { willReadFrequently: true });
-    if (!lctx) {
-      workerScope.postMessage({ type: 'spectral-unsupported', requestId: msg.requestId });
-      return;
-    }
+    const canReuseMasks =
+      typeof geometryId === 'number' &&
+      geometryId === cachedSpectralGeomId &&
+      cachedSpectralMasks.length > 0 &&
+      cachedSpectralWidth > 0 &&
+      cachedSpectralHeight > 0;
 
-    const alphaMasks: Uint8Array[] = [];
-    const inkSpecs: SpectralInkSpec[] = [];
-    const optics: InkOpticsMode =
-      result.colorModel === 'cmyk' || result.colorModel === 'spot' ? 'transparent' : 'opaque-km';
-    const thickness = alphaEnabled ? inkThickness * (opacityPercent / 100) : inkThickness;
+    let w = cachedSpectralWidth;
+    let h = cachedSpectralHeight;
+    let colorModel = cachedSpectralColorModel;
+    let activeChannels = cachedSpectralChannels;
+    let alphaMasks = cachedSpectralMasks;
 
-    for (const ch of result.channelOrder) {
-      const geom = result.channels[ch];
-      if (!geom) continue;
-      lctx.clearRect(0, 0, w, h);
-      drawChannelDots(lctx, geom, '#000000', result.dotShape);
-      const data = lctx.getImageData(0, 0, w, h).data;
-      const mask = new Uint8Array(w * h);
-      for (let p = 0, i = 3; p < mask.length; p++, i += 4) {
-        mask[p] = data[i];
+    if (!canReuseMasks) {
+      if (!result) {
+        workerScope.postMessage({ type: 'spectral-unsupported', requestId: msg.requestId });
+        return;
       }
-      alphaMasks.push(mask);
-      inkSpecs.push({
-        hex: inkColors[ch] ?? DEFAULT_INK_COLORS[ch],
-        opacity: ch === 'w' ? Math.max(1.5, thickness * 1.6) : thickness,
-        optics: ch === 'w' ? 'opaque-km' : optics,
-      });
+      w = result.width;
+      h = result.height;
+      colorModel = result.colorModel;
+      if (w <= 0 || h <= 0) {
+        workerScope.postMessage({
+          type: 'spectral-composited',
+          requestId: msg.requestId,
+          width: 0,
+          height: 0,
+          rgba: new Uint8ClampedArray(0),
+        });
+        return;
+      }
+
+      if (!reusableOffscreen || reusableOffscreen.width !== w || reusableOffscreen.height !== h) {
+        reusableOffscreen = new OffscreenCanvas(w, h);
+      }
+      const lctx = reusableOffscreen.getContext('2d', { willReadFrequently: true });
+      if (!lctx) {
+        workerScope.postMessage({ type: 'spectral-unsupported', requestId: msg.requestId });
+        return;
+      }
+
+      alphaMasks = [];
+      activeChannels = [];
+      for (const ch of result.channelOrder) {
+        const geom = result.channels[ch];
+        if (!geom) continue;
+        lctx.clearRect(0, 0, w, h);
+        drawChannelDots(lctx, geom, '#000000', result.dotShape);
+        const data = lctx.getImageData(0, 0, w, h).data;
+        const mask = new Uint8Array(w * h);
+        for (let p = 0, i = 3; p < mask.length; p++, i += 4) {
+          mask[p] = data[i];
+        }
+        alphaMasks.push(mask);
+        activeChannels.push(ch);
+      }
+
+      if (typeof geometryId === 'number') {
+        cachedSpectralGeomId = geometryId;
+        cachedSpectralWidth = w;
+        cachedSpectralHeight = h;
+        cachedSpectralColorModel = colorModel;
+        cachedSpectralChannels = activeChannels;
+        cachedSpectralMasks = alphaMasks;
+      }
     }
+
+    const optics: InkOpticsMode =
+      colorModel === 'cmyk' || colorModel === 'spot' ? 'transparent' : 'opaque-km';
+    const thickness = alphaEnabled ? inkThickness * (opacityPercent / 100) : inkThickness;
+    const inkSpecs: SpectralInkSpec[] = activeChannels.map((ch) => ({
+      hex: inkColors[ch] ?? DEFAULT_INK_COLORS[ch],
+      opacity: ch === 'w' ? Math.max(1.5, thickness * 1.6) : thickness,
+      optics: ch === 'w' ? 'opaque-km' : optics,
+    }));
 
     const rgba = compositeSpectralLayersToRgba(substrateHex, inkSpecs, alphaMasks, w * h);
     workerScope.postMessage(
