@@ -1,4 +1,4 @@
-import { type FC, memo, useEffect, useId, useMemo, useState } from 'react';
+import { type FC, memo, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   NEOCOLOR_II_30_SET,
   NEOCOLOR_II_BY_CODE,
@@ -71,8 +71,35 @@ export const PastelMixLab: FC<PastelMixLabProps> = memo(({
   const [mixPressure, setMixPressure] = useState(0.85);
   const [solverWetMode, setSolverWetMode] = useState(false);
   const [solverMaxSticks, setSolverMaxSticks] = useState<2 | 3>(2);
+  // Keep color-picker drag state local & deferred so 60Hz picker drags never re-render PastelChalkStudio
+  const [localTargetHex, setLocalTargetHex] = useState(targetHex);
+  const deferredTargetHex = useDeferredValue(localTargetHex);
+  const targetSyncTimerRef = useRef<number | null>(null);
   const physicsToggleId = useId();
   const targetColorId = useId();
+
+  useEffect(() => {
+    setLocalTargetHex(targetHex);
+  }, [targetHex]);
+
+  useEffect(() => {
+    return () => {
+      if (targetSyncTimerRef.current !== null) {
+        window.clearTimeout(targetSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleLocalTargetChange = (nextHex: string) => {
+    setLocalTargetHex(nextHex);
+    if (targetSyncTimerRef.current !== null) {
+      window.clearTimeout(targetSyncTimerRef.current);
+    }
+    targetSyncTimerRef.current = window.setTimeout(() => {
+      targetSyncTimerRef.current = null;
+      onTargetHexChange(nextHex);
+    }, 120);
+  };
 
   const enabledDefs = useMemo(() => {
     const set = new Set(enabledCodes);
@@ -144,7 +171,7 @@ export const PastelMixLab: FC<PastelMixLabProps> = memo(({
 
   const solveResult = useMemo(() => {
     if (tab !== 'solver') return null;
-    return solvePastelRecipes(targetHex, enabledDefs.map((d) => d.code), {
+    return solvePastelRecipes(deferredTargetHex, enabledDefs.map((d) => d.code), {
       paperHex,
       medium,
       wetMode: solverWetMode,
@@ -155,7 +182,7 @@ export const PastelMixLab: FC<PastelMixLabProps> = memo(({
     });
   }, [
     tab,
-    targetHex,
+    deferredTargetHex,
     enabledDefs,
     paperHex,
     medium,
@@ -524,12 +551,19 @@ export const PastelMixLab: FC<PastelMixLabProps> = memo(({
               <input
                 id={targetColorId}
                 type="color"
-                value={targetHex}
-                onChange={(e) => onTargetHexChange(e.target.value)}
+                value={localTargetHex}
+                onChange={(e) => handleLocalTargetChange(e.target.value)}
+                onBlur={() => {
+                  if (targetSyncTimerRef.current !== null) {
+                    window.clearTimeout(targetSyncTimerRef.current);
+                    targetSyncTimerRef.current = null;
+                  }
+                  if (localTargetHex !== targetHex) onTargetHexChange(localTargetHex);
+                }}
                 className="w-6 h-5 cursor-pointer bg-transparent border-0 p-0"
               />
               <span className="font-mono text-[11px] font-semibold">
-                {targetHex.toUpperCase()}
+                {localTargetHex.toUpperCase()}
               </span>
             </label>
             <button
