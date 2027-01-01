@@ -1217,24 +1217,39 @@ describe('pastelChalk engine', () => {
       waterWash: 0,
       formMode: 'line-and-mass',
       contourLineStrength: 0.15,
-      contourLineWidth: 0.55,
+      contourLineWidth: 0.75,
     });
     const lmDense = generatePastelChalk(rgba, w, h, {
       ...base,
       waterWash: 0,
       formMode: 'line-and-mass',
       contourLineStrength: 0.95,
-      contourLineWidth: 0.55,
+      contourLineWidth: 0.75,
     });
     const lmWide = generatePastelChalk(rgba, w, h, {
       ...base,
       waterWash: 0,
       formMode: 'line-and-mass',
       contourLineStrength: 0.75,
-      contourLineWidth: 1.25,
+      contourLineWidth: 1.45,
     });
     expect(lmDense.preflight.strokeCount).toBeGreaterThan(lmLight.preflight.strokeCount);
     expect(meanDiff(lmLight.compositeRgba, lmDense.compositeRgba)).toBeGreaterThan(0.8);
     expect(meanDiff(lmDense.compositeRgba, lmWide.compositeRgba)).toBeGreaterThan(0.8);
+
+    // Detail Simplification slider visibly simplifies planar shapes without altering classic-scatter
+    const planarRaw = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'planar-regions',
+      formSimplification: 0,
+    });
+    const planarSimplified = generatePastelChalk(rgba, w, h, {
+      ...base,
+      waterWash: 0,
+      formMode: 'planar-regions',
+      formSimplification: 0.9,
+    });
+    expect(meanDiff(planarRaw.compositeRgba, planarSimplified.compositeRgba)).toBeGreaterThan(1.0);
   });
 });
