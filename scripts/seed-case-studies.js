@@ -210,6 +210,10 @@ async function main() {
 }
 
 main().catch((err) => {
-  console.error('❌ Error seeding Hygraph CaseStudy entries:', err?.response?.errors || err);
+  const errors = err?.response?.errors;
+  console.error(
+    '❌ Error seeding Hygraph CaseStudy entries:',
+    errors ? JSON.stringify(errors, null, 2) : err
+  );
   process.exit(1);
 });
