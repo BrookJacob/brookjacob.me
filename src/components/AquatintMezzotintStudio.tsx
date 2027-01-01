@@ -16,8 +16,6 @@ import {
   MORDANT_PRESETS,
   buildEtchingSchedule,
   buildEtchingScheduleNotes,
-  buildStopOutStageGray,
-  renderIntaglioPreviewRgba,
   type AquatintMezzotintParams,
   type IntaglioProcess,
   type IntaglioViewMode,
@@ -30,7 +28,7 @@ import {
   validateImageTransforms,
   type ImageTransforms,
 } from '../lib/imageTransforms';
-import { encode1BitGrayscalePng, injectPngDpi } from '../lib/pngExport';
+import { encode1BitGrayscalePngFromPredicate, injectPngDpi } from '../lib/pngExport';
 import { buildZipArchive, type ZipEntry } from '../lib/zipExport';
 import {
   buildHandoffUrl,
@@ -61,6 +59,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  bytesToBlob,
   clampWorkingResolution,
   clearDraft,
   downloadBlob,
@@ -467,11 +466,20 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result: rawResult, progress: liveProgress, isProcessing, error: workerError } =
-    useAquatintMezzotintWorker(sourceCanvasRef, image.imageVersion, params);
+  const {
+    result: rawResult,
+    progress: liveProgress,
+    isProcessing,
+    error: workerError,
+    renderPreviewAsync,
+  } = useAquatintMezzotintWorker(sourceCanvasRef, image.imageVersion, params);
 
   const stageCounts = useMemo(() => {
     if (!rawResult || rawResult.width === 0) return null;
+    // Reuse worker-computed stageCounts (avoids scanning 16.5M pixels on main thread)
+    if (rawResult.stageCounts && rawResult.stageCounts.length === rawResult.biteSteps + 1) {
+      return rawResult.stageCounts;
+    }
     const counts = new Uint32Array(rawResult.biteSteps + 1);
     for (let p = 0; p < rawResult.stageMap.length; p++) {
       const s = rawResult.stageMap[p];
@@ -511,11 +519,12 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     if (workerError) ws.notify(workerError, 'error');
   }, [workerError, ws.notify]);
 
-  // Main-thread Kubelka-Munk proofing render (instant for color/wipe/platemark/view changes)
+  // Off-thread Kubelka-Munk proofing render (keeps wipe/plate-tone/paper-tooth drags off the main thread)
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result || result.width === 0 || result.height === 0) return;
-    const rgba = renderIntaglioPreviewRgba(result, {
+    let cancelled = false;
+    void renderPreviewAsync(result, {
       viewMode,
       activeStage,
       inkHex: params.inkHex,
@@ -525,11 +534,19 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
       wipeAngleDeg: params.wipeAngleDeg,
       paperTooth: params.paperTooth,
       showPlatemark: params.showPlatemark,
+    }).then((frame) => {
+      if (cancelled || !frame) return;
+      const target = outputCanvasRef.current;
+      if (!target) return;
+      putRgbaToCanvas(target, frame.rgba, frame.width, frame.height);
+      setOutputRenderVersion((v) => v + 1);
     });
-    putRgbaToCanvas(canvas, rgba, result.width, result.height);
-    setOutputRenderVersion((v) => v + 1);
+    return () => {
+      cancelled = true;
+    };
   }, [
     result,
+    renderPreviewAsync,
     viewMode,
     activeStage,
     params.inkHex,
@@ -566,46 +583,49 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     [history, ws.notify]
   );
 
-  const renderCompositeToCanvas = useCallback((): HTMLCanvasElement | null => {
+  const renderCompositeToCanvas = useCallback(async (): Promise<HTMLCanvasElement | null> => {
     if (!result || result.width === 0 || result.height === 0) return null;
-    const c = document.createElement('canvas');
-    c.width = result.width;
-    c.height = result.height;
-    const ctx = c.getContext('2d');
-    if (!ctx) return null;
-    const rgba = renderIntaglioPreviewRgba(result, {
-      viewMode: 'composite',
-      activeStage,
-      inkHex: params.inkHex,
-      paperHex: params.paperHex,
-      plateTone: params.plateTone,
-      wipeStreakStrength: params.wipeStreakStrength,
-      wipeAngleDeg: params.wipeAngleDeg,
-      paperTooth: params.paperTooth,
-      showPlatemark: params.showPlatemark,
-    });
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), result.width, result.height), 0, 0);
-    if (!isMirrored) return c;
+    // Reuse already-rendered live output canvas when in composite view
+    const live = outputCanvasRef.current;
+    let baseCanvas: HTMLCanvasElement;
+    if (live && viewMode === 'composite' && live.width === result.width && live.height === result.height) {
+      baseCanvas = live;
+    } else {
+      const frame = await renderPreviewAsync(result, {
+        viewMode: 'composite',
+        activeStage,
+        inkHex: params.inkHex,
+        paperHex: params.paperHex,
+        plateTone: params.plateTone,
+        wipeStreakStrength: params.wipeStreakStrength,
+        wipeAngleDeg: params.wipeAngleDeg,
+        paperTooth: params.paperTooth,
+        showPlatemark: params.showPlatemark,
+      });
+      if (!frame) return null;
+      const c = document.createElement('canvas');
+      putRgbaToCanvas(c, frame.rgba, frame.width, frame.height);
+      baseCanvas = c;
+    }
+    if (!isMirrored) return baseCanvas;
     const m = document.createElement('canvas');
-    m.width = c.width;
-    m.height = c.height;
+    m.width = baseCanvas.width;
+    m.height = baseCanvas.height;
     const mCtx = m.getContext('2d');
-    if (!mCtx) return c;
-    mCtx.translate(c.width, 0);
+    if (!mCtx) return baseCanvas;
+    mCtx.translate(baseCanvas.width, 0);
     mCtx.scale(-1, 1);
-    mCtx.drawImage(c, 0, 0);
+    mCtx.drawImage(baseCanvas, 0, 0);
     return m;
-  }, [result, activeStage, params, isMirrored]);
+  }, [result, viewMode, renderPreviewAsync, activeStage, params, isMirrored]);
 
   const handleDownloadProofPng = useCallback(async () => {
-    const canvas = renderCompositeToCanvas();
+    const canvas = await renderCompositeToCanvas();
     if (!canvas) return;
     const rawBytes = await canvasToPngBytes(canvas);
     const dpiBytes = injectPngDpi(rawBytes, exportDpi);
-    const copy = new Uint8Array(dpiBytes.byteLength);
-    copy.set(dpiBytes);
     downloadBlob(
-      new Blob([copy], { type: 'image/png' }),
+      bytesToBlob(dpiBytes, 'image/png'),
       `${getFilenameStem(image.sourceFilenameStem)}-${params.process}-proof-${exportDpi}dpi${isMirrored ? '-mirrored' : ''}.png`
     );
     ws.notify(`Exported ${exportDpi} DPI intaglio proof PNG.`);
@@ -614,18 +634,14 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
   const handleDownload1BitFilm = useCallback(async () => {
     if (!result) return;
     const { width, height, binaryFilmMask } = result;
-    const gray = new Uint8Array(width * height);
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        gray[row + x] = binaryFilmMask[row + (isMirrored ? width - 1 - x : x)] > 127 ? 0 : 255;
-      }
-    }
-    const pngBytes = await encode1BitGrayscalePng(gray, width, height, exportDpi);
-    const copy = new Uint8Array(pngBytes.byteLength);
-    copy.set(pngBytes);
+    const pngBytes = await encode1BitGrayscalePngFromPredicate(
+      width,
+      height,
+      exportDpi,
+      (x, y) => binaryFilmMask[y * width + (isMirrored ? width - 1 - x : x)] <= 127
+    );
     downloadBlob(
-      new Blob([copy], { type: 'image/png' }),
+      bytesToBlob(pngBytes, 'image/png'),
       `${getFilenameStem(image.sourceFilenameStem)}-${params.process}-1bit-film-${exportDpi}dpi${isMirrored ? '-mirrored' : ''}.png`
     );
     ws.notify(`Exported 1-bit ${exportDpi} DPI photogravure film PNG.`);
@@ -636,22 +652,31 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     setIsExportingZip(true);
     try {
       const entries: ZipEntry[] = [];
-      const proofCanvas = renderCompositeToCanvas();
+      const proofCanvas = await renderCompositeToCanvas();
       if (proofCanvas) {
         const proofBytes = injectPngDpi(await canvasToPngBytes(proofCanvas), exportDpi);
         entries.push({ name: '00-intaglio-proof.png', data: proofBytes });
       }
 
-      for (let s = 1; s <= result.biteSteps; s++) {
-        const gray = buildStopOutStageGray(result, s, isMirrored);
-        const png = await encode1BitGrayscalePng(gray, result.width, result.height, exportDpi);
-        const stageInfo = result.schedule[s];
-        const minTag = stageInfo ? `-${stageInfo.cumulativeMinutes}min` : '';
-        entries.push({
-          name: `${String(s).padStart(2, '0')}-bath-stage-${s}${minTag}.png`,
-          data: png,
-        });
-      }
+      const { width, height, stageMap, biteSteps } = result;
+      const stageIndices = Array.from({ length: biteSteps }, (_, idx) => idx + 1);
+      const stageEntries = await Promise.all(
+        stageIndices.map(async (s) => {
+          const png = await encode1BitGrayscalePngFromPredicate(
+            width,
+            height,
+            exportDpi,
+            (x, y) => stageMap[y * width + (isMirrored ? width - 1 - x : x)] < s
+          );
+          const stageInfo = result.schedule[s];
+          const minTag = stageInfo ? `-${stageInfo.cumulativeMinutes}min` : '';
+          return {
+            name: `${String(s).padStart(2, '0')}-bath-stage-${s}${minTag}.png`,
+            data: png,
+          };
+        })
+      );
+      entries.push(...stageEntries);
 
       const scheduleTxt = buildEtchingScheduleNotes(
         image.sourceFilenameStem,
@@ -665,10 +690,8 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
       });
 
       const zipBytes = buildZipArchive(entries);
-      const copy = new Uint8Array(zipBytes.byteLength);
-      copy.set(zipBytes);
       downloadBlob(
-        new Blob([copy], { type: 'application/zip' }),
+        bytesToBlob(zipBytes, 'application/zip'),
         `${getFilenameStem(image.sourceFilenameStem)}-aquatint-stopout-kit.zip`
       );
       ws.notify(`Downloaded Stop-Out Kit ZIP (${result.biteSteps} bath masks + schedule).`);
@@ -703,7 +726,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
   }, [result, image.sourceFilenameStem, params.process, params.plateWidthIn, ws.notify]);
 
   const buildOutputPngPayload = useCallback(async () => {
-    const canvas = renderCompositeToCanvas();
+    const canvas = await renderCompositeToCanvas();
     if (!canvas || !result) return null;
     const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
     if (!blob) return null;
@@ -1399,6 +1422,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
             className="hidden"
           />
           <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} isCompact={ws.isCompact} />
+          {ws.isExportOpen && (
           <StudioExportDialog
             open={ws.isExportOpen}
             onOpenChange={ws.setIsExportOpen}
@@ -1535,6 +1559,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
               },
             ]}
           />
+          )}
           {ws.isImageEditorOpen && (
             <Suspense fallback={null}>
               <ImageEditorDialog

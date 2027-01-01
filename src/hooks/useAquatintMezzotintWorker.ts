@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   generateAquatintMezzotint,
+  renderIntaglioPreviewRgba,
   type AquatintMezzotintParams,
   type AquatintMezzotintResult,
+  type IntaglioRenderOptions,
 } from '../lib/aquatintMezzotint';
 import type {
   AquatintProgressFrame,
@@ -26,11 +28,20 @@ export function useAquatintMezzotintWorker(
 
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
+  const latestGenReqIdRef = useRef(0);
   const busyRef = useRef(false);
   const busyIsFullHighResRef = useRef(false);
   const busyStartedAtRef = useRef(0);
   const pendingRef = useRef<(() => void) | null>(null);
   const syncedImageKeyRef = useRef<string>('');
+  const pendingPreviewRef = useRef<
+    Map<
+      number,
+      {
+        resolve: (res: { width: number; height: number; rgba: Uint8ClampedArray } | null) => void;
+      }
+    >
+  >(new Map());
 
   const spawnWorker = useCallback((): Worker | null => {
     if (typeof Worker === 'undefined') return null;
@@ -45,8 +56,24 @@ export function useAquatintMezzotintWorker(
     };
     worker.onmessage = (event: MessageEvent<AquatintWorkerResponse>) => {
       const msg = event.data;
+      if (msg.kind === 'preview-rgba') {
+        const p = pendingPreviewRef.current.get(msg.requestId);
+        if (p) {
+          pendingPreviewRef.current.delete(msg.requestId);
+          p.resolve({ width: msg.width, height: msg.height, rgba: msg.rgba });
+        }
+        return;
+      }
+      if (msg.kind === 'error') {
+        const p = pendingPreviewRef.current.get(msg.requestId);
+        if (p) {
+          pendingPreviewRef.current.delete(msg.requestId);
+          p.resolve(null);
+          return;
+        }
+      }
       if (msg.kind === 'progress') {
-        if (msg.requestId === reqIdRef.current) {
+        if (msg.requestId === latestGenReqIdRef.current) {
           setProgress(msg.progress);
         }
         return;
@@ -59,7 +86,7 @@ export function useAquatintMezzotintWorker(
       }
       busyRef.current = false;
       busyIsFullHighResRef.current = false;
-      if (msg.requestId === reqIdRef.current) {
+      if (msg.requestId === latestGenReqIdRef.current) {
         setProgress(null);
         if (msg.kind === 'error') {
           setError(msg.error);
@@ -77,6 +104,8 @@ export function useAquatintMezzotintWorker(
       setProgress(null);
       setIsProcessing(false);
       setError(err.message || 'Aquatint worker failed.');
+      for (const [, p] of pendingPreviewRef.current) p.resolve(null);
+      pendingPreviewRef.current.clear();
       flushPending();
     };
     syncedImageKeyRef.current = '';
@@ -90,6 +119,8 @@ export function useAquatintMezzotintWorker(
       pendingRef.current = null;
       busyRef.current = false;
       busyIsFullHighResRef.current = false;
+      for (const [, p] of pendingPreviewRef.current) p.resolve(null);
+      pendingPreviewRef.current.clear();
       workerRef.current?.terminate();
       workerRef.current = null;
     };
@@ -124,6 +155,7 @@ export function useAquatintMezzotintWorker(
       const c = sourceCanvasRef.current;
       if (!c || c.width === 0 || c.height === 0) return;
       const reqId = ++reqIdRef.current;
+      latestGenReqIdRef.current = reqId;
       setIsProcessing(true);
 
       const worker = workerRef.current;
@@ -136,7 +168,8 @@ export function useAquatintMezzotintWorker(
           const ctx = c.getContext('2d', { willReadFrequently: true });
           if (!ctx) return;
           const imgData = ctx.getImageData(0, 0, c.width, c.height);
-          pixels = new Uint8ClampedArray(imgData.data);
+          // Zero-copy transfer: imgData.data owns a fresh unshared ArrayBuffer
+          pixels = imgData.data;
           transfers.push(pixels.buffer);
           syncedImageKeyRef.current = imgKey;
         }
@@ -146,6 +179,7 @@ export function useAquatintMezzotintWorker(
         busyStartedAtRef.current = performance.now();
 
         const msg: AquatintWorkerRequest = {
+          type: 'generate',
           requestId: reqId,
           imageVersion,
           width: c.width,
@@ -208,5 +242,30 @@ export function useAquatintMezzotintWorker(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceCanvasRef, imageVersion, plateKey, spawnWorker]);
 
-  return { result, progress, isProcessing, error };
+  const renderPreviewAsync = useCallback(
+    (
+      fallbackResult: AquatintMezzotintResult | null,
+      options: IntaglioRenderOptions
+    ): Promise<{ width: number; height: number; rgba: Uint8ClampedArray } | null> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        if (!fallbackResult || fallbackResult.width === 0) return Promise.resolve(null);
+        const rgba = renderIntaglioPreviewRgba(fallbackResult, options);
+        return Promise.resolve({ width: fallbackResult.width, height: fallbackResult.height, rgba });
+      }
+      const reqId = ++reqIdRef.current;
+      return new Promise((resolve) => {
+        pendingPreviewRef.current.set(reqId, { resolve });
+        const msg: AquatintWorkerRequest = {
+          type: 'render-preview',
+          requestId: reqId,
+          options,
+        };
+        worker.postMessage(msg);
+      });
+    },
+    []
+  );
+
+  return { result, progress, isProcessing, error, renderPreviewAsync };
 }
