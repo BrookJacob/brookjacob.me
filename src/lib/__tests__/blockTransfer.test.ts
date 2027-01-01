@@ -3,6 +3,8 @@ import {
   DEFAULT_BLOCK_TRANSFER_CONFIG,
   buildRegistrationJigSvg,
   buildTiledTransferPdf,
+  buildTiledTransferPdfBlobCompressed,
+  buildTiledTransferPdfCompressed,
   buildTransferRgba,
   computePassCoverage,
   computePosterTileLayout,
@@ -234,5 +236,76 @@ describe('blockTransfer engine', () => {
     }
     expect(boldLines).toBeGreaterThan(0);
     expect(whitePaper).toBeGreaterThan(0);
+  });
+
+  it('produces FlateDecode-compressed PDFs with 1-bit DeviceGray for monochrome outlines and smaller byte size', async () => {
+    const w = 160;
+    const h = 120;
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        const isDark = x >= 40 && x <= 120 && y >= 30 && y <= 90;
+        const v = isDark ? 10 : 250;
+        rgba[i] = v;
+        rgba[i + 1] = v;
+        rgba[i + 2] = v;
+        rgba[i + 3] = 255;
+      }
+    }
+
+    const transfer = buildTransferRgba({
+      sourceRgba: rgba,
+      width: w,
+      height: h,
+      mode: 'carving-outlines',
+      mirrorHorizontal: true,
+      edgeThreshold: 38,
+      hatchCarvedAreas: false,
+    });
+
+    const cfg = {
+      ...DEFAULT_BLOCK_TRANSFER_CONFIG,
+      artworkWidthMm: 280,
+      srcWidth: w,
+      srcHeight: h,
+      renderMode: 'carving-outlines' as const,
+      hatchCarvedAreas: false,
+      includeOverviewPage: true,
+    };
+    const layout = computePosterTileLayout(cfg);
+
+    const rawPdf = buildTiledTransferPdf({
+      title: 'Compression Test',
+      transferRgba: transfer,
+      width: w,
+      height: h,
+      config: cfg,
+      layout,
+    });
+    const compPdf = await buildTiledTransferPdfCompressed({
+      title: 'Compression Test',
+      transferRgba: transfer,
+      width: w,
+      height: h,
+      config: cfg,
+      layout,
+    });
+    const compBlob = await buildTiledTransferPdfBlobCompressed({
+      title: 'Compression Test',
+      transferRgba: transfer,
+      width: w,
+      height: h,
+      config: cfg,
+      layout,
+    });
+
+    const ascii = new TextDecoder('latin1').decode(compPdf);
+    expect(ascii.startsWith('%PDF-1.4')).toBe(true);
+    expect(ascii).toContain('/Filter /FlateDecode');
+    expect(ascii).toContain('/ColorSpace /DeviceGray /BitsPerComponent 1');
+    expect(compPdf.byteLength).toBeLessThan(rawPdf.byteLength * 0.25);
+    expect(compBlob.type).toBe('application/pdf');
+    expect(compBlob.size).toBe(compPdf.byteLength);
   });
 });
