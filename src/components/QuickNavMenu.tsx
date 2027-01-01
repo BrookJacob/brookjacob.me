@@ -24,9 +24,9 @@ export interface QuickNavMenuProps {
 
 const DEFAULT_PROJECTS: QuickNavItem[] = [
   {
-    title: 'ABLE Roadmap',
+    title: 'ABLE Roadmap & SOE',
     slug: 'able-roadmap',
-    yearOrTag: 'SaaS',
+    yearOrTag: 'EdTech SaaS',
     url: 'https://developer.brookjacob.studio/able-roadmap',
   },
   {
