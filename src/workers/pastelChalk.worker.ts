@@ -9,6 +9,12 @@ import {
   buildPastelReductionBundle,
   type BuildPastelReductionBundleInput,
 } from '../lib/pastelExport';
+import {
+  replayTouchUpOps,
+  type PastelTouchUpOp,
+  type PastelWorkingSurface,
+  type TouchUpHistoryEntry,
+} from '../lib/pastelTouchUp';
 
 export type PastelWorkerRequest =
   | {
@@ -17,6 +23,8 @@ export type PastelWorkerRequest =
       imageVersion: number;
       width: number;
       height: number;
+      /** Full-resolution source width when caller already pre-downsampled proxy pixels on canvas. */
+      fullWidth?: number;
       /** Provided only when `imageVersion` changes (or after worker respawn). */
       pixels?: Uint8ClampedArray;
       params: PastelChalkParams;
@@ -28,6 +36,13 @@ export type PastelWorkerRequest =
       type: 'export-reduction-bundle';
       requestId: number;
       input: BuildPastelReductionBundleInput;
+    }
+  | {
+      type: 'replay-touchup';
+      requestId: number;
+      baseResult: PastelChalkResult;
+      ops: PastelTouchUpOp[];
+      params: PastelChalkParams;
     };
 
 export type PastelWorkerResponse =
@@ -50,6 +65,12 @@ export type PastelWorkerResponse =
       requestId: number;
       zipBytes: Uint8Array;
       passCount: number;
+    }
+  | {
+      kind: 'replay-result';
+      requestId: number;
+      surface: PastelWorkingSurface;
+      history: TouchUpHistoryEntry[];
     }
   | {
       kind: 'error';
@@ -111,10 +132,10 @@ function downsampleRgbaBox(
       }
       const di = (dstRow + dx) * 4;
       const inv = 1 / Math.max(1, cnt);
-      out[di] = Math.round(r * inv);
-      out[di + 1] = Math.round(g * inv);
-      out[di + 2] = Math.round(b * inv);
-      out[di + 3] = Math.round(a * inv);
+      out[di] = (r * inv + 0.5) | 0;
+      out[di + 1] = (g * inv + 0.5) | 0;
+      out[di + 2] = (b * inv + 0.5) | 0;
+      out[di + 3] = (a * inv + 0.5) | 0;
     }
   }
   return { width: dstW, height: dstH, pixels: out };
@@ -160,7 +181,41 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
     return;
   }
 
-  const { requestId, imageVersion, width, height, pixels, params, proxy } = msg;
+  if (msg.type === 'replay-touchup') {
+    try {
+      const replayed = replayTouchUpOps(msg.baseResult, msg.ops, msg.params);
+      const transfers: Transferable[] = [
+        replayed.surface.dryPigmentRgb.buffer,
+        replayed.surface.dryDeposit.buffer,
+        replayed.surface.wetPigmentRgb.buffer,
+        replayed.surface.wetDeposit.buffer,
+        replayed.surface.waterMap.buffer,
+        replayed.surface.wetEdgeRing.buffer,
+        replayed.surface.toothLoad.buffer,
+        replayed.surface.impastoHeight.buffer,
+        replayed.surface.pigmentRgb.buffer,
+        replayed.surface.depositMap.buffer,
+      ];
+      workerSelf.postMessage(
+        {
+          kind: 'replay-result',
+          requestId: msg.requestId,
+          surface: replayed.surface,
+          history: replayed.history,
+        } satisfies PastelWorkerResponse,
+        transfers
+      );
+    } catch (err) {
+      workerSelf.postMessage({
+        kind: 'error',
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : 'Pastel touch-up replay error.',
+      } satisfies PastelWorkerResponse);
+    }
+    return;
+  }
+
+  const { requestId, imageVersion, width, height, fullWidth, pixels, params, proxy } = msg;
 
   try {
     if (pixels) {
@@ -197,7 +252,7 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
         cachedProxyKey = pKey;
         proxyCache = {};
       }
-      const proxyParams = scaleParamsForProxy(params, width, cachedProxyWidth);
+      const proxyParams = scaleParamsForProxy(params, fullWidth ?? width, cachedProxyWidth);
       const proxyResult = generatePastelChalk(
         cachedProxyPixels,
         cachedProxyWidth,
@@ -206,6 +261,8 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
         {
           cache: proxyCache,
           imageKey: `proxy:${pKey}`,
+          previewOnly: true,
+          skipLayerAnalysis: true,
         }
       );
       const frame: PastelProgressFrame = {

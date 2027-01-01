@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   generatePastelChalk,
   type PastelChalkParams,
@@ -9,11 +9,55 @@ import {
   buildPastelReductionBundle,
   type BuildPastelReductionBundleInput,
 } from '../lib/pastelExport';
+import {
+  replayTouchUpOps,
+  type PastelTouchUpOp,
+  type PastelWorkingSurface,
+  type TouchUpHistoryEntry,
+} from '../lib/pastelTouchUp';
 import type { PastelWorkerRequest, PastelWorkerResponse } from '../workers/pastelChalk.worker';
 
 const HIGH_RES_PROXY_THRESHOLD = 1200;
 const PROXY_MAX_DIM = 960;
-const FULL_RES_ABORT_MS = 300;
+const FULL_RES_ABORT_MS = 800;
+
+// Assign stable numeric tokens to calibratedPalette object identities so strokeKey avoids serializing 30 swatches per render
+const calibrationTokenMap = new WeakMap<object, number>();
+let nextCalibrationToken = 1;
+function getCalibrationToken(pal: PastelChalkParams['calibratedPalette']): number {
+  if (!pal) return 0;
+  let tok = calibrationTokenMap.get(pal);
+  if (tok === undefined) {
+    tok = nextCalibrationToken++;
+    calibrationTokenMap.set(pal, tok);
+  }
+  return tok;
+}
+
+function captureDownsampledProxyPixels(
+  canvas: HTMLCanvasElement,
+  maxDim: number,
+  scratchCanvasRef: React.MutableRefObject<HTMLCanvasElement | null>
+): { width: number; height: number; pixels: Uint8ClampedArray } | null {
+  const longest = Math.max(canvas.width, canvas.height);
+  const scale = longest > maxDim ? maxDim / longest : 1;
+  const dstW = Math.max(1, Math.round(canvas.width * scale));
+  const dstH = Math.max(1, Math.round(canvas.height * scale));
+  if (!scratchCanvasRef.current) {
+    scratchCanvasRef.current = document.createElement('canvas');
+  }
+  const off = scratchCanvasRef.current;
+  if (off.width !== dstW) off.width = dstW;
+  if (off.height !== dstH) off.height = dstH;
+  const ctx = off.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  ctx.clearRect(0, 0, dstW, dstH);
+  ctx.drawImage(canvas, 0, 0, dstW, dstH);
+  const imgData = ctx.getImageData(0, 0, dstW, dstH);
+  return { width: dstW, height: dstH, pixels: imgData.data };
+}
 
 export function usePastelChalkWorker(
   sourceCanvasRef: React.RefObject<HTMLCanvasElement | null>,
@@ -25,27 +69,54 @@ export function usePastelChalkWorker(
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Dual workers: dedicated full-res worker keeps fullCache warm across interactive proxy drags
   const workerRef = useRef<Worker | null>(null);
+  const proxyWorkerRef = useRef<Worker | null>(null);
+  const proxyScratchCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
   const reqIdRef = useRef(0);
   const latestGenReqIdRef = useRef(0);
+  const latestProxyReqIdRef = useRef(0);
+  const latestFinishedFullReqIdRef = useRef(0);
+
   const busyRef = useRef(false);
   const busyIsFullHighResRef = useRef(false);
   const busyStartedAtRef = useRef(0);
-  const pendingRef = useRef<(() => void) | null>(null);
-  const syncedImageKeyRef = useRef<string>('');
+  const pendingFullRef = useRef<(() => void) | null>(null);
+  const syncedFullImageKeyRef = useRef<string>('');
+
+  const proxyBusyRef = useRef(false);
+  const pendingProxyRef = useRef<(() => void) | null>(null);
+  const syncedProxyImageKeyRef = useRef<string>('');
+
   const pendingExportsRef = useRef<
-    Map<number, { resolve: (res: { zipBytes: Uint8Array; passCount: number }) => void; reject: (err: Error) => void }>
+    Map<
+      number,
+      {
+        resolve: (res: { zipBytes: Uint8Array; passCount: number }) => void;
+        reject: (err: Error) => void;
+      }
+    >
+  >(new Map());
+  const pendingReplaysRef = useRef<
+    Map<
+      number,
+      {
+        resolve: (res: { surface: PastelWorkingSurface; history: TouchUpHistoryEntry[] }) => void;
+        reject: (err: Error) => void;
+      }
+    >
   >(new Map());
 
-  const spawnWorker = useCallback((): Worker | null => {
+  const spawnFullWorker = useCallback((): Worker | null => {
     if (typeof Worker === 'undefined') return null;
     const worker = new Worker(
       new URL('../workers/pastelChalk.worker.ts', import.meta.url),
       { type: 'module' }
     );
     const flushPending = () => {
-      const next = pendingRef.current;
-      pendingRef.current = null;
+      const next = pendingFullRef.current;
+      pendingFullRef.current = null;
       if (next) next();
     };
     worker.onmessage = (event: MessageEvent<PastelWorkerResponse>) => {
@@ -60,11 +131,26 @@ export function usePastelChalkWorker(
         return;
       }
 
+      if (msg.kind === 'replay-result') {
+        const rep = pendingReplaysRef.current.get(msg.requestId);
+        if (rep) {
+          pendingReplaysRef.current.delete(msg.requestId);
+          rep.resolve({ surface: msg.surface, history: msg.history });
+        }
+        return;
+      }
+
       if (msg.kind === 'error') {
         const exp = pendingExportsRef.current.get(msg.requestId);
         if (exp) {
           pendingExportsRef.current.delete(msg.requestId);
           exp.reject(new Error(msg.error));
+          return;
+        }
+        const rep = pendingReplaysRef.current.get(msg.requestId);
+        if (rep) {
+          pendingReplaysRef.current.delete(msg.requestId);
+          rep.reject(new Error(msg.error));
           return;
         }
       }
@@ -76,16 +162,10 @@ export function usePastelChalkWorker(
         return;
       }
 
-      if (msg.kind === 'proxy-done') {
-        busyRef.current = false;
-        busyIsFullHighResRef.current = false;
-        flushPending();
-        return;
-      }
-
       busyRef.current = false;
       busyIsFullHighResRef.current = false;
       if (msg.requestId === latestGenReqIdRef.current) {
+        latestFinishedFullReqIdRef.current = msg.requestId;
         setProgress(null);
         if (msg.kind === 'error') {
           setError(msg.error);
@@ -93,7 +173,7 @@ export function usePastelChalkWorker(
           setError(null);
           setResult(msg.result);
         }
-        if (!pendingRef.current) setIsProcessing(false);
+        if (!pendingFullRef.current) setIsProcessing(false);
       }
       flushPending();
     };
@@ -107,73 +187,180 @@ export function usePastelChalkWorker(
         exp.reject(new Error(err.message || 'Pastel worker failed.'));
       }
       pendingExportsRef.current.clear();
+      for (const [, rep] of pendingReplaysRef.current) {
+        rep.reject(new Error(err.message || 'Pastel worker failed.'));
+      }
+      pendingReplaysRef.current.clear();
       flushPending();
     };
-    syncedImageKeyRef.current = '';
+    syncedFullImageKeyRef.current = '';
     workerRef.current = worker;
     return worker;
   }, []);
 
+  const ensureProxyWorker = useCallback((): Worker | null => {
+    if (typeof Worker === 'undefined') return null;
+    if (proxyWorkerRef.current) return proxyWorkerRef.current;
+    const worker = new Worker(
+      new URL('../workers/pastelChalk.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    const flushProxy = () => {
+      const next = pendingProxyRef.current;
+      pendingProxyRef.current = null;
+      if (next) next();
+    };
+    worker.onmessage = (event: MessageEvent<PastelWorkerResponse>) => {
+      const msg = event.data;
+      if (msg.kind === 'progress') {
+        // Only display proxy frame if it is the latest proxy job and not superseded by a finished full-res result
+        if (
+          msg.requestId === latestProxyReqIdRef.current &&
+          msg.requestId > latestFinishedFullReqIdRef.current
+        ) {
+          setProgress(msg.progress);
+        }
+        return;
+      }
+      if (msg.kind === 'proxy-done' || msg.kind === 'error') {
+        proxyBusyRef.current = false;
+        flushProxy();
+      }
+    };
+    worker.onerror = () => {
+      proxyBusyRef.current = false;
+      syncedProxyImageKeyRef.current = '';
+      flushProxy();
+    };
+    syncedProxyImageKeyRef.current = '';
+    proxyWorkerRef.current = worker;
+    return worker;
+  }, []);
+
   useEffect(() => {
-    spawnWorker();
+    spawnFullWorker();
     return () => {
-      pendingRef.current = null;
+      pendingFullRef.current = null;
+      pendingProxyRef.current = null;
       busyRef.current = false;
+      proxyBusyRef.current = false;
       busyIsFullHighResRef.current = false;
       for (const [, exp] of pendingExportsRef.current) {
         exp.reject(new Error('Pastel worker terminated.'));
       }
       pendingExportsRef.current.clear();
+      for (const [, rep] of pendingReplaysRef.current) {
+        rep.reject(new Error('Pastel worker terminated.'));
+      }
+      pendingReplaysRef.current.clear();
       workerRef.current?.terminate();
       workerRef.current = null;
+      proxyWorkerRef.current?.terminate();
+      proxyWorkerRef.current = null;
     };
-  }, [spawnWorker]);
+  }, [spawnFullWorker]);
 
-  // Only re-run stroke synthesis when stroke/palette/substrate/wet-wash geometry changes.
-  // Toned paper hex, oil impasto relief, and physical sheet width (when unlocked) update instantaneously on the main thread.
-  const strokeKey = JSON.stringify({
-    medium: params.medium,
-    paperType: params.paperType,
-    paperScale: params.paperScale,
-    toothStrength: params.toothStrength,
-    strokeWidth: params.strokeWidth,
-    strokeLength: params.strokeLength,
-    physicalScaleLock: params.physicalScaleLock,
-    stickTipWidthMm: params.stickTipWidthMm,
-    strokeLengthMm: params.strokeLengthMm,
-    drawingWidthIn: params.physicalScaleLock ? params.drawingWidthIn : null,
-    pressure: params.pressure,
-    layers: params.layers,
-    contourFollow: params.contourFollow,
-    strokeAngleDeg: params.strokeAngleDeg,
-    colorAngleSpreadDeg: params.colorAngleSpreadDeg ?? 0,
-    stickAngles: params.stickAngles ?? {},
-    smudgeAmount: params.smudgeAmount,
-    chalkiness: params.chalkiness,
-    waterWash: params.waterWash,
-    waterLoad: params.waterLoad,
-    washAfterLayer: params.washAfterLayer ?? 1,
-    vibrancy: params.vibrancy,
-    trueStickColor: params.trueStickColor,
-    subtractiveMixing: params.subtractiveMixing !== false,
-    allowStickMixes: params.allowStickMixes !== false,
-    mixBlendStrength: params.mixBlendStrength ?? 0.6,
-    stickCount: params.stickCount,
-    disabledStickCodes: params.disabledStickCodes,
-    calibratedPalette: params.calibratedPalette ?? null,
-    seed: params.seed,
-    formMode: params.formMode ?? 'classic-scatter',
-    edgeLockStrength: params.edgeLockStrength ?? 0.72,
-    ribbonCurvature: params.ribbonCurvature ?? 0.72,
-    regionScale: params.regionScale ?? 1.0,
-    facetAngleSpreadDeg: params.facetAngleSpreadDeg ?? 45,
-    errorFocus: params.errorFocus ?? 0.68,
-    contourLineStrength: params.contourLineStrength ?? 0.72,
-    contourLineWidth: params.contourLineWidth ?? 0.75,
-    planarOutlineStrength: params.planarOutlineStrength ?? 0,
-    formSimplification: params.formSimplification ?? 0.55,
-    markVariation: params.markVariation ?? 0.35,
-  });
+  // Memoize strokeKey so unrelated studio renders don't stringify 40+ fields + 30 calibration swatches
+  const disabledKey = params.disabledStickCodes.join(',');
+  const stickAnglesKey = useMemo(() => {
+    const map = params.stickAngles;
+    if (!map) return '';
+    const keys = Object.keys(map);
+    if (keys.length === 0) return '';
+    keys.sort();
+    return keys.map((k) => `${k}:${map[k]}`).join(',');
+  }, [params.stickAngles]);
+  const calToken = getCalibrationToken(params.calibratedPalette);
+
+  const strokeKey = useMemo(
+    () =>
+      [
+        params.medium,
+        params.paperType,
+        params.paperScale,
+        params.toothStrength,
+        params.strokeWidth,
+        params.strokeLength,
+        params.physicalScaleLock ? 1 : 0,
+        params.stickTipWidthMm,
+        params.strokeLengthMm,
+        params.physicalScaleLock ? params.drawingWidthIn : '',
+        params.pressure,
+        params.layers,
+        params.contourFollow,
+        params.strokeAngleDeg,
+        params.colorAngleSpreadDeg ?? 0,
+        stickAnglesKey,
+        params.smudgeAmount,
+        params.chalkiness,
+        params.waterWash,
+        params.waterLoad,
+        params.washAfterLayer ?? 1,
+        params.vibrancy,
+        params.trueStickColor ? 1 : 0,
+        params.subtractiveMixing !== false ? 1 : 0,
+        params.allowStickMixes !== false ? 1 : 0,
+        params.mixBlendStrength ?? 0.6,
+        params.stickCount,
+        disabledKey,
+        calToken,
+        params.seed,
+        params.formMode ?? 'classic-scatter',
+        params.edgeLockStrength ?? 0.72,
+        params.ribbonCurvature ?? 0.72,
+        params.regionScale ?? 1.0,
+        params.facetAngleSpreadDeg ?? 45,
+        params.errorFocus ?? 0.68,
+        params.contourLineStrength ?? 0.72,
+        params.contourLineWidth ?? 0.75,
+        params.planarOutlineStrength ?? 0,
+        params.formSimplification ?? 0.55,
+        params.markVariation ?? 0.35,
+      ].join('|'),
+    [
+      params.medium,
+      params.paperType,
+      params.paperScale,
+      params.toothStrength,
+      params.strokeWidth,
+      params.strokeLength,
+      params.physicalScaleLock,
+      params.stickTipWidthMm,
+      params.strokeLengthMm,
+      params.drawingWidthIn,
+      params.pressure,
+      params.layers,
+      params.contourFollow,
+      params.strokeAngleDeg,
+      params.colorAngleSpreadDeg,
+      stickAnglesKey,
+      params.smudgeAmount,
+      params.chalkiness,
+      params.waterWash,
+      params.waterLoad,
+      params.washAfterLayer,
+      params.vibrancy,
+      params.trueStickColor,
+      params.subtractiveMixing,
+      params.allowStickMixes,
+      params.mixBlendStrength,
+      params.stickCount,
+      disabledKey,
+      calToken,
+      params.seed,
+      params.formMode,
+      params.edgeLockStrength,
+      params.ribbonCurvature,
+      params.regionScale,
+      params.facetAngleSpreadDeg,
+      params.errorFocus,
+      params.contourLineStrength,
+      params.contourLineWidth,
+      params.planarOutlineStrength,
+      params.formSimplification,
+      params.markVariation,
+    ]
+  );
 
   useEffect(() => {
     const canvas = sourceCanvasRef.current;
@@ -181,32 +368,80 @@ export function usePastelChalkWorker(
 
     const isHighRes = Math.max(canvas.width, canvas.height) > HIGH_RES_PROXY_THRESHOLD;
 
-    const dispatch = (proxy: boolean) => {
+    const dispatchProxy = () => {
+      const c = sourceCanvasRef.current;
+      if (!c || c.width === 0 || c.height === 0) return;
+      const pWorker = ensureProxyWorker();
+      if (!pWorker) return;
+
+      const reqId = ++reqIdRef.current;
+      latestProxyReqIdRef.current = reqId;
+      setIsProcessing(true);
+
+      const imgKey = `${imageVersion}|${c.width}x${c.height}`;
+      const needsPixels = syncedProxyImageKeyRef.current !== imgKey;
+      let pixels: Uint8ClampedArray | undefined;
+      let sendW = c.width;
+      let sendH = c.height;
+      const transfers: Transferable[] = [];
+      if (needsPixels) {
+        // GPU-downsample to <=960px on a tiny offscreen canvas (transfers ~2.7 MB instead of 66 MB)
+        const down = captureDownsampledProxyPixels(c, PROXY_MAX_DIM, proxyScratchCanvasRef);
+        if (!down) return;
+        pixels = down.pixels;
+        sendW = down.width;
+        sendH = down.height;
+        transfers.push(pixels.buffer);
+        syncedProxyImageKeyRef.current = imgKey;
+      } else {
+        const longest = Math.max(c.width, c.height);
+        const scale = longest > PROXY_MAX_DIM ? PROXY_MAX_DIM / longest : 1;
+        sendW = Math.max(1, Math.round(c.width * scale));
+        sendH = Math.max(1, Math.round(c.height * scale));
+      }
+
+      proxyBusyRef.current = true;
+      const msg: PastelWorkerRequest = {
+        type: 'generate',
+        requestId: reqId,
+        imageVersion,
+        width: sendW,
+        height: sendH,
+        fullWidth: c.width,
+        pixels,
+        params,
+        proxy: true,
+        proxyMaxDim: PROXY_MAX_DIM,
+      };
+      pWorker.postMessage(msg, transfers);
+    };
+
+    const dispatchFull = () => {
       const c = sourceCanvasRef.current;
       if (!c || c.width === 0 || c.height === 0) return;
 
       const reqId = ++reqIdRef.current;
       latestGenReqIdRef.current = reqId;
-      if (!proxy) setProgress((prev) => prev); // keep any live proxy preview visible while refining
       setIsProcessing(true);
 
       const worker = workerRef.current;
       if (worker) {
         const imgKey = `${imageVersion}|${c.width}x${c.height}`;
-        const needsPixels = syncedImageKeyRef.current !== imgKey;
+        const needsPixels = syncedFullImageKeyRef.current !== imgKey;
         let pixels: Uint8ClampedArray | undefined;
         const transfers: Transferable[] = [];
         if (needsPixels) {
           const ctx = c.getContext('2d', { willReadFrequently: true });
           if (!ctx) return;
           const imgData = ctx.getImageData(0, 0, c.width, c.height);
-          pixels = new Uint8ClampedArray(imgData.data);
+          // Zero-copy transfer: imgData.data owns a fresh unshared ArrayBuffer
+          pixels = imgData.data;
           transfers.push(pixels.buffer);
-          syncedImageKeyRef.current = imgKey;
+          syncedFullImageKeyRef.current = imgKey;
         }
 
         busyRef.current = true;
-        busyIsFullHighResRef.current = !proxy && isHighRes;
+        busyIsFullHighResRef.current = isHighRes;
         busyStartedAtRef.current = performance.now();
 
         const msg: PastelWorkerRequest = {
@@ -217,11 +452,11 @@ export function usePastelChalkWorker(
           height: c.height,
           pixels,
           params,
-          proxy,
+          proxy: false,
           proxyMaxDim: PROXY_MAX_DIM,
         };
         worker.postMessage(msg, transfers);
-      } else if (!proxy) {
+      } else {
         const ctx = c.getContext('2d', { willReadFrequently: true });
         if (!ctx) return;
         const imgData = ctx.getImageData(0, 0, c.width, c.height);
@@ -237,44 +472,54 @@ export function usePastelChalkWorker(
       }
     };
 
-    const scheduleJob = (proxy: boolean) => {
+    const scheduleProxy = () => {
+      if (proxyBusyRef.current) {
+        pendingProxyRef.current = dispatchProxy;
+        setIsProcessing(true);
+      } else {
+        dispatchProxy();
+      }
+    };
+
+    const scheduleFull = () => {
       const worker = workerRef.current;
       if (worker && busyRef.current) {
-        // Abort stale full-res high-res job if it has already been running >300ms and no export is in flight
+        // Only terminate & respawn a stale high-res full job if it's been running >800ms with no export/replay in flight
         if (
           busyIsFullHighResRef.current &&
           pendingExportsRef.current.size === 0 &&
+          pendingReplaysRef.current.size === 0 &&
           performance.now() - busyStartedAtRef.current > FULL_RES_ABORT_MS
         ) {
           worker.terminate();
           busyRef.current = false;
           busyIsFullHighResRef.current = false;
-          pendingRef.current = null;
-          spawnWorker();
-          dispatch(proxy);
+          pendingFullRef.current = null;
+          spawnFullWorker();
+          dispatchFull();
           return;
         }
-        pendingRef.current = () => dispatch(proxy);
+        pendingFullRef.current = dispatchFull;
         setIsProcessing(true);
       } else {
-        dispatch(proxy);
+        dispatchFull();
       }
     };
 
     if (isHighRes && workerRef.current) {
-      // Proxy-first during high-res drags (~30ms), then full-res refine once settled (~220ms)
-      const proxyTimer = window.setTimeout(() => scheduleJob(true), 30);
-      const fullTimer = window.setTimeout(() => scheduleJob(false), 220);
+      // Dedicated proxy worker shows fast ~30ms interactive preview without disturbing full-res cache; full-res refines once settled (~220ms)
+      const proxyTimer = window.setTimeout(scheduleProxy, 30);
+      const fullTimer = window.setTimeout(scheduleFull, 220);
       return () => {
         window.clearTimeout(proxyTimer);
         window.clearTimeout(fullTimer);
       };
     }
 
-    const timer = window.setTimeout(() => scheduleJob(false), 30);
+    const timer = window.setTimeout(scheduleFull, 30);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceCanvasRef, imageVersion, strokeKey, spawnWorker]);
+  }, [sourceCanvasRef, imageVersion, strokeKey, spawnFullWorker, ensureProxyWorker]);
 
   const exportReductionBundle = useCallback(
     (
@@ -301,5 +546,31 @@ export function usePastelChalkWorker(
     []
   );
 
-  return { result, progress, isProcessing, error, exportReductionBundle };
+  const replayTouchUpOpsAsync = useCallback(
+    (
+      baseResult: PastelChalkResult,
+      ops: PastelTouchUpOp[],
+      activeParams: PastelChalkParams
+    ): Promise<{ surface: PastelWorkingSurface; history: TouchUpHistoryEntry[] }> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        return Promise.resolve(replayTouchUpOps(baseResult, ops, activeParams));
+      }
+      const reqId = ++reqIdRef.current;
+      return new Promise((resolve, reject) => {
+        pendingReplaysRef.current.set(reqId, { resolve, reject });
+        const msg: PastelWorkerRequest = {
+          type: 'replay-touchup',
+          requestId: reqId,
+          baseResult,
+          ops,
+          params: activeParams,
+        };
+        worker.postMessage(msg);
+      });
+    },
+    []
+  );
+
+  return { result, progress, isProcessing, error, exportReductionBundle, replayTouchUpOpsAsync };
 }
