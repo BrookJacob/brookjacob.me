@@ -47,6 +47,10 @@ export interface StudioCanvasStageProps {
   hasOutput: boolean;
   /** Instant cached output preview from IndexedDB shown while `!hasOutput` and worker computes. */
   cachedPreview?: CachedStudioPreview | null;
+  /** True while paused at 0% CPU after a browser tab discard, showing `cachedPreview`. */
+  isLazySuspended?: boolean;
+  /** Callback to immediately wake a lazy-suspended studio and start worker computation. */
+  onWakeLazyPreview?: () => void;
   /** Optional live progressive preview frames streamed from a long-running worker. */
   progressivePreview?: StudioProgressivePreview | null;
   loadingLabel?: string;
@@ -90,6 +94,8 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   imageHeight,
   hasOutput,
   cachedPreview = null,
+  isLazySuspended = false,
+  onWakeLazyPreview,
   progressivePreview = null,
   loadingLabel = 'Processing…',
   outputAriaLabel,
@@ -117,9 +123,11 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   const outputClipRef = useRef<HTMLDivElement>(null);
   const progressiveClipRef = useRef<HTMLDivElement>(null);
   const splitClipTargetsRef = useRef([outputClipRef, progressiveClipRef]);
-  const showProgressive = Boolean(progressivePreview) && compareMode !== 'source';
   const showCachedPreview =
-    !hasOutput && !showProgressive && Boolean(cachedPreview) && compareMode !== 'source';
+    !hasOutput && Boolean(cachedPreview) && compareMode !== 'source';
+  // Keep cachedPreview steady on initial reload instead of overwriting it with early 5% progress frames
+  const showProgressive =
+    Boolean(progressivePreview) && !showCachedPreview && compareMode !== 'source';
   const viewportWidth = showCachedPreview && cachedPreview ? cachedPreview.width : imageWidth;
   const viewportHeight = showCachedPreview && cachedPreview ? cachedPreview.height : imageHeight;
   const canSplit = allowSplit && hasOutput;
@@ -298,7 +306,26 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
           </div>
         )}
 
-        {showCachedPreview && (
+        {showCachedPreview && isLazySuspended && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border/80 dark:border-carbon-border/80 backdrop-blur-xs shadow-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted"
+          >
+            <span>Restored preview · Idle</span>
+            {onWakeLazyPreview && (
+              <button
+                type="button"
+                onClick={onWakeLazyPreview}
+                className="px-1.5 py-0.5 rounded-full bg-paper-accent/15 dark:bg-carbon-accent/20 text-paper-accent dark:text-carbon-accent hover:bg-paper-accent/25 dark:hover:bg-carbon-accent/30 font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+              >
+                Recalculate
+              </button>
+            )}
+          </div>
+        )}
+
+        {showCachedPreview && !isLazySuspended && (
           <div
             role="status"
             aria-live="polite"
@@ -308,7 +335,11 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
               className="inline-block w-3 h-3 rounded-full border-2 border-paper-muted/30 dark:border-carbon-muted/30 border-t-paper-accent dark:border-t-carbon-accent animate-spin shrink-0"
               aria-hidden="true"
             />
-            <span>Cached preview · {loadingLabel}</span>
+            <span>
+              {progressivePreview
+                ? `Cached preview · ${Math.round(progressivePreview.percent)}%`
+                : `Cached preview · ${loadingLabel}`}
+            </span>
           </div>
         )}
 
