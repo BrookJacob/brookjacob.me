@@ -1,10 +1,21 @@
 /**
  * Reusable draggable Source / Output split-wipe handle with keyboard arrow support.
+ *
+ * When `clipTargetRefs` are supplied, pointer drags mutate DOM `clipPath` and handle
+ * `style.left` directly at 60–120 Hz and commit `onSplitChange` only on pointer release
+ * so dragging the split bar never triggers studio-wide React re-renders.
  */
-import { useState, type FC, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
+import {
+  useRef,
+  type FC,
+  type PointerEvent as ReactPointerEvent,
+  type RefObject,
+} from 'react';
 
 export interface SplitCompareOverlayProps {
   containerRef: RefObject<HTMLDivElement>;
+  /** Optional clip-path target wrappers updated directly via DOM refs during active drags. */
+  clipTargetRefs?: ReadonlyArray<RefObject<HTMLDivElement | null>>;
   splitPercent: number;
   leftLabel?: string;
   rightLabel?: string;
@@ -13,38 +24,68 @@ export interface SplitCompareOverlayProps {
 
 export const SplitCompareOverlay: FC<SplitCompareOverlayProps> = ({
   containerRef,
+  clipTargetRefs,
   splitPercent,
   leftLabel = 'Source',
   rightLabel = 'Output',
   onSplitChange,
 }) => {
-  const [isDragging, setIsDragging] = useState(false);
+  const handleRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
+  const livePctRef = useRef(splitPercent);
+  const cachedRectRef = useRef<DOMRect | null>(null);
+
+  if (!draggingRef.current) {
+    livePctRef.current = splitPercent;
+  }
+
+  const applyLivePct = (pct: number) => {
+    livePctRef.current = pct;
+    if (clipTargetRefs && clipTargetRefs.length > 0) {
+      const clip = `inset(0 0 0 ${pct}%)`;
+      for (let i = 0; i < clipTargetRefs.length; i++) {
+        const node = clipTargetRefs[i].current;
+        if (node) node.style.clipPath = clip;
+      }
+      const handle = handleRef.current;
+      if (handle) {
+        handle.style.left = `${pct}%`;
+        handle.setAttribute('aria-valuenow', String(Math.round(pct)));
+      }
+    } else {
+      onSplitChange(pct);
+    }
+  };
 
   const updateFromClientX = (clientX: number) => {
-    const el = containerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    onSplitChange(Math.max(5, Math.min(95, ((clientX - rect.left) / rect.width) * 100)));
+    const rect = cachedRectRef.current ?? containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const pct = Math.max(5, Math.min(95, ((clientX - rect.left) / rect.width) * 100));
+    applyLivePct(pct);
   };
 
   const handleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDragging(true);
+    draggingRef.current = true;
+    cachedRectRef.current = containerRef.current?.getBoundingClientRect() ?? null;
     updateFromClientX(e.clientX);
   };
 
   const handleMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+    if (!draggingRef.current) return;
     e.stopPropagation();
     updateFromClientX(e.clientX);
   };
 
-  const handleUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDragging) return;
+  const finishDrag = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
     e.stopPropagation();
-    setIsDragging(false);
+    draggingRef.current = false;
+    cachedRectRef.current = null;
+    if (clipTargetRefs && clipTargetRefs.length > 0) {
+      onSplitChange(livePctRef.current);
+    }
   };
 
   return (
@@ -56,6 +97,7 @@ export const SplitCompareOverlay: FC<SplitCompareOverlayProps> = ({
         {rightLabel}
       </span>
       <div
+        ref={handleRef}
         role="slider"
         tabIndex={0}
         aria-label="Split comparison divider"
@@ -64,7 +106,8 @@ export const SplitCompareOverlay: FC<SplitCompareOverlayProps> = ({
         aria-valuenow={Math.round(splitPercent)}
         onPointerDown={handleDown}
         onPointerMove={handleMove}
-        onPointerUp={handleUp}
+        onPointerUp={finishDrag}
+        onPointerCancel={finishDrag}
         onKeyDown={(e) => {
           if (e.key === 'ArrowLeft') {
             e.preventDefault();

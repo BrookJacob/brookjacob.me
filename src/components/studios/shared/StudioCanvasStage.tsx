@@ -114,6 +114,9 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
   onToolPointerCancel,
 }) => {
   const progressiveCanvasRef = useRef<HTMLCanvasElement>(null);
+  const outputClipRef = useRef<HTMLDivElement>(null);
+  const progressiveClipRef = useRef<HTMLDivElement>(null);
+  const splitClipTargetsRef = useRef([outputClipRef, progressiveClipRef]);
   const showProgressive = Boolean(progressivePreview) && compareMode !== 'source';
   const showCachedPreview =
     !hasOutput && !showProgressive && Boolean(cachedPreview) && compareMode !== 'source';
@@ -199,6 +202,7 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
               }`}
             />
             <div
+              ref={outputClipRef}
               className={
                 isSplitActive
                   ? 'absolute inset-0 w-full h-full pointer-events-none'
@@ -220,6 +224,7 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
 
             {showProgressive && (
               <div
+                ref={progressiveClipRef}
                 className="absolute inset-0 w-full h-full pointer-events-none"
                 style={isSplitActive ? { clipPath: `inset(0 0 0 ${splitPercent}%)` } : undefined}
               >
@@ -246,6 +251,7 @@ export const StudioCanvasStage: FC<StudioCanvasStageProps> = ({
             {isSplitActive && (
               <SplitCompareOverlay
                 containerRef={innerStageRef}
+                clipTargetRefs={splitClipTargetsRef.current}
                 splitPercent={splitPercent}
                 leftLabel="Source"
                 rightLabel={splitRightLabel}
