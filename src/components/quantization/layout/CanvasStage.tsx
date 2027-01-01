@@ -30,6 +30,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
   const viewMode = view.canvasViewMode;
   const splitCompareBase = view.splitCompareBase;
   const cachedPreview = view.cachedPreview;
+  const isLazySuspended = view.isLazySuspended;
   const showCachedPreview =
     !hasOutput && Boolean(cachedPreview) && (viewMode === 'output' || viewMode === 'split');
   const viewportWidth = showCachedPreview && cachedPreview ? cachedPreview.width : imageSize.width;
@@ -416,8 +417,26 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
           </div>
         </CanvasViewport>
 
+        {/* Restored lazy preview pill (0% CPU until user interacts or clicks Recalculate) */}
+        {showCachedPreview && isLazySuspended && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="absolute top-2.5 right-2.5 z-20 inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border/80 dark:border-carbon-border/80 backdrop-blur-xs shadow-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted"
+          >
+            <span>Restored preview · Idle</span>
+            <button
+              type="button"
+              onClick={view.wakeLazyPreview}
+              className="px-1.5 py-0.5 rounded-full bg-paper-accent/15 dark:bg-carbon-accent/20 text-paper-accent dark:text-carbon-accent hover:bg-paper-accent/25 dark:hover:bg-carbon-accent/30 font-semibold cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            >
+              Recalculate
+            </button>
+          </div>
+        )}
+
         {/* Subtle non-blocking refresh pill while showing instant cached preview */}
-        {showCachedPreview && (
+        {showCachedPreview && !isLazySuspended && (
           <div
             role="status"
             aria-live="polite"

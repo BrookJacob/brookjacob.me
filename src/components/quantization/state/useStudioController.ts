@@ -33,7 +33,11 @@ import type { StartingRecipe } from '../../../lib/recipes';
 import type { ImageCoord } from '../../../lib/viewport';
 import { useQuantizationWorker } from '../../../hooks/useQuantizationWorker';
 import { loadDraft, useDraftAutoSave } from '../../studios/shared/useDraftPersistence';
-import { useStudioPreviewCache } from '../../studios/shared/useStudioPreviewCache';
+import {
+  useLazyWakeOnChange,
+  useStudioPreviewCache,
+  useStudioPreviewRestore,
+} from '../../studios/shared/useStudioPreviewCache';
 import { DEFAULT_STUDIO_SETTINGS, studioSettingsReducer } from '../studioSettings';
 import { useStudioHistory } from '../useStudioHistory';
 import {
@@ -216,6 +220,11 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   // Source image
   // ---------------------------------------------------------------------------
   const setIsProcessingRef = useRef<(value: boolean) => void>(() => {});
+  const previewRestore = useStudioPreviewRestore({
+    studioKey: initialImageSrc ? undefined : QUANTIZATION_PHOTO_DRAFT_KEY,
+    disableRestore: Boolean(initialImageSrc),
+    forceWake: draftHydrated && canvasViewMode !== 'output',
+  });
   const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
@@ -225,6 +234,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   const image = useImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : QUANTIZATION_PHOTO_DRAFT_KEY,
+    deferInitialLoad: !draftHydrated || previewRestore.shouldDeferCompute,
     originalCanvasRef,
     maxDimension: settings.maxDimension,
     transforms: imageTransforms,
@@ -356,6 +366,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     isProcessing: worker.isProcessing,
     renderToken: worker.outputPaintVersion,
     skipEncoding: canvasViewMode === 'key-block',
+    restore: previewRestore,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -543,6 +554,34 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     announce,
     setIsEyedropperActive,
   });
+
+  const lazyWakeKey = previewRestore.shouldDeferCompute
+    ? JSON.stringify({
+        historyState,
+        imageTransforms,
+        inspectorTab,
+        canvasViewMode,
+        splitCompareBase,
+        keyBlockLineWidth,
+        currentStep,
+        isPlayingPasses,
+        showChangedOverlay,
+        showEditedOverlay,
+        isEyedropperActive,
+        isExportOpen,
+        isImageEditorOpen,
+        paintTool: paint.paintTool,
+        hiddenInkIds: Array.from(hiddenInkIds),
+        soloInkId,
+        printWidthIn,
+      })
+    : '';
+  useLazyWakeOnChange(
+    previewRestore.shouldDeferCompute,
+    draftHydrated,
+    lazyWakeKey,
+    previewRestore.wake
+  );
 
   const analysis = useStudioAnalysis({
     worker,
@@ -1086,6 +1125,8 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
       handleToggleEyedropper,
       handleEyedropperSample,
       cachedPreview: previewCache.cachedPreview,
+      isLazySuspended: previewCache.isLazySuspended,
+      wakeLazyPreview: previewCache.wake,
     },
     ui: {
       studioMode,

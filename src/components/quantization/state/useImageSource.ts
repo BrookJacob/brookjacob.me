@@ -47,6 +47,8 @@ export interface UseImageSourceParams {
   initialImageSrc?: string;
   /** Optional IndexedDB draft key (e.g. `'quantization'`) to persist uploaded photos and preset choice. */
   draftStorageKey?: string;
+  /** Defer initial IndexedDB/preset restore (e.g. until draft hydration settles or a lazy discarded tab wakes). */
+  deferInitialLoad?: boolean;
   originalCanvasRef: RefObject<HTMLCanvasElement>;
   maxDimension: number;
   /** Non-destructive source transforms applied before quantization. */
@@ -63,6 +65,7 @@ export interface UseImageSourceParams {
 export const useImageSource = ({
   initialImageSrc,
   draftStorageKey,
+  deferInitialLoad = false,
   originalCanvasRef,
   maxDimension,
   transforms = DEFAULT_IMAGE_TRANSFORMS,
@@ -284,6 +287,8 @@ export const useImageSource = ({
 
   // Initialize sample canvas (or restore saved IndexedDB photo draft) on mount
   useEffect(() => {
+    if (deferInitialLoad) return;
+    if (loadSeqRef.current > 0 && !initialImageSrc) return;
     const seq = ++loadSeqRef.current;
     if (initialImageSrc) {
       loadImageFromUrl(initialImageSrc, seq, transformsRef.current);
@@ -320,8 +325,8 @@ export const useImageSource = ({
     return () => {
       cancelled = true;
     };
-    // Runs once per initial source / draft key; loaders read latest values via refs.
-  }, [initialImageSrc, draftStorageKey]);
+    // Runs once per initial source / draft key once `deferInitialLoad` clears; loaders read latest values via refs.
+  }, [deferInitialLoad, initialImageSrc, draftStorageKey]);
 
   // Re-draw loaded or preset image when maxDimension setting changes (debounced for slider drags)
   useEffect(() => {
