@@ -10,10 +10,10 @@ import {
   type BuildPastelReductionBundleInput,
 } from '../lib/pastelExport';
 import {
-  replayTouchUpOps,
+  replayTouchUpOpsTiled,
   type PastelTouchUpOp,
   type PastelWorkingSurface,
-  type TouchUpHistoryEntry,
+  type TiledTouchUpHistoryEntry,
 } from '../lib/pastelTouchUp';
 
 export type PastelWorkerRequest =
@@ -70,7 +70,7 @@ export type PastelWorkerResponse =
       kind: 'replay-result';
       requestId: number;
       surface: PastelWorkingSurface;
-      history: TouchUpHistoryEntry[];
+      history: TiledTouchUpHistoryEntry[];
     }
   | {
       kind: 'error';
@@ -183,7 +183,7 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
 
   if (msg.type === 'replay-touchup') {
     try {
-      const replayed = replayTouchUpOps(msg.baseResult, msg.ops, msg.params);
+      const replayed = replayTouchUpOpsTiled(msg.baseResult, msg.ops, msg.params);
       const transfers: Transferable[] = [
         replayed.surface.dryPigmentRgb.buffer,
         replayed.surface.dryDeposit.buffer,

@@ -10,10 +10,10 @@ import {
   type BuildPastelReductionBundleInput,
 } from '../lib/pastelExport';
 import {
-  replayTouchUpOps,
+  replayTouchUpOpsTiled,
   type PastelTouchUpOp,
   type PastelWorkingSurface,
-  type TouchUpHistoryEntry,
+  type TiledTouchUpHistoryEntry,
 } from '../lib/pastelTouchUp';
 import type { PastelWorkerRequest, PastelWorkerResponse } from '../workers/pastelChalk.worker';
 
@@ -102,7 +102,7 @@ export function usePastelChalkWorker(
     Map<
       number,
       {
-        resolve: (res: { surface: PastelWorkingSurface; history: TouchUpHistoryEntry[] }) => void;
+        resolve: (res: { surface: PastelWorkingSurface; history: TiledTouchUpHistoryEntry[] }) => void;
         reject: (err: Error) => void;
       }
     >
@@ -551,10 +551,10 @@ export function usePastelChalkWorker(
       baseResult: PastelChalkResult,
       ops: PastelTouchUpOp[],
       activeParams: PastelChalkParams
-    ): Promise<{ surface: PastelWorkingSurface; history: TouchUpHistoryEntry[] }> => {
+    ): Promise<{ surface: PastelWorkingSurface; history: TiledTouchUpHistoryEntry[] }> => {
       const worker = workerRef.current;
       if (!worker) {
-        return Promise.resolve(replayTouchUpOps(baseResult, ops, activeParams));
+        return Promise.resolve(replayTouchUpOpsTiled(baseResult, ops, activeParams));
       }
       const reqId = ++reqIdRef.current;
       return new Promise((resolve, reject) => {

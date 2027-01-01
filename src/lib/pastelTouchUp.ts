@@ -18,7 +18,8 @@ import {
 import {
   computePastelScatteringScale,
   mixRgbSubtractiveFast,
-  mixRgbWithPrecomputedStickK8,
+  mixRgbSubtractiveFastInto,
+  mixRgbWithPrecomputedStickK8Into,
   precomputeStickK8,
   type PrecomputedStickK8,
 } from './pastelMixing';
@@ -91,6 +92,109 @@ export interface TouchUpHistoryEntry {
   op: PastelTouchUpOp;
   before: SurfacePatchSlice;
   after: SurfacePatchSlice;
+}
+
+/**
+ * Sparse 64×64 tile-backed surface patch for memory-bounded undo/redo.
+ * Avoids dense bounding-box blowup on diagonal strokes (~50× less RAM than a dense rect).
+ */
+export interface TiledSurfacePatch {
+  width: number;
+  height: number;
+  dirtyRect: DirtyRect;
+  tiles: Map<number, SurfacePatchSlice>;
+  byteLength: number;
+}
+
+export interface TiledTouchUpHistoryEntry {
+  op: PastelTouchUpOp;
+  before: TiledSurfacePatch;
+  after: TiledSurfacePatch;
+  byteLength: number;
+}
+
+/** Estimate byte footprint of one `SurfacePatchSlice` (30 B/px across 6 float + 2 RGB buffers). */
+export function estimateSurfacePatchSliceBytes(slice: SurfacePatchSlice): number {
+  return slice.w * slice.h * 30;
+}
+
+/** Build a zero-copy sparse `TiledSurfacePatch` directly from captured COW tiles. */
+export function buildTiledPatchFromCow(
+  cow: TiledCowSurfaceSnapshot,
+  dirtyRect: DirtyRect
+): TiledSurfacePatch {
+  let byteLength = 0;
+  for (const tile of cow.tiles.values()) {
+    byteLength += estimateSurfacePatchSliceBytes(tile);
+  }
+  return {
+    width: cow.width,
+    height: cow.height,
+    dirtyRect,
+    tiles: cow.tiles,
+    byteLength,
+  };
+}
+
+/** Capture post-stroke state strictly for the sparse tile coordinates touched in `before`. */
+export function captureTiledAfterPatch(
+  surface: PastelWorkingSurface,
+  before: TiledSurfacePatch
+): TiledSurfacePatch {
+  const tiles = new Map<number, SurfacePatchSlice>();
+  let byteLength = 0;
+  for (const [key, bTile] of before.tiles) {
+    const aTile = captureSurfacePatch(surface, {
+      x0: bTile.x0,
+      y0: bTile.y0,
+      x1: bTile.x0 + bTile.w - 1,
+      y1: bTile.y0 + bTile.h - 1,
+    });
+    tiles.set(key, aTile);
+    byteLength += estimateSurfacePatchSliceBytes(aTile);
+  }
+  return {
+    width: surface.width,
+    height: surface.height,
+    dirtyRect: before.dirtyRect,
+    tiles,
+    byteLength,
+  };
+}
+
+/** Restore all sparse tiles in `patch` back into `surface` and return its union dirty rect. */
+export function restoreTiledSurfacePatch(
+  surface: PastelWorkingSurface,
+  patch: TiledSurfacePatch
+): DirtyRect {
+  let dirty: DirtyRect | null = null;
+  for (const tile of patch.tiles.values()) {
+    dirty = unionDirtyRects(dirty, restoreSurfacePatch(surface, tile));
+  }
+  return dirty ?? patch.dirtyRect;
+}
+
+export const DEFAULT_TOUCHUP_HISTORY_MAX_BYTES = 128 * 1024 * 1024; // 128 MB
+
+/** Enforce both entry count and cumulative byte budget on a sparse tiled undo stack. */
+export function trimTiledHistoryStack(
+  stack: TiledTouchUpHistoryEntry[],
+  maxEntries: number,
+  maxBytes = DEFAULT_TOUCHUP_HISTORY_MAX_BYTES
+): number {
+  let removed = 0;
+  while (stack.length > maxEntries) {
+    stack.shift();
+    removed++;
+  }
+  let totalBytes = 0;
+  for (let i = 0; i < stack.length; i++) totalBytes += stack[i].byteLength;
+  while (stack.length > 1 && totalBytes > maxBytes) {
+    const dropped = stack.shift()!;
+    totalBytes -= dropped.byteLength;
+    removed++;
+  }
+  return removed;
 }
 
 export const COW_TILE_SIZE = 64;
@@ -412,7 +516,7 @@ export function unionDirtyRects(a: DirtyRect | null, b: DirtyRect | null): Dirty
   };
 }
 
-interface ResolvedPaintBrushSpec {
+export interface ResolvedPaintBrushSpec {
   r: number;
   g: number;
   b: number;
@@ -422,7 +526,7 @@ interface ResolvedPaintBrushSpec {
 }
 
 /** Resolve dry RGB color, tint strength, scattering S, and precomputed K8 for a manual paint stick (or 2-stick K-M mix). */
-function resolvePaintStickSpec(
+export function resolvePaintStickSpec(
   stickCode: string | undefined,
   mixStickCode: string | undefined,
   mixRatio: number | undefined,
@@ -528,18 +632,26 @@ function applyPaintDab(
   const perpX = -dirY;
   const perpY = dirX;
   const invR = 1 / r;
+  const rSq = r * r;
+  const prByte = clamp(Math.round(pr), 0, 255);
+  const pgByte = clamp(Math.round(pg), 0, 255);
+  const pbByte = clamp(Math.round(pb), 0, 255);
+  const phaseOffset = (cx + cy) * 0.15;
 
   for (let y = y0; y <= y1; y++) {
     const dy = y - cy;
+    const dy2 = dy * dy;
+    if (dy2 >= rSq) continue;
     const row = y * width;
     for (let x = x0; x <= x1; x++) {
       const dx = x - cx;
-      const dist = Math.hypot(dx, dy) * invR;
-      if (dist >= 1.0) continue;
+      const d2 = dx * dx + dy2;
+      if (d2 >= rSq) continue;
+      const dist = Math.sqrt(d2) * invR;
 
       const falloff = smoothstep(1.0, isOil ? 0.62 : 0.42, dist);
       const v = (dx * perpX + dy * perpY) * invR;
-      const striation = 0.6 + 0.4 * Math.sin(v * 8.5 + (cx + cy) * 0.15);
+      const striation = 0.6 + 0.4 * Math.sin(v * 8.5 + phaseOffset);
 
       const p = row + x;
       const ph = paperHeight[p];
@@ -560,36 +672,39 @@ function applyPaintDab(
       const prevDep = dryDeposit[p];
       const j = p * 3;
       if (prevDep < 0.02) {
-        dryPigmentRgb[j] = clamp(Math.round(pr), 0, 255);
-        dryPigmentRgb[j + 1] = clamp(Math.round(pg), 0, 255);
-        dryPigmentRgb[j + 2] = clamp(Math.round(pb), 0, 255);
+        dryPigmentRgb[j] = prByte;
+        dryPigmentRgb[j + 1] = pgByte;
+        dryPigmentRgb[j + 2] = pbByte;
       } else if (useSubtractive) {
-        const [mr, mg, mb] = brush.precomputedK8
-          ? mixRgbWithPrecomputedStickK8(
-              dryPigmentRgb[j],
-              dryPigmentRgb[j + 1],
-              dryPigmentRgb[j + 2],
-              brush.precomputedK8,
-              cov,
-              1.0,
-              brushTint
-            )
-          : mixRgbSubtractiveFast(
-              dryPigmentRgb[j],
-              dryPigmentRgb[j + 1],
-              dryPigmentRgb[j + 2],
-              pr,
-              pg,
-              pb,
-              cov,
-              1.0,
-              brushTint,
-              baseS,
-              brushS
-            );
-        dryPigmentRgb[j] = mr;
-        dryPigmentRgb[j + 1] = mg;
-        dryPigmentRgb[j + 2] = mb;
+        if (brush.precomputedK8) {
+          mixRgbWithPrecomputedStickK8Into(
+            dryPigmentRgb[j],
+            dryPigmentRgb[j + 1],
+            dryPigmentRgb[j + 2],
+            brush.precomputedK8,
+            cov,
+            dryPigmentRgb,
+            j,
+            1.0,
+            brushTint
+          );
+        } else {
+          mixRgbSubtractiveFastInto(
+            dryPigmentRgb[j],
+            dryPigmentRgb[j + 1],
+            dryPigmentRgb[j + 2],
+            pr,
+            pg,
+            pb,
+            cov,
+            dryPigmentRgb,
+            j,
+            1.0,
+            brushTint,
+            baseS,
+            brushS
+          );
+        }
       } else {
         const invB = 1 - cov;
         dryPigmentRgb[j] = clamp(Math.round(dryPigmentRgb[j] * invB + pr * cov), 0, 255);
@@ -607,6 +722,32 @@ function applyPaintDab(
       impastoHeight[p] = Math.min(isOil ? 1.6 : 1.1, impastoHeight[p] * 0.86 + cov * ridgeGain * cap);
     }
   }
+}
+
+// Growable module-level scratch buffers so smudge & wet brush dabs allocate zero TypedArrays per step
+let smudgeSnapRgbScratch = new Uint8ClampedArray(0);
+let smudgeSnapDepScratch = new Float32Array(0);
+let wetImpulseScratch = new Float32Array(0);
+let wetPreDryScratch = new Float32Array(0);
+
+function ensureSmudgeScratch(n: number): { snapRgb: Uint8ClampedArray; snapDep: Float32Array } {
+  if (smudgeSnapDepScratch.length < n) {
+    const cap = Math.max(n, smudgeSnapDepScratch.length * 2, 4096);
+    smudgeSnapDepScratch = new Float32Array(cap);
+    smudgeSnapRgbScratch = new Uint8ClampedArray(cap * 3);
+  }
+  return { snapRgb: smudgeSnapRgbScratch, snapDep: smudgeSnapDepScratch };
+}
+
+function ensureWetScratch(n: number): { impulse: Float32Array; preDry: Float32Array } {
+  if (wetImpulseScratch.length < n) {
+    const cap = Math.max(n, wetImpulseScratch.length * 2, 4096);
+    wetImpulseScratch = new Float32Array(cap);
+    wetPreDryScratch = new Float32Array(cap);
+  }
+  const impulse = wetImpulseScratch.subarray(0, n);
+  impulse.fill(0);
+  return { impulse, preDry: wetPreDryScratch.subarray(0, n) };
 }
 
 function applySmudgeDab(
@@ -628,9 +769,8 @@ function applySmudgeDab(
   const bw = x1 - x0 + 1;
   const bh = y1 - y0 + 1;
 
-  // Snapshot local dry RGB & deposit so smudge reads clean source before writing
-  const snapRgb = new Uint8ClampedArray(bw * bh * 3);
-  const snapDep = new Float32Array(bw * bh);
+  // Snapshot local dry RGB & deposit into reusable scratch buffers (zero per-dab heap allocations)
+  const { snapRgb, snapDep } = ensureSmudgeScratch(bw * bh);
   for (let ly = 0; ly < bh; ly++) {
     const gStart = (y0 + ly) * width + x0;
     const lStart = ly * bw;
@@ -641,20 +781,27 @@ function applySmudgeDab(
   const useSubtractive = params.subtractiveMixing !== false;
   const smudgeS = computePastelScatteringScale(0.78, params.medium, false);
   const invR = 1 / r;
+  const rSq = r * r;
   const pullDist = clamp(1.5 + strength * r * 0.42, 1.5, 10);
+  const pullX = dirX * pullDist;
+  const pullY = dirY * pullDist;
+  const strengthScaled = clamp(strength, 0.1, 1) * 0.65;
 
   for (let ly = 0; ly < bh; ly++) {
     const y = y0 + ly;
     const dy = y - cy;
+    const dy2 = dy * dy;
+    if (dy2 >= rSq) continue;
     for (let lx = 0; lx < bw; lx++) {
       const x = x0 + lx;
       const dx = x - cx;
-      const dist = Math.hypot(dx, dy) * invR;
-      if (dist >= 1.0) continue;
+      const d2 = dx * dx + dy2;
+      if (d2 >= rSq) continue;
+      const dist = Math.sqrt(d2) * invR;
 
-      const falloff = smoothstep(1.0, 0.15, dist) * clamp(strength, 0.1, 1) * 0.65;
-      const sx = clamp(Math.round(x - dirX * pullDist), 0, width - 1);
-      const sy = clamp(Math.round(y - dirY * pullDist), 0, height - 1);
+      const falloff = smoothstep(1.0, 0.15, dist) * strengthScaled;
+      const sx = clamp(Math.round(x - pullX), 0, width - 1);
+      const sy = clamp(Math.round(y - pullY), 0, height - 1);
       const sp = sy * width + sx;
       const gp = y * width + x;
 
@@ -682,7 +829,7 @@ function applySmudgeDab(
       const gj = gp * 3;
       const blend = curDep < 0.02 ? falloff * sDep : falloff;
       if (useSubtractive && curDep >= 0.02) {
-        const [mr, mg, mb] = mixRgbSubtractiveFast(
+        mixRgbSubtractiveFastInto(
           dryPigmentRgb[gj],
           dryPigmentRgb[gj + 1],
           dryPigmentRgb[gj + 2],
@@ -690,14 +837,13 @@ function applySmudgeDab(
           sg,
           sb,
           blend,
+          dryPigmentRgb,
+          gj,
           1.0,
           1.0,
           smudgeS,
           smudgeS
         );
-        dryPigmentRgb[gj] = mr;
-        dryPigmentRgb[gj + 1] = mg;
-        dryPigmentRgb[gj + 2] = mb;
       } else {
         const invB = 1 - blend;
         dryPigmentRgb[gj] = clamp(Math.round(dryPigmentRgb[gj] * invB + sr * blend), 0, 255);
@@ -710,144 +856,8 @@ function applySmudgeDab(
   }
 }
 
-/**
- * Apply a single segment (or point) of a manual touch-up tool directly onto `surface`.
- * Returns the dirty bounding box modified by this call.
- */
-export function applyTouchUpSegment(
-  surface: PastelWorkingSurface,
-  from: TouchUpPoint,
-  to: TouchUpPoint,
-  tool: PastelTouchUpTool,
-  opts: {
-    stickCode?: string;
-    mixStickCode?: string;
-    mixRatio?: number;
-    brushRadiusPx: number;
-    strength: number;
-    waterLoad: number;
-  },
-  params: PastelChalkParams
-): DirtyRect {
-  const { width, height } = surface;
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  const dist = Math.hypot(dx, dy);
-  const dirX = dist > 1e-4 ? dx / dist : 1;
-  const dirY = dist > 1e-4 ? dy / dist : 0;
-  const radius = clamp(opts.brushRadiusPx, 2, 80);
-  const step = Math.max(1.5, radius * 0.35);
-  const steps = Math.max(1, Math.ceil(dist / step));
-
-  const rect = computeOpDirtyRect(
-    {
-      tool,
-      brushRadiusPx: radius,
-      waterLoad: opts.waterLoad,
-      points: [from, to],
-    },
-    width,
-    height
-  )!;
-
-  if (tool === 'paint') {
-    const brush = resolvePaintStickSpec(opts.stickCode, opts.mixStickCode, opts.mixRatio, params);
-    for (let s = 0; s <= steps; s++) {
-      const t = steps === 0 ? 1 : s / steps;
-      const x = from.x + dx * t;
-      const y = from.y + dy * t;
-      const pWeight = (from.pressure ?? 1) * (1 - t) + (to.pressure ?? 1) * t;
-      applyPaintDab(
-        surface,
-        x,
-        y,
-        dirX,
-        dirY,
-        radius,
-        brush,
-        clamp(opts.strength * pWeight, 0.15, 1),
-        params
-      );
-    }
-  } else if (tool === 'smudge') {
-    for (let s = 0; s <= steps; s++) {
-      const t = steps === 0 ? 1 : s / steps;
-      applySmudgeDab(surface, from.x + dx * t, from.y + dy * t, dirX, dirY, radius, opts.strength, params);
-    }
-  } else {
-    // Wet Brush: deposit water into `waterMap` along the brush stroke using a rect-local impulse buffer
-    const bw = rect.x1 - rect.x0 + 1;
-    const bh = rect.y1 - rect.y0 + 1;
-    const impulseLocal = new Float32Array(bw * bh);
-    const load = clamp(opts.waterLoad, 0.1, 1.0);
-    const strength = clamp(opts.strength, 0.15, 1.0);
-    const invR = 1 / radius;
-
-    for (let s = 0; s <= steps; s++) {
-      const t = steps === 0 ? 1 : s / steps;
-      const cx = from.x + dx * t;
-      const cy = from.y + dy * t;
-      const x0 = clamp(Math.floor(cx - radius), rect.x0, rect.x1);
-      const x1 = clamp(Math.ceil(cx + radius), rect.x0, rect.x1);
-      const y0 = clamp(Math.floor(cy - radius), rect.y0, rect.y1);
-      const y1 = clamp(Math.ceil(cy + radius), rect.y0, rect.y1);
-      for (let y = y0; y <= y1; y++) {
-        const wy = y - cy;
-        const row = y * width;
-        const lRow = (y - rect.y0) * bw;
-        for (let x = x0; x <= x1; x++) {
-          const wx = x - cx;
-          const d = Math.hypot(wx, wy) * invR;
-          if (d >= 1.0) continue;
-          const fall = smoothstep(1.0, 0.2, d) * strength * (0.45 + 0.55 * load);
-          const lp = lRow + (x - rect.x0);
-          if (fall > impulseLocal[lp]) impulseLocal[lp] = fall;
-          const p = row + x;
-          if (fall > surface.waterMap[p]) surface.waterMap[p] = clamp(Math.max(surface.waterMap[p], fall), 0, 1);
-        }
-      }
-    }
-
-    const preWetDry = new Float32Array(bw * bh);
-    for (let ly = 0; ly < bh; ly++) {
-      const gStart = (rect.y0 + ly) * width + rect.x0;
-      preWetDry.set(surface.dryDeposit.subarray(gStart, gStart + bw), ly * bw);
-    }
-
-    applyWetBrushSimulation({
-      width,
-      height,
-      paperHeight: surface.paperHeight,
-      dryPigmentRgb: surface.dryPigmentRgb,
-      dryDeposit: surface.dryDeposit,
-      wetPigmentRgb: surface.wetPigmentRgb,
-      wetDeposit: surface.wetDeposit,
-      waterMap: surface.waterMap,
-      wetEdgeRing: surface.wetEdgeRing,
-      impastoHeight: surface.impastoHeight,
-      medium: params.medium,
-      waterLoad: load,
-      bounds: rect,
-      impulseLocal,
-      subtractiveMixing: params.subtractiveMixing !== false,
-    });
-
-    for (let ly = 0; ly < bh; ly++) {
-      const gRow = (rect.y0 + ly) * width;
-      const lRow = ly * bw;
-      for (let lx = 0; lx < bw; lx++) {
-        const before = preWetDry[lRow + lx];
-        if (before <= 0.01) continue;
-        const gp = gRow + rect.x0 + lx;
-        const dissolvedFrac = clamp((before - surface.dryDeposit[gp]) / before, 0, 1);
-        if (dissolvedFrac > 0.01) {
-          surface.toothLoad[gp] = Math.max(0, surface.toothLoad[gp] * (1 - dissolvedFrac * 0.42));
-        }
-      }
-    }
-  }
-
-  // Sync combined buffers inside dirty rect
+function syncCombinedBuffersInRect(surface: PastelWorkingSurface, rect: DirtyRect): void {
+  const { width } = surface;
   for (let y = rect.y0; y <= rect.y1; y++) {
     const row = y * width;
     for (let x = rect.x0; x <= rect.x1; x++) {
@@ -885,8 +895,232 @@ export function applyTouchUpSegment(
       }
     }
   }
+}
 
+/**
+ * Batch wet-brush application across a polyline of points: accumulates all water impulses
+ * into a single union bounding box and runs `applyWetBrushSimulation` once (instead of per segment).
+ */
+export function applyWetBrushPointsBatch(
+  surface: PastelWorkingSurface,
+  points: ReadonlyArray<TouchUpPoint>,
+  opts: {
+    brushRadiusPx: number;
+    strength: number;
+    waterLoad: number;
+  },
+  params: PastelChalkParams
+): DirtyRect | null {
+  if (points.length === 0) return null;
+  const { width, height } = surface;
+  const radius = clamp(opts.brushRadiusPx, 2, 80);
+  const rect = computeOpDirtyRect(
+    { tool: 'wet', brushRadiusPx: radius, waterLoad: opts.waterLoad, points: points as TouchUpPoint[] },
+    width,
+    height
+  );
+  if (!rect) return null;
+
+  const bw = rect.x1 - rect.x0 + 1;
+  const bh = rect.y1 - rect.y0 + 1;
+  const { impulse: impulseLocal, preDry: preWetDry } = ensureWetScratch(bw * bh);
+  const load = clamp(opts.waterLoad, 0.1, 1.0);
+  const strength = clamp(opts.strength, 0.15, 1.0);
+  const invR = 1 / radius;
+  const rSq = radius * radius;
+  const step = Math.max(1.5, radius * 0.35);
+
+  const stampWaterDisc = (cx: number, cy: number) => {
+    const x0 = clamp(Math.floor(cx - radius), rect.x0, rect.x1);
+    const x1 = clamp(Math.ceil(cx + radius), rect.x0, rect.x1);
+    const y0 = clamp(Math.floor(cy - radius), rect.y0, rect.y1);
+    const y1 = clamp(Math.ceil(cy + radius), rect.y0, rect.y1);
+    for (let y = y0; y <= y1; y++) {
+      const wy = y - cy;
+      const wy2 = wy * wy;
+      if (wy2 >= rSq) continue;
+      const row = y * width;
+      const lRow = (y - rect.y0) * bw;
+      for (let x = x0; x <= x1; x++) {
+        const wx = x - cx;
+        const d2 = wx * wx + wy2;
+        if (d2 >= rSq) continue;
+        const d = Math.sqrt(d2) * invR;
+        const fall = smoothstep(1.0, 0.2, d) * strength * (0.45 + 0.55 * load);
+        const lp = lRow + (x - rect.x0);
+        if (fall > impulseLocal[lp]) impulseLocal[lp] = fall;
+        const p = row + x;
+        if (fall > surface.waterMap[p]) {
+          surface.waterMap[p] = clamp(Math.max(surface.waterMap[p], fall), 0, 1);
+        }
+      }
+    }
+  };
+
+  if (points.length === 1) {
+    stampWaterDisc(points[0].x, points[0].y);
+  } else {
+    for (let i = 1; i < points.length; i++) {
+      const from = points[i - 1];
+      const to = points[i];
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const dist = Math.hypot(dx, dy);
+      const steps = Math.max(1, Math.ceil(dist / step));
+      for (let s = 0; s <= steps; s++) {
+        const t = steps === 0 ? 1 : s / steps;
+        stampWaterDisc(from.x + dx * t, from.y + dy * t);
+      }
+    }
+  }
+
+  for (let ly = 0; ly < bh; ly++) {
+    const gStart = (rect.y0 + ly) * width + rect.x0;
+    preWetDry.set(surface.dryDeposit.subarray(gStart, gStart + bw), ly * bw);
+  }
+
+  applyWetBrushSimulation({
+    width,
+    height,
+    paperHeight: surface.paperHeight,
+    dryPigmentRgb: surface.dryPigmentRgb,
+    dryDeposit: surface.dryDeposit,
+    wetPigmentRgb: surface.wetPigmentRgb,
+    wetDeposit: surface.wetDeposit,
+    waterMap: surface.waterMap,
+    wetEdgeRing: surface.wetEdgeRing,
+    impastoHeight: surface.impastoHeight,
+    medium: params.medium,
+    waterLoad: load,
+    bounds: rect,
+    impulseLocal,
+    subtractiveMixing: params.subtractiveMixing !== false,
+  });
+
+  for (let ly = 0; ly < bh; ly++) {
+    const gRow = (rect.y0 + ly) * width;
+    const lRow = ly * bw;
+    for (let lx = 0; lx < bw; lx++) {
+      const before = preWetDry[lRow + lx];
+      if (before <= 0.01) continue;
+      const gp = gRow + rect.x0 + lx;
+      const dissolvedFrac = clamp((before - surface.dryDeposit[gp]) / before, 0, 1);
+      if (dissolvedFrac > 0.01) {
+        surface.toothLoad[gp] = Math.max(0, surface.toothLoad[gp] * (1 - dissolvedFrac * 0.42));
+      }
+    }
+  }
+
+  syncCombinedBuffersInRect(surface, rect);
   return rect;
+}
+
+/**
+ * Apply a single segment (or point) of a manual touch-up tool directly onto `surface`.
+ * Returns the dirty bounding box modified by this call.
+ */
+export function applyTouchUpSegment(
+  surface: PastelWorkingSurface,
+  from: TouchUpPoint,
+  to: TouchUpPoint,
+  tool: PastelTouchUpTool,
+  opts: {
+    stickCode?: string;
+    mixStickCode?: string;
+    mixRatio?: number;
+    brushRadiusPx: number;
+    strength: number;
+    waterLoad: number;
+    /** Optional pre-resolved paint stick spec (avoids recomputing K8 per pointerMove event). */
+    preResolvedBrush?: ResolvedPaintBrushSpec;
+  },
+  params: PastelChalkParams
+): DirtyRect {
+  const { width, height } = surface;
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy);
+  const dirX = dist > 1e-4 ? dx / dist : 1;
+  const dirY = dist > 1e-4 ? dy / dist : 0;
+  const radius = clamp(opts.brushRadiusPx, 2, 80);
+  const step = Math.max(1.5, radius * 0.35);
+  const steps = Math.max(1, Math.ceil(dist / step));
+
+  if (tool === 'wet') {
+    return (
+      applyWetBrushPointsBatch(surface, [from, to], opts, params) ?? {
+        x0: 0,
+        y0: 0,
+        x1: 0,
+        y1: 0,
+      }
+    );
+  }
+
+  const rect = computeOpDirtyRect(
+    {
+      tool,
+      brushRadiusPx: radius,
+      waterLoad: opts.waterLoad,
+      points: [from, to],
+    },
+    width,
+    height
+  )!;
+
+  if (tool === 'paint') {
+    const brush =
+      opts.preResolvedBrush ??
+      resolvePaintStickSpec(opts.stickCode, opts.mixStickCode, opts.mixRatio, params);
+    for (let s = 0; s <= steps; s++) {
+      const t = steps === 0 ? 1 : s / steps;
+      const x = from.x + dx * t;
+      const y = from.y + dy * t;
+      const pWeight = (from.pressure ?? 1) * (1 - t) + (to.pressure ?? 1) * t;
+      applyPaintDab(
+        surface,
+        x,
+        y,
+        dirX,
+        dirY,
+        radius,
+        brush,
+        clamp(opts.strength * pWeight, 0.15, 1),
+        params
+      );
+    }
+  } else {
+    for (let s = 0; s <= steps; s++) {
+      const t = steps === 0 ? 1 : s / steps;
+      applySmudgeDab(surface, from.x + dx * t, from.y + dy * t, dirX, dirY, radius, opts.strength, params);
+    }
+  }
+
+  syncCombinedBuffersInRect(surface, rect);
+  return rect;
+}
+
+function executeTouchUpOp(
+  surface: PastelWorkingSurface,
+  op: PastelTouchUpOp,
+  params: PastelChalkParams
+): void {
+  if (op.tool === 'wet') {
+    applyWetBrushPointsBatch(surface, op.points, op, params);
+    return;
+  }
+  const preResolvedBrush =
+    op.tool === 'paint'
+      ? resolvePaintStickSpec(op.stickCode, op.mixStickCode, op.mixRatio, params)
+      : undefined;
+  const segOpts = preResolvedBrush ? { ...op, preResolvedBrush } : op;
+  if (op.points.length === 1) {
+    applyTouchUpSegment(surface, op.points[0], op.points[0], op.tool, segOpts, params);
+  } else {
+    for (let i = 1; i < op.points.length; i++) {
+      applyTouchUpSegment(surface, op.points[i - 1], op.points[i], op.tool, segOpts, params);
+    }
+  }
 }
 
 /**
@@ -901,17 +1135,48 @@ export function applyTouchUpOpWithDelta(
   const rect = computeOpDirtyRect(op, surface.width, surface.height);
   if (!rect || op.points.length === 0) return null;
   const before = captureSurfacePatch(surface, rect);
-
-  if (op.points.length === 1) {
-    applyTouchUpSegment(surface, op.points[0], op.points[0], op.tool, op, params);
-  } else {
-    for (let i = 1; i < op.points.length; i++) {
-      applyTouchUpSegment(surface, op.points[i - 1], op.points[i], op.tool, op, params);
-    }
-  }
-
+  executeTouchUpOp(surface, op, params);
   const after = captureSurfacePatch(surface, rect);
   return { op, before, after };
+}
+
+/**
+ * Execute a complete `PastelTouchUpOp` onto `surface` and record a sparse 64×64 tile undo entry.
+ */
+export function applyTouchUpOpWithTiledDelta(
+  surface: PastelWorkingSurface,
+  op: PastelTouchUpOp,
+  params: PastelChalkParams
+): TiledTouchUpHistoryEntry | null {
+  const rect = computeOpDirtyRect(op, surface.width, surface.height);
+  if (!rect || op.points.length === 0) return null;
+  const cow = createTiledCowSnapshot(surface.width, surface.height);
+  if (op.points.length === 1) {
+    captureCowTilesForRect(cow, surface, rect);
+  } else {
+    for (let i = 1; i < op.points.length; i++) {
+      const segRect = computeOpDirtyRect(
+        {
+          tool: op.tool,
+          brushRadiusPx: op.brushRadiusPx,
+          waterLoad: op.waterLoad,
+          points: [op.points[i - 1], op.points[i]],
+        },
+        surface.width,
+        surface.height
+      );
+      if (segRect) captureCowTilesForRect(cow, surface, segRect);
+    }
+  }
+  executeTouchUpOp(surface, op, params);
+  const before = buildTiledPatchFromCow(cow, rect);
+  const after = captureTiledAfterPatch(surface, before);
+  return {
+    op,
+    before,
+    after,
+    byteLength: before.byteLength + after.byteLength,
+  };
 }
 
 /** Replay an ordered array of touch-up ops cleanly on top of a freshly synthesized base surface. */
@@ -924,6 +1189,21 @@ export function replayTouchUpOps(
   const history: TouchUpHistoryEntry[] = [];
   for (const op of ops) {
     const entry = applyTouchUpOpWithDelta(surface, op, params);
+    if (entry) history.push(entry);
+  }
+  return { surface, history };
+}
+
+/** Replay an ordered array of touch-up ops using sparse 64×64 tiled undo history entries. */
+export function replayTouchUpOpsTiled(
+  baseResult: PastelChalkResult,
+  ops: ReadonlyArray<PastelTouchUpOp>,
+  params: PastelChalkParams
+): { surface: PastelWorkingSurface; history: TiledTouchUpHistoryEntry[] } {
+  const surface = cloneWorkingSurface(baseResult);
+  const history: TiledTouchUpHistoryEntry[] = [];
+  for (const op of ops) {
+    const entry = applyTouchUpOpWithTiledDelta(surface, op, params);
     if (entry) history.push(entry);
   }
   return { surface, history };
