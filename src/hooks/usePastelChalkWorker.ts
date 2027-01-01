@@ -16,6 +16,7 @@ import type {
   NeocolorScanIngestionResult,
 } from '../lib/pastelCalibration';
 import type { PastelWorkerRequest, PastelWorkerResponse } from '../workers/pastelChalk.worker';
+import { useHiddenTabTrim } from './useHiddenTabTrim';
 
 const HIGH_RES_PROXY_THRESHOLD = 1200;
 const PROXY_MAX_DIM = 960;
@@ -292,6 +293,29 @@ export function usePastelChalkWorker(
     };
   }, [spawnFullWorker]);
 
+  useHiddenTabTrim(() => {
+    if (!proxyBusyRef.current && proxyWorkerRef.current) {
+      proxyWorkerRef.current.terminate();
+      proxyWorkerRef.current = null;
+      syncedProxyImageKeyRef.current = '';
+    }
+    if (proxyScratchCanvasRef.current) {
+      proxyScratchCanvasRef.current.width = 0;
+      proxyScratchCanvasRef.current.height = 0;
+      proxyScratchCanvasRef.current = null;
+    }
+    if (
+      workerRef.current &&
+      !busyRef.current &&
+      pendingExportsRef.current.size === 0 &&
+      pendingReplaysRef.current.size === 0 &&
+      pendingCalibrationsRef.current.size === 0
+    ) {
+      syncedFullImageKeyRef.current = '';
+      workerRef.current.postMessage({ type: 'trim-cache' } satisfies PastelWorkerRequest);
+    }
+  });
+
   // Memoize strokeKey so unrelated studio renders don't stringify 40+ fields + 30 calibration swatches
   const disabledKey = params.disabledStickCodes.join(',');
   const stickAnglesKey = useMemo(() => {
@@ -395,6 +419,7 @@ export function usePastelChalkWorker(
   );
 
   useEffect(() => {
+    if (imageVersion <= 0) return;
     const canvas = sourceCanvasRef.current;
     if (!canvas || canvas.width === 0 || canvas.height === 0) return;
 

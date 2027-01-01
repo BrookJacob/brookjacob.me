@@ -10,6 +10,7 @@ import type {
   EngravingWorkerRequest,
   EngravingWorkerResponse,
 } from '../workers/engravingHatching.worker';
+import { useHiddenTabTrim } from './useHiddenTabTrim';
 
 const HIGH_RES_PROXY_THRESHOLD = 1200;
 const PROXY_MAX_DIM = 960;
@@ -124,6 +125,13 @@ export function useEngravingHatchingWorker(
     };
   }, [spawnWorker]);
 
+  useHiddenTabTrim(() => {
+    if (workerRef.current && !busyRef.current && pendingSvgExportsRef.current.size === 0) {
+      syncedImageKeyRef.current = '';
+      workerRef.current.postMessage({ type: 'trim-cache' } satisfies EngravingWorkerRequest);
+    }
+  });
+
   // Stroke geometry key (separate from `printWidthIn` and `medium`, which only affect fragility preflight)
   const strokeKey = JSON.stringify({
     pattern: params.pattern,
@@ -152,6 +160,7 @@ export function useEngravingHatchingWorker(
   const preflightKey = `${params.printWidthIn}|${params.medium}`;
 
   useEffect(() => {
+    if (imageVersion <= 0) return;
     const canvas = sourceCanvasRef.current;
     if (!canvas || canvas.width === 0 || canvas.height === 0) return;
 
