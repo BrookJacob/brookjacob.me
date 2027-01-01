@@ -1,14 +1,14 @@
 /**
  * Hygraph CMS GraphQL Client & Data Fetching Utility
  * 
- * Fetches live data from Hygraph Content API (models: `Print`, `Article`, `Asset`).
+ * Fetches live data from Hygraph Content API (models: `Print`, `Article`, `CaseStudy`, `Asset`).
  * Automatically normalizes slugs, maps Hygraph fields to UI component models,
  * and provides fallbacks if endpoint credentials are missing or offline.
  */
 
 import { GraphQLClient } from 'graphql-request';
-import type { Artwork, BlogPost, Project, Print, Article } from './types';
-import { PROJECT_CASE_STUDIES } from './projectCaseStudies';
+import type { Artwork, BlogPost, Project, Print, Article, HygraphCaseStudy, ProjectCaseStudy } from './types';
+import { DEFAULT_PROJECTS, PROJECT_CASE_STUDIES } from './projectCaseStudies';
 import { getEnvVar } from './env';
 
 /**
@@ -18,62 +18,115 @@ const endpoint = import.meta.env.PUBLIC_HYGRAPH_ENDPOINT || import.meta.env.HYGR
 const client = new GraphQLClient(endpoint);
 
 /**
- * Fallback static projects if Hygraph contains no software entries.
+ * Fallback static projects if Hygraph contains no published CaseStudy entries or is unreachable.
  */
-const MOCK_PROJECTS: Project[] = [
-  {
-    id: 'proj-1',
-    slug: 'able-roadmap',
-    title: 'ABLE Roadmap & Able SOE — Multi-Tenant K–12 Student Operating Experience',
-    description: 'Multi-tenant K–12 Student Operating Experience (Able SOE) built on Able Roadmap’s financial literacy & AI coaching engine—featuring per-district Firestore isolation, zero-touch Terraform provisioning, Google Classroom sync, Morning Brief & Big 3 workflows, Cloud DLP-redacted Genkit AI, and AES-256-GCM Plaid banking.',
-    longDescription: 'Architected across Phases 0–4 as a single-project, multi-tenant K–12 SaaS platform (Able SOE) unifying Able Roadmap’s financial literacy, budgeting, Plaid banking, and Genkit AI coaching with daily student Morning Brief & Big 3 priorities, teacher Attention Queues, rotating A/B bell-schedule resolvers, compact 0-read custom claims, CI-enforced DATA_REGISTRY governance, and 15-second Terraform district provisioning.',
-    techStack: ['React 19', 'TypeScript', 'Vite', 'Firebase', 'Firestore', 'Terraform IaC', 'Genkit AI', 'Cloud DLP', 'Plaid'],
-    liveUrl: 'https://ableroadmap.com',
-    featured: true,
-    caseStudy: PROJECT_CASE_STUDIES['able-roadmap'],
-  },
-  {
-    id: 'proj-2',
-    slug: 'satori-trailheads',
-    title: 'Satori Trailheads — Mentored Experiential Adventure Platform',
-    description: 'Production web platform powering mentored outdoor leadership programs for teens and young adults, featuring age-grouped pathway discovery, Netlify Image CDN media optimization, and spam-hardened guardian/participant intake.',
-    longDescription: 'Built with React Router v7, TypeScript, Radix UI primitives, and Netlify Edge/Forms infrastructure to deliver accessible program discovery, compressed video storytelling, and zero-backend family application intake.',
-    techStack: ['React Router v7', 'TypeScript', 'Radix UI', 'Vite', 'Netlify', 'Netlify Forms'],
-    liveUrl: 'https://satoritrailheads.com',
-    featured: true,
-    caseStudy: PROJECT_CASE_STUDIES['satori-trailheads'],
-  },
-  {
-    id: 'proj-3',
-    slug: 'hygraph-astro-monorepo',
-    title: 'Multi-Domain Astro Portfolio & CMS Monorepo',
-    description: 'Single-repository Astro 7 SSG platform compiling into 3 isolated Firebase Hosting domains, powered by Hygraph GraphQL webhooks, automated Sharp BlurHash Cloud Functions, Firestore community voting, and GitHub Actions CI/CD.',
-    longDescription: 'Engineered with Astro 7 SSG, React interactive islands, Tailwind CSS v4 design tokens, Radix UI primitives, Firebase Cloud Functions v2, Firestore, and automated multi-target deployments via GitHub Actions.',
-    techStack: ['Astro 7', 'TypeScript', 'React', 'Tailwind CSS v4', 'Hygraph CMS', 'Firebase', 'GitHub Actions'],
-    githubUrl: 'https://github.com/brookjacob/brookjacob.me',
-    featured: true,
-    caseStudy: PROJECT_CASE_STUDIES['hygraph-astro-monorepo'],
-  },
-  {
-    id: 'proj-4',
-    slug: 'image-quantization',
-    title: 'Image Quantization & Reduction Linocut Tooling Engine',
-    description: 'Interactive React & TypeScript web studio alongside a custom Python GIMP 3.0 plugin for translating continuous tone artwork into physical reduction linocut ink passes, mother-color palettes, and carving guides.',
-    longDescription: 'A computational printmaking suite featuring an interactive browser studio built in TypeScript and React, alongside a custom Python GIMP 3.0 plugin for studio pre-press preparation. Translates continuous-tone imagery into discrete K-Means ink swatches, applies edge-preserving box blurs for carving gougeability, blends mother-color undertones for ink harmony, and generates automated reduction carving instructions.',
-    techStack: ['TypeScript', 'React', 'HTML5 Canvas', 'Python (GIMP 3.0 Plugin)'],
-    githubUrl: 'https://github.com/brookjacob/brookjacob.me',
-    featured: true,
-  },
-];
+const MOCK_PROJECTS: Project[] = DEFAULT_PROJECTS;
 
 /**
- * Sanitizes Hygraph slugs by stripping leading domain prefixes (e.g. 'prints/woman' -> 'woman').
+ * Sanitizes Hygraph slugs by stripping leading domain prefixes (e.g. 'prints/woman' -> 'woman', 'code/able-roadmap' -> 'able-roadmap').
  * 
  * @param {string} rawSlug - Raw slug stored in CMS.
  * @returns {string} Normalized clean URL slug.
  */
 function normalizeSlug(rawSlug: string): string {
-  return rawSlug.replace(/^prints\//, '').replace(/^\/+/, '');
+  return rawSlug.replace(/^(prints|code)\//, '').replace(/^\/+/, '');
+}
+
+/**
+ * Parses a Hygraph multi-line text field (or list of strings) into paragraphs separated by blank lines.
+ */
+export function parseCaseStudyParagraphs(raw?: string | string[] | null): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((item) => item.trim()).filter(Boolean);
+  }
+  return raw
+    .replace(/\r\n/g, '\n')
+    .split(/\n\s*\n/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Parses a Hygraph multi-line text field (or list of strings) into bullet/list items,
+ * stripping optional leading bullet markers (`- `, `* `, `• `).
+ */
+export function parseCaseStudyListItems(raw?: string | string[] | null): string[] {
+  if (!raw) return [];
+  if (Array.isArray(raw)) {
+    return raw.map((item) => item.trim()).filter(Boolean);
+  }
+  return raw
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/^\s*[-*•]\s+/, '').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Maps a raw Hygraph `CaseStudy` entity into the UI `Project` model.
+ * Maps Hygraph's `projectStatus` field (used because `status` is reserved in Hygraph)
+ * onto `ProjectCaseStudy.status`.
+ */
+export function mapCaseStudyToProject(cs: HygraphCaseStudy): Project {
+  const cleanSlug = normalizeSlug(cs.slug);
+  const problem = parseCaseStudyParagraphs(cs.problem);
+  const roleHighlights = parseCaseStudyListItems(cs.roleHighlights);
+  const outcomeHighlights = parseCaseStudyListItems(cs.outcomeHighlights);
+  const keyDecisions = (cs.keyDecisions || [])
+    .filter((decision) => Boolean(decision && decision.title?.trim() && decision.summary?.trim()))
+    .map((decision) => ({
+      title: decision.title.trim(),
+      summary: decision.summary.trim(),
+    }));
+
+  const hasStructuredCaseStudy = Boolean(
+    cs.roleTitle?.trim() ||
+    problem.length > 0 ||
+    keyDecisions.length > 0 ||
+    cs.roleSummary?.trim() ||
+    cs.outcomeSummary?.trim()
+  );
+
+  const caseStudy: ProjectCaseStudy | undefined = hasStructuredCaseStudy
+    ? {
+        roleTitle: cs.roleTitle?.trim() || '',
+        scope: cs.scope?.trim() || '',
+        status: cs.projectStatus?.trim() || '',
+        problem,
+        roleSummary: cs.roleSummary?.trim() || '',
+        roleHighlights,
+        keyDecisions,
+        outcomeSummary: cs.outcomeSummary?.trim() || '',
+        outcomeHighlights,
+      }
+    : PROJECT_CASE_STUDIES[cleanSlug];
+
+  const coverImage = cs.coverImage?.url
+    ? {
+        id: cs.coverImage.url,
+        url: getOptimizedCdnUrl(cs.coverImage.url, 1200, 80),
+        width: cs.coverImage.width || 1200,
+        height: cs.coverImage.height || 630,
+        altText: cs.title,
+        blurhash: cs.coverImage.blurhash || undefined,
+      }
+    : undefined;
+
+  return {
+    id: cs.id,
+    slug: cleanSlug,
+    title: cs.title,
+    description: cs.description,
+    longDescription: cs.longDescription?.trim() || cs.description,
+    techStack: Array.isArray(cs.techStack) ? cs.techStack : [],
+    githubUrl: cs.githubUrl?.trim() || undefined,
+    liveUrl: cs.liveUrl?.trim() || undefined,
+    featured: cs.featured ?? true,
+    sortOrder: typeof cs.sortOrder === 'number' ? cs.sortOrder : undefined,
+    coverImage,
+    caseStudy,
+  };
 }
 
 /**
@@ -336,27 +389,54 @@ export async function getBlogPostBySlug(slug: string): Promise<BlogPost | null> 
 }
 
 /**
- * Fetches all software engineering projects derived from Hygraph Articles (with repoUrl)
- * or fallback projects.
+ * Fetches all software engineering projects & case studies from Hygraph CMS `CaseStudy` model,
+ * falling back to `MOCK_PROJECTS` if no published entries exist yet or Hygraph is unreachable.
  * 
- * @returns {Promise<Project[]>} Array of software projects.
+ * @returns {Promise<Project[]>} Array of software projects ordered by `sortOrder_ASC`.
  */
 export async function getAllProjects(): Promise<Project[]> {
-  const posts = await getAllBlogPosts();
-  const repoArticles = posts.filter((p) => p.repoUrl);
-
-  if (repoArticles.length > 0) {
-    return repoArticles.map((art) => ({
-      id: art.id,
-      slug: art.slug,
-      title: art.title,
-      description: art.excerpt,
-      longDescription: art.content,
-      techStack: art.techStack || ['TypeScript', 'Astro', 'React'],
-      githubUrl: art.repoUrl || undefined,
-      featured: true,
-      caseStudy: PROJECT_CASE_STUDIES[art.slug],
-    }));
+  try {
+    const query = `
+      query GetCaseStudies {
+        caseStudies(first: 100, orderBy: sortOrder_ASC) {
+          id
+          title
+          slug
+          description
+          longDescription
+          techStack
+          githubUrl
+          liveUrl
+          featured
+          sortOrder
+          roleTitle
+          scope
+          projectStatus
+          problem
+          roleSummary
+          roleHighlights
+          outcomeSummary
+          outcomeHighlights
+          keyDecisions {
+            id
+            title
+            summary
+          }
+          coverImage {
+            url
+            width
+            height
+            blurhash
+          }
+        }
+      }
+    `;
+    const data = await client.request<{ caseStudies: HygraphCaseStudy[] }>(query);
+    if (data && Array.isArray(data.caseStudies) && data.caseStudies.length > 0) {
+      return data.caseStudies.map(mapCaseStudyToProject);
+    }
+  } catch (error) {
+    console.warn('Hygraph CMS query for caseStudies encountered an error:', error);
   }
 
   return MOCK_PROJECTS;

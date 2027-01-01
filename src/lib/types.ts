@@ -112,6 +112,42 @@ export interface ProjectCaseStudy {
 }
 
 /**
+ * CaseStudyDecision Component matching Hygraph 'CaseStudyDecision' schema.
+ */
+export interface HygraphCaseStudyDecision {
+  id?: string;
+  title: string;
+  summary: string;
+}
+
+/**
+ * CaseStudy Model matching Hygraph 'CaseStudy' schema.
+ * Note: Hygraph uses `projectStatus` because `status` is a reserved keyword.
+ */
+export interface HygraphCaseStudy {
+  id: string;
+  title: string;
+  slug: string;
+  description: string;
+  longDescription?: string | null;
+  techStack?: string[] | null;
+  githubUrl?: string | null;
+  liveUrl?: string | null;
+  featured?: boolean | null;
+  sortOrder?: number | null;
+  coverImage?: CMSImage | null;
+  roleTitle?: string | null;
+  scope?: string | null;
+  projectStatus?: string | null;
+  problem?: string | string[] | null;
+  roleSummary?: string | null;
+  roleHighlights?: string | string[] | null;
+  keyDecisions?: HygraphCaseStudyDecision[] | null;
+  outcomeSummary?: string | null;
+  outcomeHighlights?: string | string[] | null;
+}
+
+/**
  * Software Engineering Project domain model.
  */
 export interface Project {
@@ -124,6 +160,7 @@ export interface Project {
   githubUrl?: string;
   liveUrl?: string;
   featured?: boolean;
+  sortOrder?: number;
   coverImage?: CMSImage;
   relatedPrintSlugs?: string[];
   caseStudy?: ProjectCaseStudy;
