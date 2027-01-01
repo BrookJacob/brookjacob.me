@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
   crc32,
   encode1BitGrayscalePng,
+  encode1BitGrayscalePngFromPredicate,
+  encode1BitGrayscalePngFromRgbaRect,
   grayToRgba,
   injectPngDpi,
   readPngDpi,
@@ -58,5 +60,27 @@ describe('pngExport utilities', () => {
     const updated = injectPngDpi(png, 600);
     expect(readPngDpi(updated)).toBe(600);
     expect(updated.length).toBe(png.length);
+
+    // Predicate & direct RGBA sub-rect 1-bit encoders match encode1BitGrayscalePng bit-for-bit
+    const predPng = await encode1BitGrayscalePngFromPredicate(
+      width,
+      height,
+      300,
+      (x, y) => (x + y) % 2 === 0
+    );
+    expect(predPng).toEqual(png);
+
+    const rgba = grayToRgba(gray);
+    const rectPng = await encode1BitGrayscalePngFromRgbaRect(
+      rgba,
+      width,
+      0,
+      0,
+      width,
+      height,
+      300,
+      128
+    );
+    expect(rectPng).toEqual(png);
   });
 });

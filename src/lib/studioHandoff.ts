@@ -30,8 +30,11 @@ const DB_VERSION = 1;
 const STORE_NAME = 'handoffs';
 const MAX_AGE_MS = 1000 * 60 * 60 * 24; // 24 hours
 
+let handoffDbPromise: Promise<IDBDatabase> | null = null;
+
 function openHandoffDb(): Promise<IDBDatabase> {
-  return new Promise<IDBDatabase>((resolve, reject) => {
+  if (handoffDbPromise) return handoffDbPromise;
+  handoffDbPromise = new Promise<IDBDatabase>((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -39,9 +42,23 @@ function openHandoffDb(): Promise<IDBDatabase> {
         db.createObjectStore(STORE_NAME, { keyPath: 'targetStudio' });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open studio handoff DB'));
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onclose = () => {
+        handoffDbPromise = null;
+      };
+      db.onversionchange = () => {
+        db.close();
+        handoffDbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      handoffDbPromise = null;
+      reject(req.error ?? new Error('Failed to open studio handoff DB'));
+    };
   });
+  return handoffDbPromise;
 }
 
 function reqPromise<T>(req: IDBRequest<T>): Promise<T> {
@@ -70,7 +87,7 @@ export async function saveStudioHandoff(
     ...input,
     id: `ho-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
     createdAt: new Date().toISOString(),
-    bytes: new Uint8Array(input.bytes),
+    bytes: input.bytes,
   };
 
   if (typeof window === 'undefined' || typeof indexedDB === 'undefined') {
