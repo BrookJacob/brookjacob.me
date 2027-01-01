@@ -9,6 +9,10 @@ import {
   buildPastelReductionBundle,
   type BuildPastelReductionBundleInput,
 } from '../lib/pastelExport';
+import type {
+  NeocolorCalibrationLayout,
+  NeocolorScanIngestionResult,
+} from '../lib/pastelCalibration';
 import {
   replayTouchUpOpsTiled,
   type PastelTouchUpOp,
@@ -43,6 +47,23 @@ export type PastelWorkerRequest =
       baseResult: PastelChalkResult;
       ops: PastelTouchUpOp[];
       params: PastelChalkParams;
+    }
+  | {
+      type: 'calibrate-scan';
+      requestId: number;
+      rgba: Uint8ClampedArray;
+      width: number;
+      height: number;
+      layout: NeocolorCalibrationLayout;
+      includeWarpedPreview?: boolean;
+    }
+  | {
+      type: 'calibrate-synthetic';
+      requestId: number;
+      layout: NeocolorCalibrationLayout;
+      paperHex: string;
+      width?: number;
+      distort?: boolean;
     };
 
 export type PastelWorkerResponse =
@@ -71,6 +92,11 @@ export type PastelWorkerResponse =
       requestId: number;
       surface: PastelWorkingSurface;
       history: TiledTouchUpHistoryEntry[];
+    }
+  | {
+      kind: 'calibrate-result';
+      requestId: number;
+      result: NeocolorScanIngestionResult;
     }
   | {
       kind: 'error';
@@ -210,6 +236,59 @@ self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
         kind: 'error',
         requestId: msg.requestId,
         error: err instanceof Error ? err.message : 'Pastel touch-up replay error.',
+      } satisfies PastelWorkerResponse);
+    }
+    return;
+  }
+
+  if (msg.type === 'calibrate-scan') {
+    try {
+      const { ingestNeocolorSwatchScan } = await import('../lib/pastelCalibration');
+      const res = ingestNeocolorSwatchScan(msg.rgba, msg.width, msg.height, msg.layout, {
+        includeWarpedPreview: msg.includeWarpedPreview ?? false,
+      });
+      const transfers: Transferable[] = res.warpedRgba ? [res.warpedRgba.buffer] : [];
+      workerSelf.postMessage(
+        {
+          kind: 'calibrate-result',
+          requestId: msg.requestId,
+          result: res,
+        } satisfies PastelWorkerResponse,
+        transfers
+      );
+    } catch (err) {
+      workerSelf.postMessage({
+        kind: 'error',
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : 'Pastel swatch calibration error.',
+      } satisfies PastelWorkerResponse);
+    }
+    return;
+  }
+
+  if (msg.type === 'calibrate-synthetic') {
+    try {
+      const { generateSyntheticNeocolorScan, ingestNeocolorSwatchScan } = await import(
+        '../lib/pastelCalibration'
+      );
+      const synth = generateSyntheticNeocolorScan(msg.layout, {
+        width: msg.width ?? 900,
+        paperHex: msg.paperHex,
+        distort: msg.distort ?? true,
+      });
+      const res = ingestNeocolorSwatchScan(synth.rgba, synth.width, synth.height, msg.layout, {
+        includeWarpedPreview: false,
+      });
+      workerSelf.postMessage({
+        kind: 'calibrate-result',
+        requestId: msg.requestId,
+        result: res,
+      } satisfies PastelWorkerResponse);
+    } catch (err) {
+      workerSelf.postMessage({
+        kind: 'error',
+        requestId: msg.requestId,
+        error: err instanceof Error ? err.message : 'Synthetic swatch calibration error.',
       } satisfies PastelWorkerResponse);
     }
     return;

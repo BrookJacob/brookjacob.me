@@ -44,9 +44,20 @@ describe('pastelCalibration (Dry & Wet Swatch Card + Scan Fit)', () => {
     const res = ingestNeocolorSwatchScan(synth.rgba, synth.width, synth.height, layout);
     expect(res.ok).toBe(true);
     expect(res.corners).not.toBeNull();
+    // Warped RGBA preview is opt-in (default false) to avoid retaining ~6.3 MB in dialog state
+    expect(res.warpedRgba).toBeUndefined();
     expect(res.skippedBlankCodes).toEqual(expect.arrayContaining(unswatched));
     expect(res.swatchedCount).toBe(15 - unswatched.length);
     expect(res.wetSwatchedCount).toBe(15 - unswatched.length);
+
+    const withPreview = ingestNeocolorSwatchScan(synth.rgba, synth.width, synth.height, layout, {
+      includeWarpedPreview: true,
+    });
+    expect(withPreview.ok).toBe(true);
+    expect(withPreview.warpedRgba).toBeInstanceOf(Uint8ClampedArray);
+    expect(withPreview.warpedRgba!.length).toBe(
+      (withPreview.warpedWidth ?? 0) * (withPreview.warpedHeight ?? 0) * 4
+    );
 
     // Check color recovery accuracy across all swatched sticks (dry & wet)
     for (const [code, expected] of Object.entries(synth.expectedEntries)) {

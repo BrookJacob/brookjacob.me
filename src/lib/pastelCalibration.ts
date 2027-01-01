@@ -29,7 +29,7 @@ import {
   type NeocolorSetSize,
   type NeocolorStickDefinition,
 } from './neocolorCatalog';
-import { deriveWetActivatedRgb, type CalibratedStickSwatch } from './pastelChalk';
+import { deriveWetActivatedRgb, type CalibratedStickSwatch } from './pastelTypesAndComposite';
 import { buildPdfDocument, type PdfCommand } from './pdfExport';
 import {
   computeHomography,
@@ -647,6 +647,8 @@ export function ingestNeocolorSwatchScan(
     manualCorners?: [Point2D, Point2D, Point2D, Point2D];
     /** Minimum CIELAB ΔE from bare paper to consider a box swatched (default 4.0; 001 White uses stdDev/L*). */
     blankDeltaEThreshold?: number;
+    /** Include rectified `warpedRgba` preview buffer in result (default false to avoid retaining ~6 MB). */
+    includeWarpedPreview?: boolean;
   } = {}
 ): NeocolorScanIngestionResult {
   const warnings: string[] = [];
@@ -783,7 +785,7 @@ export function ingestNeocolorSwatchScan(
     ok: true,
     corners,
     confidence,
-    warpedRgba: warped.rgba,
+    ...(options.includeWarpedPreview ? { warpedRgba: warped.rgba } : {}),
     warpedWidth: warped.width,
     warpedHeight: warped.height,
     lighting: ingested.lighting,
