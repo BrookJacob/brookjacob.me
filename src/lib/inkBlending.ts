@@ -507,12 +507,82 @@ function packRgba(r: number, g: number, b: number): number {
   return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
 }
 
+interface PreparedKmInk {
+  optics: InkOpticsMode;
+  opacity: number;
+  rInf: Float32Array;
+  /** Precomputed `a = 1 + K/S` for opaque-km inks (16 bands). */
+  a: Float32Array;
+  /** Precomputed `b * coth(b * S*X)` for opaque-km inks (16 bands). */
+  bCoth: Float32Array;
+  /** Precomputed `Math.log(rInf)` for transparent Beer-Lambert glazes (avoids per-band Math.pow). */
+  logR: Float32Array;
+}
+
+function prepareKmInk(spec: Spectrum, ink: SpectralInkSpec): PreparedKmInk {
+  const rInf = new Float32Array(SPECTRUM_BANDS);
+  const aArr = new Float32Array(SPECTRUM_BANDS);
+  const bCothArr = new Float32Array(SPECTRUM_BANDS);
+  const logR = new Float32Array(SPECTRUM_BANDS);
+  const sx = Math.max(0.001, ink.opacity * 2.2);
+
+  for (let i = 0; i < SPECTRUM_BANDS; i++) {
+    const r = clampRefl(spec[i]);
+    rInf[i] = r;
+    if (ink.optics === 'transparent') {
+      logR[i] = Math.log(r);
+    } else {
+      const ks = ((1 - r) * (1 - r)) / (2 * r);
+      const a = 1 + ks;
+      const b = Math.sqrt(Math.max(1e-10, a * a - 1));
+      const bSX = b * sx;
+      const coth = bSX > 12 ? 1 : Math.cosh(bSX) / Math.sinh(bSX);
+      aArr[i] = a;
+      bCothArr[i] = b * coth;
+    }
+  }
+  return { optics: ink.optics, opacity: ink.opacity, rInf, a: aArr, bCoth: bCothArr, logR };
+}
+
+function blendPreparedKmLayer(
+  under: Spectrum,
+  prep: PreparedKmInk,
+  coverage: number,
+  out: Spectrum
+): void {
+  const cov = clamp01(coverage);
+  if (cov <= 1e-5 || prep.opacity <= 1e-5) {
+    out.set(under);
+    return;
+  }
+  if (prep.optics === 'transparent') {
+    const exp = cov * prep.opacity;
+    const logR = prep.logR;
+    for (let i = 0; i < SPECTRUM_BANDS; i++) {
+      out[i] = clampRefl(under[i] * Math.exp(logR[i] * exp));
+    }
+    return;
+  }
+  const aArr = prep.a;
+  const bCothArr = prep.bCoth;
+  const rInfArr = prep.rInf;
+  const invCov = 1 - cov;
+  for (let i = 0; i < SPECTRUM_BANDS; i++) {
+    const rG = clampRefl(under[i]);
+    const a = aArr[i];
+    const bCoth = bCothArr[i];
+    const denom = a - rG + bCoth;
+    const rLayer = denom > 1e-8 ? (1 - rG * (a - bCoth)) / denom : rInfArr[i];
+    out[i] = clampRefl(rG * invCov + rLayer * cov);
+  }
+}
+
 /**
  * Composite up to 4 grayscale alpha mask arrays (length === width * height) over a substrate
  * using exact 16-band spectral Kubelka-Munk / Beer-Lambert optics.
  *
- * Uses a fast single-ink 256-entry LUT plus a packed-alpha memoization cache so
- * full-resolution halftone previews composite in tens of milliseconds.
+ * Uses precomputed per-ink K-M `(a, bCoth)` arrays, fast single-ink 256-entry LUTs,
+ * and packed-alpha overlap memoization so full-resolution halftone previews composite rapidly.
  */
 export function compositeSpectralLayersToRgba(
   substrateHex: string,
@@ -523,7 +593,10 @@ export function compositeSpectralLayersToRgba(
   const out = new Uint8ClampedArray(pixelCount * 4);
   const layerCount = Math.min(inks.length, alphaLayers.length, 4);
   const subSpec = hexToSpectrum(substrateHex);
-  const inkSpecs = inks.slice(0, layerCount).map((ink) => hexToSpectrum(ink.hex));
+  const preparedInks: PreparedKmInk[] = [];
+  for (let l = 0; l < layerCount; l++) {
+    preparedInks.push(prepareKmInk(hexToSpectrum(inks[l].hex), inks[l]));
+  }
 
   // Precompute exact substrate RGB + single-ink 256-step alpha ramp LUTs
   const [subR, subG, subB] = spectrumToSrgbBytes(subSpec);
@@ -535,9 +608,9 @@ export function compositeSpectralLayersToRgba(
   for (let l = 0; l < layerCount; l++) {
     const lut = new Uint32Array(256);
     lut[0] = subPacked;
-    const ink = inks[l];
+    const prep = preparedInks[l];
     for (let a = 1; a < 256; a++) {
-      blendKubelkaMunkLayer(subSpec, inkSpecs[l], a / 255, ink.optics, ink.opacity, tmpSpec);
+      blendPreparedKmLayer(subSpec, prep, a / 255, tmpSpec);
       const [rr, gg, bb] = spectrumToSrgbBytes(tmpSpec);
       lut[a] = packRgba(rr, gg, bb);
     }
@@ -602,7 +675,7 @@ export function compositeSpectralLayersToRgba(
     for (let l = 0; l < layerCount; l++) {
       const alpha = l === 0 ? a0 : l === 1 ? a1 : l === 2 ? a2 : a3;
       if (alpha === 0) continue;
-      blendKubelkaMunkLayer(tmpSpec, inkSpecs[l], alpha / 255, inks[l].optics, inks[l].opacity, tmpSpec2);
+      blendPreparedKmLayer(tmpSpec, preparedInks[l], alpha / 255, tmpSpec2);
       tmpSpec.set(tmpSpec2);
     }
 

@@ -289,9 +289,9 @@ export interface IntegralRgb {
   width: number;
   height: number;
   stride: number;
-  sumR: Float64Array;
-  sumG: Float64Array;
-  sumB: Float64Array;
+  sumR: Uint32Array | Float64Array;
+  sumG: Uint32Array | Float64Array;
+  sumB: Uint32Array | Float64Array;
 }
 
 export interface PrintLayoutSpec {
@@ -391,6 +391,69 @@ export function getChannelOrder(
   return whiteUnderbase ? ['w', 'r', 'g', 'b'] : ['r', 'g', 'b'];
 }
 
+interface PrecomputedSpotBases {
+  k: number;
+  r: Float64Array;
+  g: Float64Array;
+  b: Float64Array;
+  invNormSq: Float64Array;
+}
+
+function precomputeSpotBases(spotHexes: ReadonlyArray<string>): PrecomputedSpotBases {
+  const k = spotHexes.length;
+  const r = new Float64Array(k);
+  const g = new Float64Array(k);
+  const b = new Float64Array(k);
+  const invNormSq = new Float64Array(k);
+  for (let j = 0; j < k; j++) {
+    const rgb = hexToRgb(spotHexes[j]);
+    const br = Math.max(0.02, 1 - rgb.r / 255);
+    const bg = Math.max(0.02, 1 - rgb.g / 255);
+    const bb = Math.max(0.02, 1 - rgb.b / 255);
+    r[j] = br;
+    g[j] = bg;
+    b[j] = bb;
+    const normSq = br * br + bg * bg + bb * bb;
+    invNormSq[j] = normSq > 1e-6 ? 1 / normSq : 0;
+  }
+  return { k, r, g, b, invNormSq };
+}
+
+function rgbToSpotTonesWithBases(
+  r: number,
+  g: number,
+  b: number,
+  bases: PrecomputedSpotBases,
+  out: number[]
+): number[] {
+  const k = bases.k;
+  if (k === 0) return out;
+  const tR = Math.max(0, Math.min(1, 1 - r / 255));
+  const tG = Math.max(0, Math.min(1, 1 - g / 255));
+  const tB = Math.max(0, Math.min(1, 1 - b / 255));
+  for (let j = 0; j < k; j++) out[j] = 0;
+
+  // Coordinate-descent NNLS (8 iterations is exact & sub-microsecond for 2..3 bases)
+  for (let iter = 0; iter < 8; iter++) {
+    for (let j = 0; j < k; j++) {
+      let resR = tR;
+      let resG = tG;
+      let resB = tB;
+      for (let m = 0; m < k; m++) {
+        if (m === j) continue;
+        const wm = out[m];
+        resR -= wm * bases.r[m];
+        resG -= wm * bases.g[m];
+        resB -= wm * bases.b[m];
+      }
+      const dot = resR * bases.r[j] + resG * bases.g[j] + resB * bases.b[j];
+      const val = dot * bases.invNormSq[j];
+      out[j] = val <= 0 ? 0 : val >= 1 ? 1 : val;
+    }
+  }
+  return out;
+}
+
 /**
  * Unmix an RGB color (0..255) into 2 or 3 arbitrary spot-ink tones (0..1) via
  * non-negative projected least-squares in subtractive absorption space (1 - rgb).
@@ -401,42 +464,8 @@ export function rgbToSpotTones(
   b: number,
   spotHexes: ReadonlyArray<string>
 ): number[] {
-  const k = spotHexes.length;
-  if (k === 0) return [];
-  const targetAbs: [number, number, number] = [
-    Math.max(0, Math.min(1, 1 - r / 255)),
-    Math.max(0, Math.min(1, 1 - g / 255)),
-    Math.max(0, Math.min(1, 1 - b / 255)),
-  ];
-  const bases = spotHexes.map((hex) => {
-    const rgb = hexToRgb(hex);
-    return [
-      Math.max(0.02, 1 - rgb.r / 255),
-      Math.max(0.02, 1 - rgb.g / 255),
-      Math.max(0.02, 1 - rgb.b / 255),
-    ] as [number, number, number];
-  });
-
-  // Coordinate-descent NNLS (8 iterations is exact & sub-microsecond for 2..3 bases)
-  const w = new Array<number>(k).fill(0);
-  for (let iter = 0; iter < 8; iter++) {
-    for (let j = 0; j < k; j++) {
-      let resR = targetAbs[0];
-      let resG = targetAbs[1];
-      let resB = targetAbs[2];
-      for (let m = 0; m < k; m++) {
-        if (m === j) continue;
-        resR -= w[m] * bases[m][0];
-        resG -= w[m] * bases[m][1];
-        resB -= w[m] * bases[m][2];
-      }
-      const bj = bases[j];
-      const dot = resR * bj[0] + resG * bj[1] + resB * bj[2];
-      const normSq = bj[0] * bj[0] + bj[1] * bj[1] + bj[2] * bj[2];
-      w[j] = Math.max(0, Math.min(1, normSq > 1e-6 ? dot / normSq : 0));
-    }
-  }
-  return w;
+  const bases = precomputeSpotBases(spotHexes);
+  return rgbToSpotTonesWithBases(r, g, b, bases, new Array<number>(bases.k));
 }
 
 /** Soft-clamp total ink coverage across channels when exceeding `tacLimitPercent`. */
@@ -574,7 +603,7 @@ export function rgbToCmyk(
   ];
 }
 
-/** Build an overflow-free Float64Array 2D summed-area table for RGBA pixels. */
+/** Build a 2D summed-area table for RGBA pixels (Uint32Array up to 16.8 MP for 2× less RAM, Float64Array above). */
 export function buildIntegralRgb(
   pixels: Uint8ClampedArray | Uint8Array,
   width: number,
@@ -582,9 +611,11 @@ export function buildIntegralRgb(
 ): IntegralRgb {
   const stride = width + 1;
   const len = stride * (height + 1);
-  const sumR = new Float64Array(len);
-  const sumG = new Float64Array(len);
-  const sumB = new Float64Array(len);
+  // 4096 * 4096 * 255 = 4,278,190,080 < 2^32 - 1 (4,294,967,295)
+  const useU32 = width * height <= 16_800_000;
+  const sumR = useU32 ? new Uint32Array(len) : new Float64Array(len);
+  const sumG = useU32 ? new Uint32Array(len) : new Float64Array(len);
+  const sumB = useU32 ? new Uint32Array(len) : new Float64Array(len);
 
   for (let y = 0; y < height; y++) {
     let rowR = 0;
@@ -738,6 +769,19 @@ function generateRotatedChannel(
   let clamped = 0;
   let minDiaPx = Infinity;
 
+  // Hoist spot-channel hex parsing & basis precomputation outside the per-dot loop
+  const isSpot = params.colorModel === 'spot';
+  const spotChannels: ChannelKey[] = isSpot
+    ? (params.spotCount ?? 2) === 3
+      ? ['s1', 's2', 's3']
+      : ['s1', 's2']
+    : [];
+  const spotBases = isSpot
+    ? precomputeSpotBases(spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]))
+    : null;
+  const spotChannelIdx = isSpot ? spotChannels.indexOf(channelKey) : -1;
+  const spotScratch = isSpot ? new Array<number>(spotChannels.length) : [];
+
   for (let v = -maxR, iv = 0; v <= maxR; v += step, iv++) {
     for (let u = -maxR, iu = 0; u <= maxR; u += step, iu++) {
       let x = cxImg + u * cos - v * sin;
@@ -765,18 +809,17 @@ function generateRotatedChannel(
         if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
         tone =
           channelKey === 'c' ? cmyk[0] : channelKey === 'm' ? cmyk[1] : channelKey === 'y' ? cmyk[2] : cmyk[3];
-      } else if (params.colorModel === 'spot') {
-        const spotChannels: ChannelKey[] = (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
-        const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
-        const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
-        const clamped =
+      } else if (isSpot && spotBases) {
+        const rawSpots = rgbToSpotTonesWithBases(sr, sg, sb, spotBases, spotScratch);
+        const clampedSpots =
           params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
             ? applyTacLimit(rawSpots, params.tacLimitPercent)
             : rawSpots;
-        const totalPct = clamped.reduce((acc, v) => acc + v, 0) * 100;
+        let totalPct = 0;
+        for (let si = 0; si < clampedSpots.length; si++) totalPct += clampedSpots[si];
+        totalPct *= 100;
         if (totalPct > peakInkTracker.value) peakInkTracker.value = totalPct;
-        const idx = spotChannels.indexOf(channelKey);
-        tone = idx >= 0 ? clamped[idx] : 0;
+        tone = spotChannelIdx >= 0 ? clampedSpots[spotChannelIdx] : 0;
       } else {
         const rn = sr / 255;
         const gn = sg / 255;
@@ -944,6 +987,8 @@ export function generateDotMatrix(
     const spotChannels: ChannelKey[] =
       (params.spotCount ?? 2) === 3 ? ['s1', 's2', 's3'] : ['s1', 's2'];
     const spotHexes = spotChannels.map((ch) => params.inkColors?.[ch] ?? DEFAULT_INK_COLORS[ch]);
+    const spotBases = params.colorModel === 'spot' ? precomputeSpotBases(spotHexes) : null;
+    const spotOut = new Array<number>(spotHexes.length);
 
     const toneGrids: Partial<Record<ChannelKey, Float32Array>> = {};
     for (const ch of channelOrder) toneGrids[ch] = new Float32Array(cols * rows);
@@ -979,8 +1024,8 @@ export function generateDotMatrix(
           toneGrids.m![idx] = cmyk[1];
           toneGrids.y![idx] = cmyk[2];
           toneGrids.k![idx] = cmyk[3];
-        } else if (params.colorModel === 'spot') {
-          const rawSpots = rgbToSpotTones(sr, sg, sb, spotHexes);
+        } else if (params.colorModel === 'spot' && spotBases) {
+          const rawSpots = rgbToSpotTonesWithBases(sr, sg, sb, spotBases, spotOut);
           const spots =
             params.tacLimitPercent !== undefined && params.tacLimitPercent < 395
               ? applyTacLimit(rawSpots, params.tacLimitPercent)
@@ -1483,65 +1528,114 @@ export function drawChannelDots(
 ): void {
   const { x, y, radius, angleDeg } = geom;
   const angleRad = (angleDeg * Math.PI) / 180;
+  const TWO_PI = Math.PI * 2;
+  const BATCH_LIMIT = 2000;
   ctx.fillStyle = color;
 
   if (dotShape === 'circle') {
+    let count = 0;
+    ctx.beginPath();
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;
       if (r <= 0) continue;
-      ctx.beginPath();
-      ctx.arc(x[i] * scale + offsetX, y[i] * scale + offsetY, r, 0, Math.PI * 2);
-      ctx.fill();
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      ctx.moveTo(cx + r, cy);
+      ctx.arc(cx, cy, r, 0, TWO_PI);
+      if (++count >= BATCH_LIMIT) {
+        ctx.fill();
+        ctx.beginPath();
+        count = 0;
+      }
     }
+    if (count > 0) ctx.fill();
   } else if (dotShape === 'ellipse') {
+    let count = 0;
+    ctx.beginPath();
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;
       if (r <= 0) continue;
-      ctx.beginPath();
-      ctx.ellipse(
-        x[i] * scale + offsetX,
-        y[i] * scale + offsetY,
-        r * ELLIPSE_MAJOR_RATIO,
-        r * ELLIPSE_MINOR_RATIO,
-        angleRad,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
+      const cx = x[i] * scale + offsetX;
+      const cy = y[i] * scale + offsetY;
+      const rx = r * ELLIPSE_MAJOR_RATIO;
+      const ry = r * ELLIPSE_MINOR_RATIO;
+      ctx.moveTo(cx + rx * Math.cos(angleRad), cy + rx * Math.sin(angleRad));
+      ctx.ellipse(cx, cy, rx, ry, angleRad, 0, TWO_PI);
+      if (++count >= BATCH_LIMIT) {
+        ctx.fill();
+        ctx.beginPath();
+        count = 0;
+      }
     }
+    if (count > 0) ctx.fill();
   } else if (dotShape === 'diamond') {
     const cos = Math.cos(angleRad);
     const sin = Math.sin(angleRad);
+    let count = 0;
+    ctx.beginPath();
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale * 1.25;
       if (r <= 0) continue;
       const cx = x[i] * scale + offsetX;
       const cy = y[i] * scale + offsetY;
-      ctx.beginPath();
-      ctx.moveTo(cx + r * cos, cy + r * sin);
-      ctx.lineTo(cx - r * sin, cy + r * cos);
-      ctx.lineTo(cx - r * cos, cy - r * sin);
-      ctx.lineTo(cx + r * sin, cy - r * cos);
+      const rCos = r * cos;
+      const rSin = r * sin;
+      ctx.moveTo(cx + rCos, cy + rSin);
+      ctx.lineTo(cx - rSin, cy + rCos);
+      ctx.lineTo(cx - rCos, cy - rSin);
+      ctx.lineTo(cx + rSin, cy - rCos);
       ctx.closePath();
-      ctx.fill();
+      if (++count >= BATCH_LIMIT) {
+        ctx.fill();
+        ctx.beginPath();
+        count = 0;
+      }
     }
+    if (count > 0) ctx.fill();
   } else if (dotShape === 'line' || dotShape === 'crosshatch') {
+    // Draw pre-rotated bar polygons in batched paths (eliminates per-dot save/translate/rotate/restore)
+    const cos = Math.cos(angleRad);
+    const sin = Math.sin(angleRad);
+    const isCross = dotShape === 'crosshatch';
+    let count = 0;
+    ctx.beginPath();
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;
       if (r <= 0) continue;
       const cx = x[i] * scale + offsetX;
       const cy = y[i] * scale + offsetY;
-      const len = Math.max(r * 2.4, 2 * scale);
-      const thick = Math.max(0.8, r * 1.15);
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(angleRad);
-      ctx.fillRect(-len * 0.5, -thick * 0.5, len, thick);
-      if (dotShape === 'crosshatch') {
-        ctx.fillRect(-thick * 0.5, -len * 0.5, thick, len);
+      const hl = Math.max(r * 2.4, 2 * scale) * 0.5;
+      const ht = Math.max(0.8, r * 1.15) * 0.5;
+
+      const ux = cos * hl;
+      const uy = sin * hl;
+      const vx = -sin * ht;
+      const vy = cos * ht;
+      ctx.moveTo(cx - ux - vx, cy - uy - vy);
+      ctx.lineTo(cx + ux - vx, cy + uy - vy);
+      ctx.lineTo(cx + ux + vx, cy + uy + vy);
+      ctx.lineTo(cx - ux + vx, cy - uy + vy);
+      ctx.closePath();
+
+      if (isCross) {
+        const ux2 = cos * ht;
+        const uy2 = sin * ht;
+        const vx2 = -sin * hl;
+        const vy2 = cos * hl;
+        ctx.moveTo(cx - ux2 - vx2, cy - uy2 - vy2);
+        ctx.lineTo(cx + ux2 - vx2, cy + uy2 - vy2);
+        ctx.lineTo(cx + ux2 + vx2, cy + uy2 + vy2);
+        ctx.lineTo(cx - ux2 + vx2, cy - uy2 + vy2);
+        ctx.closePath();
       }
-      ctx.restore();
+
+      if (++count >= BATCH_LIMIT) {
+        ctx.fill();
+        ctx.beginPath();
+        count = 0;
+      }
     }
+    if (count > 0) ctx.fill();
   } else {
     for (let i = 0; i < radius.length; i++) {
       const r = radius[i] * scale;

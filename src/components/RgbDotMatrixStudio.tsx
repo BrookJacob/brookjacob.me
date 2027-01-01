@@ -303,6 +303,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     hasLiveOutput: hasOutput,
     isProcessing,
     renderToken: outputRenderVersion,
+    skipEncoding: viewMode === 'tac-heatmap' || viewMode === 'plates',
   });
   clearPreviewRef.current = previewCache.clearPreview;
 

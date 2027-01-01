@@ -83,6 +83,46 @@ export interface DotMatrixInspectorProps {
 }
 
 
+/** Lazy-mounted only in Spot color mode so RGB/CMYK sessions never open Ink Library IndexedDB. */
+const SpotInkLibrarySelectors: FC<{
+  channels: ChannelKey[];
+  inkColors: Record<ChannelKey, string>;
+  onSelectColor: (ch: ChannelKey, hex: string) => void;
+}> = ({ channels, inkColors, onSelectColor }) => {
+  const inkLib = useInkLibrary();
+  if (inkLib.pigmentInks.length === 0) return null;
+  return (
+    <div className="space-y-1">
+      {channels.map((ch) => (
+        <label key={`lib-${ch}`} className="flex items-center justify-between gap-2 text-[11px]">
+          <span className="font-mono text-paper-muted dark:text-carbon-muted shrink-0">
+            {CHANNEL_META[ch].label}
+          </span>
+          <select
+            value=""
+            onChange={(e) => {
+              const found = inkLib.pigmentInks.find((ink) => ink.id === e.target.value);
+              if (found) {
+                onSelectColor(ch, found.nominalHex);
+              }
+            }}
+            className="flex-1 min-w-0 px-2 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px]"
+          >
+            <option value="">
+              Load from Ink Library ({inkColors[ch]?.toUpperCase()})…
+            </option>
+            {inkLib.pigmentInks.map((ink) => (
+              <option key={ink.id} value={ink.id}>
+                {ink.name} ({ink.nominalHex.toUpperCase()})
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+    </div>
+  );
+};
+
 export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   isCompact,
   studioMode,
@@ -116,7 +156,6 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   const underbaseCheckId = useId();
   const overlapCheckId = useId();
   const alphaCheckId = useId();
-  const inkLib = useInkLibrary();
 
   const maxCap = getMaxRadiusCap(params.gridSpacing, params.allowOverlap);
   const minSep = getMinIntraCellSeparation(
@@ -383,36 +422,13 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
                   </ToggleGroup.Item>
                 </ToggleGroup.Root>
               </div>
-              {inkLib.pigmentInks.length > 0 && (
-                <div className="space-y-1">
-                  {editableChannels.map((ch) => (
-                    <label key={`lib-${ch}`} className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono text-paper-muted dark:text-carbon-muted shrink-0">
-                        {CHANNEL_META[ch].label}
-                      </span>
-                      <select
-                        value=""
-                        onChange={(e) => {
-                          const found = inkLib.pigmentInks.find((ink) => ink.id === e.target.value);
-                          if (found) {
-                            onParamsChange({
-                              inkColors: { ...params.inkColors, [ch]: found.nominalHex },
-                            });
-                          }
-                        }}
-                        className="flex-1 min-w-0 px-2 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px]"
-                      >
-                        <option value="">Load from Ink Library…</option>
-                        {inkLib.pigmentInks.map((ink) => (
-                          <option key={ink.id} value={ink.id}>
-                            {ink.name} ({ink.nominalHex.toUpperCase()})
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  ))}
-                </div>
-              )}
+              <SpotInkLibrarySelectors
+                channels={editableChannels}
+                inkColors={params.inkColors}
+                onSelectColor={(ch, hex) =>
+                  onParamsChange({ inkColors: { ...params.inkColors, [ch]: hex } })
+                }
+              />
             </div>
           )}
 
