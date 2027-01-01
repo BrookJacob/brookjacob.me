@@ -40,7 +40,7 @@ import {
   type NeocolorOpacityClass,
   type NeocolorStickDefinition,
 } from './neocolorCatalog';
-import type { CalibratedStickSwatch, PastelMedium } from './pastelChalk';
+import type { CalibratedStickSwatch, PastelMedium } from './pastelTypesAndComposite';
 
 export const FAST_BANDS = 8; // Paired 410..690 nm bands derived from 16-band Smits curves
 
