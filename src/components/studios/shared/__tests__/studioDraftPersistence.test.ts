@@ -12,7 +12,14 @@ import {
   saveOutputPreview,
   savePresetPhotoDraft,
 } from '../studioPhotoDraftDb';
-import { computePreviewDimensions } from '../useStudioPreviewCache';
+import {
+  TAB_DISCARD_HIDDEN_THRESHOLD_MS,
+  clearTabHiddenTimestamp,
+  computePreviewDimensions,
+  detectTabDiscardRestore,
+  getTabHiddenStorageKey,
+  markTabHiddenTimestamp,
+} from '../useStudioPreviewCache';
 import { createSnapshotHistoryReducer } from '../useSnapshotHistory';
 import {
   INITIAL_DOT_MATRIX_SNAPSHOT,
@@ -173,6 +180,116 @@ describe('computePreviewDimensions', () => {
     expect(computePreviewDimensions(1500, 3000, 1200)).toEqual({ width: 600, height: 1200 });
     expect(computePreviewDimensions(0, 500, 1200)).toEqual({ width: 0, height: 0 });
     expect(computePreviewDimensions(-10, 500, 1200)).toEqual({ width: 0, height: 0 });
+  });
+});
+
+describe('detectTabDiscardRestore', () => {
+  const createMemoryStorage = () => {
+    const map = new Map<string, string>();
+    return {
+      getItem: (key: string) => map.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        map.set(key, value);
+      },
+      removeItem: (key: string) => {
+        map.delete(key);
+      },
+      map,
+    };
+  };
+
+  it('detects native Chromium document.wasDiscarded reloads immediately', () => {
+    const storage = createMemoryStorage();
+    expect(
+      detectTabDiscardRestore('pastel-chalk', {
+        wasDiscarded: true,
+        storage,
+        now: 100_000,
+      })
+    ).toBe(true);
+  });
+
+  it('detects background tab eviction via hidden timestamp when elapsed >= threshold and consumes the marker', () => {
+    const storage = createMemoryStorage();
+    const hiddenAt = 50_000;
+    markTabHiddenTimestamp('quantization', storage, hiddenAt);
+    expect(storage.map.has(getTabHiddenStorageKey('quantization'))).toBe(true);
+
+    expect(
+      detectTabDiscardRestore('quantization', {
+        wasDiscarded: false,
+        storage,
+        now: hiddenAt + TAB_DISCARD_HIDDEN_THRESHOLD_MS,
+      })
+    ).toBe(true);
+
+    // Marker is consumed so a subsequent manual reload runs normally
+    expect(storage.map.has(getTabHiddenStorageKey('quantization'))).toBe(false);
+    expect(
+      detectTabDiscardRestore('quantization', {
+        wasDiscarded: false,
+        storage,
+        now: hiddenAt + TAB_DISCARD_HIDDEN_THRESHOLD_MS + 500,
+      })
+    ).toBe(false);
+  });
+
+  it('does not trigger on rapid manual reloads or after a live tab returns to visible', () => {
+    const storage = createMemoryStorage();
+    const hiddenAt = 50_000;
+    markTabHiddenTimestamp('rgb-dot-matrix', storage, hiddenAt);
+
+    // Manual Cmd+R reload (< threshold)
+    expect(
+      detectTabDiscardRestore('rgb-dot-matrix', {
+        wasDiscarded: false,
+        storage,
+        now: hiddenAt + 150,
+      })
+    ).toBe(false);
+
+    // Returning to a live tab clears the marker
+    markTabHiddenTimestamp('rgb-dot-matrix', storage, hiddenAt);
+    clearTabHiddenTimestamp('rgb-dot-matrix', storage);
+    expect(
+      detectTabDiscardRestore('rgb-dot-matrix', {
+        wasDiscarded: false,
+        storage,
+        now: hiddenAt + 60_000,
+      })
+    ).toBe(false);
+  });
+
+  it('degrades gracefully when storage is unavailable or throws', () => {
+    const throwingStorage = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      removeItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    expect(
+      detectTabDiscardRestore('engraving-hatching', {
+        wasDiscarded: false,
+        storage: null,
+        now: 100_000,
+      })
+    ).toBe(false);
+    expect(
+      detectTabDiscardRestore('engraving-hatching', {
+        wasDiscarded: false,
+        storage: throwingStorage,
+        now: 100_000,
+      })
+    ).toBe(false);
+    expect(
+      detectTabDiscardRestore('engraving-hatching', {
+        wasDiscarded: true,
+        storage: throwingStorage,
+        now: 100_000,
+      })
+    ).toBe(true);
   });
 });
 
