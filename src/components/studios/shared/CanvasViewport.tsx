@@ -99,6 +99,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const stageRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const brushCursorElRef = useRef<HTMLDivElement>(null);
+  const zoomLabelRef = useRef<HTMLButtonElement>(null);
   const hoverPosRef = useRef<{ x: number; y: number } | null>(null);
   const transformSyncTimerRef = useRef<number | null>(null);
   const brushCursorRef = useRef(brushCursor);
@@ -250,7 +251,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const gestureStartZoomRef = useRef<number>(1);
 
-  const syncBrushCursorDom = useCallback(() => {
+  const syncBrushCursorDom = useCallback((cachedBaseW?: number) => {
     const el = brushCursorElRef.current;
     if (!el) return;
     const bc = brushCursorRef.current;
@@ -260,7 +261,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       return;
     }
     const imgW = imageWidthRef.current;
-    const baseW = contentRef.current?.offsetWidth || baseCssWidthRef.current;
+    const baseW = cachedBaseW ?? (contentRef.current?.offsetWidth || baseCssWidthRef.current);
     const dia =
       imgW > 0 && baseW > 0
         ? Math.max(4, (bc.diameterPx / imgW) * baseW * zoomRef.current)
@@ -301,7 +302,12 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
   }, []);
 
   const applyTransform = useCallback(
-    (nextZoom: number, nextPanX: number, nextPanY: number, immediate = true) => {
+    (
+      nextZoom: number,
+      nextPanX: number,
+      nextPanY: number,
+      syncMode: 'immediate' | 'debounce' | 'manual' = 'immediate'
+    ) => {
       const clampedZ = clampZoom(nextZoom);
       const stage = stageRef.current;
       const sw = stage?.clientWidth ?? 600;
@@ -319,12 +325,18 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
             ? 'pixelated'
             : 'auto';
       }
+      if (zoomLabelRef.current) {
+        zoomLabelRef.current.textContent = `${Math.round(clampedZ * 100)}%`;
+      }
       syncBrushCursorDom();
 
-      if (immediate) {
+      if (syncMode === 'immediate') {
         commitTransformState();
-      } else if (transformSyncTimerRef.current === null) {
-        transformSyncTimerRef.current = window.setTimeout(commitTransformState, 50);
+      } else if (syncMode === 'debounce') {
+        if (transformSyncTimerRef.current !== null) {
+          window.clearTimeout(transformSyncTimerRef.current);
+        }
+        transformSyncTimerRef.current = window.setTimeout(commitTransformState, 150);
       }
     },
     [commitTransformState, syncBrushCursorDom]
@@ -387,7 +399,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
 
       const nextPanX = next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio;
       const nextPanY = next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio;
-      applyTransform(next, nextPanX, nextPanY, false);
+      applyTransform(next, nextPanX, nextPanY, 'debounce');
     };
 
     const onTouchStart = (e: TouchEvent) => {
@@ -461,7 +473,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           const ratio = next / cur;
           const nextPanX = next <= 1 ? 0 : fx1 - (fx0 - panRef.current.x) * ratio;
           const nextPanY = next <= 1 ? 0 : fy1 - (fy0 - panRef.current.y) * ratio;
-          applyTransform(next, nextPanX, nextPanY, false);
+          applyTransform(next, nextPanX, nextPanY, 'manual');
         }
 
         pinchRef.current.lastDist = dist;
@@ -499,7 +511,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         next,
         next <= 1 ? 0 : fx - (fx - panRef.current.x) * ratio,
         next <= 1 ? 0 : fy - (fy - panRef.current.y) * ratio,
-        false
+        'manual'
       );
     };
     const onGestureEnd = (e: Event) => {
@@ -528,6 +540,30 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     };
   }, [applyTransform, commitTransformState]);
 
+  const resolveCoordWithGeometry = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      stageRect: DOMRect,
+      baseWidth: number,
+      baseHeight: number
+    ): ImageCoord =>
+      clientToImageCoords({
+        clientX,
+        clientY,
+        stageRect,
+        baseWidth,
+        baseHeight,
+        imageWidth,
+        imageHeight,
+        zoom: zoomRef.current,
+        panX: panRef.current.x,
+        panY: panRef.current.y,
+        isMirrored,
+      }),
+    [imageHeight, imageWidth, isMirrored]
+  );
+
   const resolveCoord = useCallback(
     (clientX: number, clientY: number): ImageCoord => {
       const stage = stageRef.current;
@@ -538,22 +574,9 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
       const stageRect = stage.getBoundingClientRect();
       const baseW = content.offsetWidth || baseCssSize.width;
       const baseH = content.offsetHeight || baseCssSize.height;
-
-      return clientToImageCoords({
-        clientX,
-        clientY,
-        stageRect,
-        baseWidth: baseW,
-        baseHeight: baseH,
-        imageWidth,
-        imageHeight,
-        zoom: zoomRef.current,
-        panX: panRef.current.x,
-        panY: panRef.current.y,
-        isMirrored,
-      });
+      return resolveCoordWithGeometry(clientX, clientY, stageRect, baseW, baseH);
     },
-    [baseCssSize.height, baseCssSize.width, imageHeight, imageWidth, isMirrored]
+    [baseCssSize.height, baseCssSize.width, resolveCoordWithGeometry]
   );
 
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -615,13 +638,22 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
     if (pinchRef.current.active) return;
 
     const stage = stageRef.current;
-    if (stage && brushCursorRef.current?.visible) {
-      const rect = stage.getBoundingClientRect();
-      hoverPosRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
-      syncBrushCursorDom();
+    const content = contentRef.current;
+    const isPanDrag = panDragRef.current.active && panDragRef.current.pointerId === e.pointerId;
+    const showBrush = Boolean(stage && brushCursorRef.current?.visible);
+    const runTool = Boolean(!isPanDrag && isToolInteractive && onToolPointerMove && stage && content);
+
+    // Read layout geometry once upfront before mutating brush cursor styles (eliminates read-write-read layout thrash)
+    const stageRect = showBrush || runTool ? stage!.getBoundingClientRect() : null;
+    const baseW = showBrush || runTool ? content?.offsetWidth || baseCssWidthRef.current : 0;
+    const baseH = runTool ? content?.offsetHeight || baseCssSize.height : 0;
+
+    if (showBrush && stageRect) {
+      hoverPosRef.current = { x: e.clientX - stageRect.left, y: e.clientY - stageRect.top };
+      syncBrushCursorDom(baseW);
     }
 
-    if (panDragRef.current.active && panDragRef.current.pointerId === e.pointerId) {
+    if (isPanDrag) {
       e.preventDefault();
       const dx = e.clientX - panDragRef.current.startX;
       const dy = e.clientY - panDragRef.current.startY;
@@ -629,12 +661,12 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
         zoomRef.current,
         panDragRef.current.originPanX + dx,
         panDragRef.current.originPanY + dy,
-        false
+        'manual'
       );
       return;
     }
 
-    if (isToolInteractive && onToolPointerMove) {
+    if (runTool && stageRect && onToolPointerMove) {
       const nativeEvent = e.nativeEvent as PointerEvent;
       const coalesced =
         typeof nativeEvent.getCoalescedEvents === 'function'
@@ -642,10 +674,10 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
           : null;
       if (coalesced && coalesced.length > 1) {
         for (const ce of coalesced) {
-          onToolPointerMove(resolveCoord(ce.clientX, ce.clientY), e);
+          onToolPointerMove(resolveCoordWithGeometry(ce.clientX, ce.clientY, stageRect, baseW, baseH), e);
         }
       } else {
-        onToolPointerMove(resolveCoord(e.clientX, e.clientY), e);
+        onToolPointerMove(resolveCoordWithGeometry(e.clientX, e.clientY, stageRect, baseW, baseH), e);
       }
     }
   };
@@ -727,6 +759,7 @@ export const CanvasViewport: FC<CanvasViewportProps> = ({
                 −
               </button>
               <button
+                ref={zoomLabelRef}
                 type="button"
                 onClick={handleResetZoom}
                 disabled={zoom === 1 && pan.x === 0 && pan.y === 0}
