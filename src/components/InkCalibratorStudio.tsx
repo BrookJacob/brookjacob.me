@@ -5,7 +5,7 @@
  * generator (PDF / SVG / DPI PNG), perspective-corrected Scan Ingestion & 16-band
  * Kubelka-Munk Fitting (Web Worker), and Spectral Recipe Solver + Per-Project Planner.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
 import * as Tabs from '@radix-ui/react-tabs';
 import * as Toast from '@radix-ui/react-toast';
 import {
@@ -17,11 +17,27 @@ import { DEFAULT_PAPER_HEX } from '../lib/overprint';
 import { consumeStudioHandoff } from '../lib/studioHandoff';
 import { useInkLibrary } from '../hooks/useInkLibrary';
 import { StudioToastHost, type StudioNotice } from './studios/shared';
-import { InkLibraryPanel } from './ink-calibrator/InkLibraryPanel';
 import { CalibrationCardTab } from './ink-calibrator/CalibrationCardTab';
-import { ScanFitTab, type ScanSourceBuffer } from './ink-calibrator/ScanFitTab';
-import { RecipeSolverTab } from './ink-calibrator/RecipeSolverTab';
-import { ProofComparatorStudio } from './ProofComparatorStudio';
+import type { ScanSourceBuffer } from './ink-calibrator/ScanFitTab';
+
+const InkLibraryPanel = lazy(() =>
+  import('./ink-calibrator/InkLibraryPanel').then((m) => ({ default: m.InkLibraryPanel }))
+);
+const ScanFitTab = lazy(() =>
+  import('./ink-calibrator/ScanFitTab').then((m) => ({ default: m.ScanFitTab }))
+);
+const RecipeSolverTab = lazy(() =>
+  import('./ink-calibrator/RecipeSolverTab').then((m) => ({ default: m.RecipeSolverTab }))
+);
+const ProofComparatorStudio = lazy(() =>
+  import('./ProofComparatorStudio').then((m) => ({ default: m.ProofComparatorStudio }))
+);
+
+const TAB_FALLBACK = (
+  <div className="py-10 text-center text-xs font-mono text-paper-muted dark:text-carbon-muted">
+    Loading studio tab…
+  </div>
+);
 
 export type InkProofLabTab = 'library' | 'card' | 'scan' | 'recipes' | 'proof';
 
@@ -128,11 +144,9 @@ export const InkCalibratorStudio: FC<InkCalibratorStudioProps> = ({ initialTab =
 
   const handleSaveFittedInks = useCallback(
     async (updated: InkRecord[]) => {
-      for (const ink of updated) {
-        await lib.saveInk(ink);
-      }
+      await lib.saveInksBatch(updated);
     },
-    [lib]
+    [lib.saveInksBatch]
   );
 
   return (
@@ -194,17 +208,19 @@ export const InkCalibratorStudio: FC<InkCalibratorStudioProps> = ({ initialTab =
 
           <div className="p-4 sm:p-5">
             <Tabs.Content value="library" className="focus:outline-none">
-              <InkLibraryPanel
-                inks={lib.inks}
-                loading={lib.loading}
-                error={lib.error}
-                paperHex={paperHex}
-                onSaveInk={lib.saveInk}
-                onDeleteInk={lib.deleteInk}
-                onExportJson={lib.exportLibraryJson}
-                onImportJson={lib.importLibraryJson}
-                onNotify={notify}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <InkLibraryPanel
+                  inks={lib.inks}
+                  loading={lib.loading}
+                  error={lib.error}
+                  paperHex={paperHex}
+                  onSaveInk={lib.saveInk}
+                  onDeleteInk={lib.deleteInk}
+                  onExportJson={lib.exportLibraryJson}
+                  onImportJson={lib.importLibraryJson}
+                  onNotify={notify}
+                />
+              </Suspense>
             </Tabs.Content>
 
             <Tabs.Content value="card" className="focus:outline-none">
@@ -240,39 +256,46 @@ export const InkCalibratorStudio: FC<InkCalibratorStudioProps> = ({ initialTab =
             </Tabs.Content>
 
             <Tabs.Content value="scan" className="focus:outline-none">
-              <ScanFitTab
-                layout={cardLayout}
-                inks={lib.inks}
-                extenderInk={lib.extenderInk}
-                incomingScan={incomingScan}
-                onSaveFittedInks={handleSaveFittedInks}
-                onNotify={notify}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <ScanFitTab
+                  layout={cardLayout}
+                  inks={lib.inks}
+                  extenderInk={lib.extenderInk}
+                  incomingScan={incomingScan}
+                  onSaveFittedInks={handleSaveFittedInks}
+                  onNotify={notify}
+                />
+              </Suspense>
             </Tabs.Content>
 
             <Tabs.Content value="recipes" className="focus:outline-none">
-              <RecipeSolverTab
-                inks={lib.inks}
-                pigmentInks={lib.pigmentInks}
-                inksById={lib.inksById}
-                recipes={lib.recipes}
-                paperHex={paperHex}
-                incomingProjectZip={incomingProjectZip}
-                onProjectZipLoaded={setIncomingProjectZip}
-                onSaveRecipe={lib.saveRecipe}
-                onDeleteRecipe={lib.deleteRecipe}
-                onNotify={notify}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <RecipeSolverTab
+                  inks={lib.inks}
+                  pigmentInks={lib.pigmentInks}
+                  inksById={lib.inksById}
+                  recipes={lib.recipes}
+                  paperHex={paperHex}
+                  incomingProjectZip={incomingProjectZip}
+                  onProjectZipLoaded={setIncomingProjectZip}
+                  onSaveRecipe={lib.saveRecipe}
+                  onDeleteRecipe={lib.deleteRecipe}
+                  onNotify={notify}
+                />
+              </Suspense>
             </Tabs.Content>
 
             <Tabs.Content value="proof" className="focus:outline-none">
-              <ProofComparatorStudio
-                embedded
-                incomingProjectZip={incomingProjectZip}
-                onProjectZipLoaded={setIncomingProjectZip}
-                onLibraryMutated={() => void lib.reload()}
-                onNotify={notify}
-              />
+              <Suspense fallback={TAB_FALLBACK}>
+                <ProofComparatorStudio
+                  embedded
+                  library={lib}
+                  incomingProjectZip={incomingProjectZip}
+                  onProjectZipLoaded={setIncomingProjectZip}
+                  onLibraryMutated={() => void lib.reload()}
+                  onNotify={notify}
+                />
+              </Suspense>
             </Tabs.Content>
           </div>
         </Tabs.Root>

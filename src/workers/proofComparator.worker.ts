@@ -1,19 +1,21 @@
 /**
  * Web Worker for Reduction Proof Comparator
  *
- * Offloads simulation, perspective alignment, pixel-wise ΔE2000 heatmaps,
- * edition spread maps, and remaining-pass re-planning off the main thread.
+ * Offloads simulation, fused CIEDE2000 ΔE + discrepancy analysis, fast cached
+ * heatmap recoloring, pressure/roll-up map computation, edition spread maps,
+ * and remaining-pass re-planning off the main thread.
  */
 import type { InkRecord } from '../lib/inkLibrary';
 import {
   analyzeProofDiscrepancy,
-  computeDeltaEMap,
   computeEditionSpread,
+  computePressureRollupMap,
   renderDeltaEHeatmapRgba,
   replanRemainingPasses,
   simulateProofState,
   type ComparatorPassConfig,
   type DiscrepancySummary,
+  type PressureRollupDiagnostic,
   type ProofSimulationOptions,
   type ReplanPassSuggestion,
 } from '../lib/proofComparator';
@@ -26,7 +28,14 @@ export type ProofWorkerRequest =
       scanRgba: Uint8ClampedArray;
       scanDpi: number;
       heatmapScale: number;
+      includePressureMap?: boolean;
       marginSwatch?: { expectedHex: string; measuredRgb: [number, number, number] };
+    }
+  | {
+      type: 'recolorHeatmap';
+      requestId: number;
+      heatmapScale: number;
+      includePressureMap?: boolean;
     }
   | {
       type: 'simulate';
@@ -67,6 +76,13 @@ export type ProofWorkerResponse =
       simRgba: Uint8ClampedArray;
       heatmapRgba: Uint8ClampedArray;
       summary: DiscrepancySummary;
+      pressureDiagnostic?: PressureRollupDiagnostic;
+    }
+  | {
+      type: 'heatmapRecolored';
+      requestId: number;
+      heatmapRgba: Uint8ClampedArray;
+      pressureDiagnostic?: PressureRollupDiagnostic;
     }
   | {
       type: 'spreadComputed';
@@ -93,6 +109,13 @@ const workerScope = self as unknown as {
   postMessage: (message: ProofWorkerResponse, transfer?: Transferable[]) => void;
 };
 
+// Cached latest comparison buffers so dragging heatmapScale or toggling Pressure Map is instant
+let cachedCompareW = 0;
+let cachedCompareH = 0;
+let cachedDeMap: Float32Array | null = null;
+let cachedSimRgba: Uint8ClampedArray | null = null;
+let cachedScanRgba: Uint8ClampedArray | null = null;
+
 workerScope.onmessage = (event: MessageEvent<ProofWorkerRequest>) => {
   const msg = event.data;
   try {
@@ -113,16 +136,48 @@ workerScope.onmessage = (event: MessageEvent<ProofWorkerRequest>) => {
       return;
     }
 
+    if (msg.type === 'recolorHeatmap') {
+      if (!cachedDeMap || cachedCompareW <= 0 || cachedCompareH <= 0) return;
+      const heatmapRgba = renderDeltaEHeatmapRgba(
+        cachedDeMap,
+        cachedCompareW,
+        cachedCompareH,
+        msg.heatmapScale
+      );
+      const transfers: Transferable[] = [heatmapRgba.buffer];
+      let pressureDiagnostic: PressureRollupDiagnostic | undefined;
+      if (msg.includePressureMap && cachedSimRgba && cachedScanRgba) {
+        pressureDiagnostic = computePressureRollupMap(
+          cachedSimRgba,
+          cachedScanRgba,
+          cachedCompareW,
+          cachedCompareH,
+          msg.heatmapScale * 0.7
+        );
+        transfers.push(pressureDiagnostic.pressureMapRgba.buffer);
+      }
+      workerScope.postMessage(
+        {
+          type: 'heatmapRecolored',
+          requestId: msg.requestId,
+          heatmapRgba,
+          pressureDiagnostic,
+        },
+        transfers
+      );
+      return;
+    }
+
     if (msg.type === 'compare') {
       const inksById = new Map(msg.simOptions.libraryInks.map((i) => [i.id, i]));
       const sim = simulateProofState({ ...msg.simOptions, inksById });
       const { width, height } = msg.simOptions;
-      const deMap = computeDeltaEMap(sim.rgba, msg.scanRgba, width, height);
-      const heatmapRgba = renderDeltaEHeatmapRgba(deMap, width, height, msg.heatmapScale);
+      const deMap = new Float32Array(width * height);
+      // Fused single-pass Lab conversion computes both `deMap` and `DiscrepancySummary` together
       const summary = analyzeProofDiscrepancy({
         simRgba: sim.rgba,
         scanRgba: msg.scanRgba,
-        deltaEMap: deMap,
+        outDeltaEMap: deMap,
         labels: msg.simOptions.labels,
         inkedMask: sim.inkedMask,
         paperRgb: sim.paperRgb,
@@ -132,6 +187,26 @@ workerScope.onmessage = (event: MessageEvent<ProofWorkerRequest>) => {
         scanDpi: msg.scanDpi,
         marginSwatch: msg.marginSwatch,
       });
+      const heatmapRgba = renderDeltaEHeatmapRgba(deMap, width, height, msg.heatmapScale);
+
+      cachedCompareW = width;
+      cachedCompareH = height;
+      cachedDeMap = deMap;
+      cachedSimRgba = new Uint8ClampedArray(sim.rgba);
+      cachedScanRgba = msg.scanRgba;
+
+      const transfers: Transferable[] = [sim.rgba.buffer, heatmapRgba.buffer];
+      let pressureDiagnostic: PressureRollupDiagnostic | undefined;
+      if (msg.includePressureMap) {
+        pressureDiagnostic = computePressureRollupMap(
+          cachedSimRgba,
+          cachedScanRgba,
+          width,
+          height,
+          msg.heatmapScale * 0.7
+        );
+        transfers.push(pressureDiagnostic.pressureMapRgba.buffer);
+      }
 
       workerScope.postMessage(
         {
@@ -140,8 +215,9 @@ workerScope.onmessage = (event: MessageEvent<ProofWorkerRequest>) => {
           simRgba: sim.rgba,
           heatmapRgba,
           summary,
+          pressureDiagnostic,
         },
-        [sim.rgba.buffer, heatmapRgba.buffer]
+        transfers
       );
       return;
     }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FC, type MouseEvent as ReactMouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FC, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   generateInkId,
   serializeRecipesCsv,
@@ -17,7 +17,12 @@ import {
   type OpacityPreference,
   type ProjectPassRecipe,
   type RecipeCandidate,
+  type RecipeSolverConstraints,
 } from '../../lib/recipeSolver';
+import type {
+  InkStudioWorkerRequest,
+  InkStudioWorkerResponse,
+} from '../../workers/inkFitting.worker';
 import { BoundedNumberInput, downloadBlob, GooglePhotosImportButton, IconExport, IconUpload } from '../studios/shared';
 
 export interface RecipeSolverTabProps {
@@ -85,7 +90,117 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
   const [projectPlan, setProjectPlan] = useState<ProjectPassRecipe[]>([]);
   const projectFileRef = useRef<HTMLInputElement>(null);
 
-  const ingestProjectZipBytes = (bytes: Uint8Array, fallbackName = 'Edition Project') => {
+  // Offload spectral recipe solving & multi-pass project planning to inkFitting.worker.ts
+  const solverWorkerRef = useRef<Worker | null>(null);
+  const solverReqIdRef = useRef<number>(1);
+  const latestRecipeReqIdRef = useRef<number>(0);
+  const latestProjectReqIdRef = useRef<number>(0);
+  const pendingRecipeNotifyRef = useRef<boolean>(false);
+  const pendingProjectMsgRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (typeof Worker === 'undefined') return;
+    const worker = new Worker(
+      new URL('../../workers/inkFitting.worker.ts', import.meta.url),
+      { type: 'module' }
+    );
+    worker.onmessage = (event: MessageEvent<InkStudioWorkerResponse>) => {
+      const msg = event.data;
+      if (msg.type === 'recipesSolved' && msg.requestId === latestRecipeReqIdRef.current) {
+        setResults(msg.recipes);
+        setSelectedCandidate(msg.recipes[0] ?? null);
+        if (pendingRecipeNotifyRef.current && msg.recipes.length === 0) {
+          onNotify('No inks allowed or available to solve a recipe.', 'error');
+        }
+        pendingRecipeNotifyRef.current = false;
+        return;
+      }
+      if (msg.type === 'projectSolved' && msg.requestId === latestProjectReqIdRef.current) {
+        setProjectPlan(msg.plan);
+        const note = pendingProjectMsgRef.current;
+        pendingProjectMsgRef.current = null;
+        if (note) {
+          onNotify(note.replace('{count}', String(msg.plan.length)));
+        }
+        return;
+      }
+      if (msg.type === 'error') {
+        onNotify(msg.message, 'error');
+      }
+    };
+    solverWorkerRef.current = worker;
+    return () => {
+      worker.terminate();
+      solverWorkerRef.current = null;
+    };
+  }, [onNotify]);
+
+  const dispatchSolveRecipes = useCallback(
+    (
+      tHex: string,
+      sHex: string,
+      constraints: RecipeSolverConstraints,
+      notifyOnEmpty: boolean
+    ) => {
+      const worker = solverWorkerRef.current;
+      const reqId = solverReqIdRef.current++;
+      latestRecipeReqIdRef.current = reqId;
+      pendingRecipeNotifyRef.current = notifyOnEmpty;
+      if (worker) {
+        worker.postMessage({
+          type: 'solveRecipes',
+          requestId: reqId,
+          targetHex: tHex,
+          substrateHex: sHex,
+          inks,
+          constraints,
+        } satisfies InkStudioWorkerRequest);
+        return;
+      }
+      const solved = solveInkRecipes(tHex, sHex, inks, constraints);
+      setResults(solved);
+      setSelectedCandidate(solved[0] ?? null);
+      if (notifyOnEmpty && solved.length === 0) {
+        onNotify('No inks allowed or available to solve a recipe.', 'error');
+      }
+    },
+    [inks, onNotify]
+  );
+
+  const dispatchSolveProject = useCallback(
+    (
+      passTargets: Array<{ pass: number; hex: string }>,
+      pHex: string,
+      constraints: RecipeSolverConstraints,
+      notifyTemplate: string
+    ) => {
+      const worker = solverWorkerRef.current;
+      const reqId = solverReqIdRef.current++;
+      latestProjectReqIdRef.current = reqId;
+      pendingProjectMsgRef.current = notifyTemplate;
+      if (worker) {
+        worker.postMessage({
+          type: 'solveProject',
+          requestId: reqId,
+          passTargets,
+          paperHex: pHex,
+          inks,
+          constraints,
+        } satisfies InkStudioWorkerRequest);
+        return;
+      }
+      const plan = solveProjectPassRecipes(passTargets, pHex, inks, constraints);
+      setProjectPlan(plan);
+      onNotify(notifyTemplate.replace('{count}', String(plan.length)));
+    },
+    [inks, onNotify]
+  );
+
+  const ingestProjectZipBytes = (
+    bytes: Uint8Array,
+    fallbackName = 'Edition Project',
+    notifyTemplate = 'Planned {count} edition passes.'
+  ) => {
     const entries = readStoreZipArchive(bytes);
     const manifestBytes = entries.get('project.json');
     if (!manifestBytes) throw new Error('ZIP missing project.json manifest.');
@@ -100,22 +215,29 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
     setProjectAspect(manifest.width > 0 ? manifest.height / manifest.width : 0.75);
     setProjectPaper(pHex);
     setProjectPasses(passTargets);
-    const plan = solveProjectPassRecipes(passTargets, pHex, inks, {
-      allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
-      maxInks,
-      allowExtender,
-      opacityPreference: opacityPref,
-      topK: 3,
-    });
-    setProjectPlan(plan);
-    return plan.length;
+    dispatchSolveProject(
+      passTargets,
+      pHex,
+      {
+        allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
+        maxInks,
+        allowExtender,
+        opacityPreference: opacityPref,
+        topK: 3,
+      },
+      notifyTemplate
+    );
+    return passTargets.length;
   };
 
   useEffect(() => {
     if (!incomingProjectZip || inks.length === 0) return;
     try {
-      const count = ingestProjectZipBytes(incomingProjectZip.bytes, incomingProjectZip.name);
-      onNotify(`Planned ${count} edition passes from "${incomingProjectZip.name}".`);
+      ingestProjectZipBytes(
+        incomingProjectZip.bytes,
+        incomingProjectZip.name,
+        `Planned {count} edition passes from "${incomingProjectZip.name}".`
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Failed to parse handed-off project ZIP.', 'error');
     }
@@ -133,30 +255,33 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
   }, [sampleImg]);
 
   const handleSolve = () => {
-    const solved = solveInkRecipes(targetHex, substrateHex, inks, {
-      allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
-      maxInks,
-      allowExtender,
-      opacityPreference: opacityPref,
-      topK: 8,
-    });
-    setResults(solved);
-    setSelectedCandidate(solved[0] ?? null);
-    if (solved.length === 0) {
-      onNotify('No inks allowed or available to solve a recipe.', 'error');
-    }
+    dispatchSolveRecipes(
+      targetHex,
+      substrateHex,
+      {
+        allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
+        maxInks,
+        allowExtender,
+        opacityPreference: opacityPref,
+        topK: 8,
+      },
+      true
+    );
   };
 
   useEffect(() => {
     if (pigmentInks.length > 0 && results.length === 0) {
-      const solved = solveInkRecipes(targetHex, substrateHex, inks, {
-        maxInks,
-        allowExtender,
-        opacityPreference: opacityPref,
-        topK: 6,
-      });
-      setResults(solved);
-      setSelectedCandidate(solved[0] ?? null);
+      dispatchSolveRecipes(
+        targetHex,
+        substrateHex,
+        {
+          maxInks,
+          allowExtender,
+          opacityPreference: opacityPref,
+          topK: 6,
+        },
+        false
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pigmentInks.length]);
@@ -223,9 +348,12 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
 
       if (file.name.toLowerCase().endsWith('.zip')) {
         const bytes = new Uint8Array(await file.arrayBuffer());
-        const count = ingestProjectZipBytes(bytes, file.name);
+        ingestProjectZipBytes(
+          bytes,
+          file.name,
+          'Generated sequential recipes & batch weights for {count} passes (also synced to Proof Comparator tab).'
+        );
         onProjectZipLoaded?.({ bytes, name: file.name });
-        onNotify(`Generated sequential recipes & batch weights for ${count} passes (also synced to Proof Comparator tab).`);
         return;
       } else {
         const text = await file.text();
@@ -242,15 +370,18 @@ export const RecipeSolverTab: FC<RecipeSolverTabProps> = ({
 
       setProjectPaper(pHex);
       setProjectPasses(passTargets);
-      const plan = solveProjectPassRecipes(passTargets, pHex, inks, {
-        allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
-        maxInks,
-        allowExtender,
-        opacityPreference: opacityPref,
-        topK: 3,
-      });
-      setProjectPlan(plan);
-      onNotify(`Generated sequential recipes for ${plan.length} passes.`);
+      dispatchSolveProject(
+        passTargets,
+        pHex,
+        {
+          allowedInkIds: allowedIds.length > 0 ? allowedIds : undefined,
+          maxInks,
+          allowExtender,
+          opacityPreference: opacityPref,
+          topK: 3,
+        },
+        'Generated sequential recipes for {count} passes.'
+      );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not import project/palette.', 'error');
     }

@@ -9,11 +9,11 @@ import type {
 } from '../lib/inkLibrary';
 import { getInkLibrary } from '../lib/inkLibraryDb';
 
-export function useInkLibrary() {
+export function useInkLibrary(enabled = true) {
   const api = useMemo(() => getInkLibrary(), []);
   const [inks, setInks] = useState<InkRecord[]>([]);
   const [recipes, setRecipes] = useState<SavedRecipe[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(enabled);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
@@ -31,12 +31,23 @@ export function useInkLibrary() {
   }, [api]);
 
   useEffect(() => {
+    if (!enabled) return;
     void reload();
-  }, [reload]);
+  }, [enabled, reload]);
 
   const saveInk = useCallback(
     async (ink: InkRecord): Promise<InkRecord> => {
       const saved = await api.save(ink);
+      await reload();
+      return saved;
+    },
+    [api, reload]
+  );
+
+  const saveInksBatch = useCallback(
+    async (batch: ReadonlyArray<InkRecord>): Promise<InkRecord[]> => {
+      if (batch.length === 0) return [];
+      const saved = await Promise.all(batch.map((ink) => api.save(ink)));
       await reload();
       return saved;
     },
@@ -95,6 +106,7 @@ export function useInkLibrary() {
     error,
     reload,
     saveInk,
+    saveInksBatch,
     deleteInk,
     saveRecipe,
     deleteRecipe,
@@ -102,3 +114,5 @@ export function useInkLibrary() {
     importLibraryJson,
   };
 }
+
+export type InkLibraryHandle = ReturnType<typeof useInkLibrary>;

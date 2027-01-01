@@ -91,7 +91,7 @@ export const rgbToLabInto = (
   r: number,
   g: number,
   b: number,
-  out: Float32Array | Float64Array,
+  out: Float32Array | Float64Array | number[],
   offset: number
 ): void => {
   const sr = fastSrgbByteToLinear(r);
