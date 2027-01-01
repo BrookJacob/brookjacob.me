@@ -12,7 +12,7 @@ import {
   TRANSFER_SHEET_LIST,
   TRANSFER_SHEETS,
   buildRegistrationJigSvg,
-  buildTiledTransferPdf,
+  buildTiledTransferPdfBlobCompressed,
   buildTransferRgba,
   computePassCoverage,
   computePosterTileLayout,
@@ -29,7 +29,7 @@ import {
   validateImageTransforms,
   type ImageTransforms,
 } from '../lib/imageTransforms';
-import { encode1BitGrayscalePng, thresholdRgbaToGray } from '../lib/pngExport';
+import { encode1BitGrayscalePngFromRgbaRect } from '../lib/pngExport';
 import { decodeProjectZipBundle, type LinocutProjectManifest } from '../lib/projectExport';
 import { consumeStudioHandoff } from '../lib/studioHandoff';
 import { buildZipArchive, type ZipEntry } from '../lib/zipExport';
@@ -56,6 +56,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  bytesToBlob,
   clampWorkingResolution,
   clearDraft,
   downloadBlob,
@@ -617,11 +618,11 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     }
   };
 
-  const handleExportPdf = () => {
+  const handleExportPdf = async () => {
     if (!activeArtwork || !transferRgba) return;
     try {
       const passSuffix = activeArtwork.manifest ? ` (Pass ${activePassIndex + 1})` : '';
-      const pdfBytes = buildTiledTransferPdf({
+      const pdfBlob = await buildTiledTransferPdfBlobCompressed({
         title: `${activeArtwork.name}${passSuffix}`,
         transferRgba,
         width: activeArtwork.width,
@@ -629,10 +630,8 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
         config: fullConfig,
         layout,
       });
-      const copy = new Uint8Array(pdfBytes.byteLength);
-      copy.set(pdfBytes);
       downloadBlob(
-        new Blob([copy], { type: 'application/pdf' }),
+        pdfBlob,
         `${getFilenameStem(activeArtwork.name)}-transfer-${layout.cols}x${layout.rows}-${config.sheetId}.pdf`
       );
       ws.notify(`Exported ${layout.pageCount}-page exact-scale PDF with 100 mm calibration ruler.`);
@@ -644,26 +643,35 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   const handleExportTileZip = async () => {
     if (!activeArtwork || !transferRgba) return;
     try {
-      const entries: ZipEntry[] = [];
-      for (const tile of layout.tiles) {
-        if (!tile.hasArtwork) continue;
-        const x0 = Math.max(0, Math.floor(tile.u0 * activeArtwork.width));
-        const y0 = Math.max(0, Math.floor(tile.v0 * activeArtwork.height));
-        const x1 = Math.max(x0 + 1, Math.min(activeArtwork.width, Math.ceil(tile.u1 * activeArtwork.width)));
-        const y1 = Math.max(y0 + 1, Math.min(activeArtwork.height, Math.ceil(tile.v1 * activeArtwork.height)));
-        const tw = x1 - x0;
-        const th = y1 - y0;
-        const crop = new Uint8ClampedArray(tw * th * 4);
-        for (let y = 0; y < th; y++) {
-          const srcOff = ((y0 + y) * activeArtwork.width + x0) * 4;
-          crop.set(transferRgba.subarray(srcOff, srcOff + tw * 4), y * tw * 4);
-        }
-        entries.push({ name: `tile-${tile.id}.png`, data: await encode1BitGrayscalePng(thresholdRgbaToGray(crop, 200), tw, th, 300) });
-      }
+      const activeTiles = layout.tiles.filter((tile) => tile.hasArtwork);
+      const entries: ZipEntry[] = await Promise.all(
+        activeTiles.map(async (tile) => {
+          const x0 = Math.max(0, Math.floor(tile.u0 * activeArtwork.width));
+          const y0 = Math.max(0, Math.floor(tile.v0 * activeArtwork.height));
+          const x1 = Math.max(x0 + 1, Math.min(activeArtwork.width, Math.ceil(tile.u1 * activeArtwork.width)));
+          const y1 = Math.max(y0 + 1, Math.min(activeArtwork.height, Math.ceil(tile.v1 * activeArtwork.height)));
+          const tw = x1 - x0;
+          const th = y1 - y0;
+          return {
+            name: `tile-${tile.id}.png`,
+            data: await encode1BitGrayscalePngFromRgbaRect(
+              transferRgba,
+              activeArtwork.width,
+              x0,
+              y0,
+              tw,
+              th,
+              300,
+              200
+            ),
+          };
+        })
+      );
       const zipBytes = buildZipArchive(entries);
-      const copy = new Uint8Array(zipBytes.byteLength);
-      copy.set(zipBytes);
-      downloadBlob(new Blob([copy], { type: 'application/zip' }), `${getFilenameStem(activeArtwork.name)}-tiles-${layout.cols}x${layout.rows}.zip`);
+      downloadBlob(
+        bytesToBlob(zipBytes, 'application/zip'),
+        `${getFilenameStem(activeArtwork.name)}-tiles-${layout.cols}x${layout.rows}.zip`
+      );
       ws.notify(`Exported ${entries.length} tile PNGs (1-bit 300 DPI) in ZIP archive.`);
     } catch (err) {
       ws.notify(err instanceof Error ? err.message : 'ZIP export failed.', 'error');
@@ -1048,7 +1056,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                 content: (
                   <>
                     <StudioPreflightCard metrics={preflightMetrics} />
-                    <button type="button" disabled={!hasOutput} onClick={handleExportPdf} className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer">
+                    <button type="button" disabled={!hasOutput} onClick={() => void handleExportPdf()} className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer">
                       <IconExport className="w-4 h-4" /> <span>Download Exact-Scale Tiled PDF ({layout.pageCount} pages)</span>
                     </button>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
