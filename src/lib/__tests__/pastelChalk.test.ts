@@ -1311,4 +1311,64 @@ describe('pastelChalk engine', () => {
     );
     expect(notesWithVar).toContain('Non-Uniform Marks: 90%');
   });
+
+  it('supports previewOnly proxy fast-path, cache branch eviction, and direct-write renderPastelViewRgba', () => {
+    const w = 64;
+    const h = 48;
+    const rgba = makeColorTestImage(w, h);
+    const params = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      physicalScaleLock: false,
+      strokeWidth: 6,
+      strokeLength: 18,
+      layers: 3,
+      waterWash: 0.3,
+      stickCount: 10,
+      formMode: 'curved-ribbons' as const,
+    };
+
+    const full = generatePastelChalk(rgba, w, h, params);
+    const proxy = generatePastelChalk(rgba, w, h, params, {
+      previewOnly: true,
+      skipLayerAnalysis: true,
+    });
+
+    // Proxy fast-path matches full composite bit-for-bit while omitting layer analysis & unused buffers
+    expect(proxy.compositeRgba).toEqual(full.compositeRgba);
+    expect(proxy.layerAnalysis.points.length).toBe(0);
+    expect(proxy.pigmentRgb.length).toBe(0);
+    expect(proxy.paperHeight.length).toBe(0);
+    expect(proxy.stickMap.length).toBe(0);
+
+    // Cache evicts inactive dry/wet & form-mode branches cleanly
+    const cache: PastelEngineCache = {};
+    generatePastelChalk(rgba, w, h, params, { cache, imageKey: 'evict-test' });
+    expect(cache.underpaintingWashStage).toBeDefined();
+    expect(cache.ribbonFlowTx).toBeDefined();
+    expect(cache.dryStage).toBeUndefined();
+
+    generatePastelChalk(
+      rgba,
+      w,
+      h,
+      { ...params, waterWash: 0, formMode: 'planar-regions' },
+      { cache, imageKey: 'evict-test' }
+    );
+    expect(cache.dryStage).toBeDefined();
+    expect(cache.regionSeg).toBeDefined();
+    expect(cache.underpaintingWashStage).toBeUndefined();
+    expect(cache.baseDryStage).toBeUndefined();
+    expect(cache.ribbonFlowTx).toBeUndefined();
+
+    // Direct-write targetRgba matches allocating renderPastelViewRgba bit-for-bit across all views
+    const reusable = new Uint8ClampedArray(w * h * 4);
+    const finishOpts = { toothStrength: params.toothStrength, impastoRelief: 0.85 };
+    for (const vm of viewModes) {
+      const allocBuf = renderPastelViewRgba(full, vm, '#d8c5a3', finishOpts);
+      const written = renderPastelViewRgba(full, vm, '#d8c5a3', finishOpts, reusable);
+      expect(written).toBe(reusable);
+      expect(written).toEqual(allocBuf);
+    }
+  });
 });
