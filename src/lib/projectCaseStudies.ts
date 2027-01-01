@@ -10,49 +10,78 @@ import type { ProjectCaseStudy } from './types';
 export const PROJECT_CASE_STUDIES: Record<string, ProjectCaseStudy> = {
   'able-roadmap': {
     roleTitle: 'Lead Full-Stack & Cloud Architect',
-    scope: 'Multi-Tenant K–12 EdTech SaaS & IaC Platform',
-    status: 'Pilot-Ready (Phases 0–4 Built)',
+    scope: 'Able Roadmap & Able SOE — Multi-Tenant K–12 Student Operating Experience',
+    status: 'Pilot-Ready (Phases 0–4 Built & Verified)',
     problem: [
-      'School districts need student readiness, check-in, and life-skill tooling that integrates with Google Classroom and Workspace while honoring strict student-data privacy expectations (FERPA, CA SOPIPA, NY Ed Law 2-d). At the same time, K–12 product workflows branch fundamentally by grade band: an elementary student with one homeroom teacher needs a completely different experience than a high school student navigating six classes.',
-      'From an infrastructure standpoint, the obvious way to isolate school districts—spinning up a separate Google Cloud project per district—breaks zero-touch onboarding. Because Google shut down the programmatic OAuth consent-screen API (IAP OAuth Admin API) in March 2026, per-district GCP projects would force manual console configuration and OAuth review for every single district.',
+      'Able began as Able Roadmap—a personal finance, budgeting, curriculum, gamification, and AI coaching workspace—and evolved into Able SOE (Student Operating Experience): a multi-tenant K–12 operating layer connecting students, teachers, school leaders, and district IT teams. Students arriving each morning face fragmented assignments across Google Classroom, disconnected life-skill modules, and friction they rarely know how to escalate, while teachers lack a signal-driven view of who actually needs help before class begins.',
+      'Designing a single product for K–12 requires fundamentally different interfaces by grade band rather than simple permission toggles. An elementary student working primarily with one homeroom teacher needs a streamlined single-teacher Morning Brief ("Can we talk?"), whereas a departmentalized middle or high school student navigating six periods needs "My Big 3" explainable daily priorities, class-aware "I’m Stuck" routing, and a multi-teacher recipient picker aligned to rotating A/B bell schedules.',
+      'On the infrastructure side, K–12 school districts expect strict data isolation and regulatory alignment (FERPA, CA SOPIPA, NY Ed Law 2-d, and AICPA SOC 2 Trust Services Criteria). The textbook approach—provisioning a dedicated Google Cloud project per district—breaks zero-touch onboarding: because Google permanently shut down the programmatic OAuth consent-screen API (IAP OAuth Admin API) in March 2026, per-district GCP projects would force manual console configuration and OAuth brand review for every single district.',
+      'Compounding the privacy challenge, Able combines sensitive K–12 minor interaction records with consumer financial connectivity (Plaid) and LLM-powered coaching (Firebase Genkit). Every layer—from Firestore security rules and custom claims to Google Classroom sync, AI prompts, and annual school-year rollovers—had to be engineered fail-closed with zero PII leakage in logs, zero unstructured minor-PII liability in pilot workflows, and verifiable data deletion.',
     ],
     roleSummary:
-      'I led the end-to-end architecture and rebuild of Able (Able SOE), spanning cloud infrastructure, multi-tenant data isolation, frontend role-branched workflows, backend Cloud Functions, and automated compliance verification.',
+      'I led the end-to-end architecture and engineering of Able Roadmap and the multi-tenant Able SOE rebuild across Phases 0–4—spanning Terraform IaC, Firebase/GCP multi-tenancy, three isolated Cloud Functions codebases, the React 19 & TypeScript SPA, Google Workspace/Classroom sync, privacy governance, and automated compliance testing.',
     roleHighlights: [
-      'Architected a single-project, multi-tenant Google Cloud & Firebase platform with zero-touch Terraform provisioning for school districts and independent schools.',
-      'Built the React 19, TypeScript, and Vite SPA with role-branched experiences for students, teachers, school administrators, and district IT teams.',
-      'Engineered Firebase Cloud Functions across core tenancy/governance, Google Workspace & Classroom sync, Plaid financial literacy integration, and Zod-validated Firebase Genkit AI coaching.',
-      'Authored strict zero-trust Firestore & Storage Security Rules backed by emulator regression suites, automated WCAG 2.1 AA accessibility checks, and bundle security scans.',
+      'Architected a single-project, multi-tenant Google Cloud & Firebase platform combining a central control-plane database (able-enterprise) with per-district native Firestore databases (dist-<slug>), isolated Identity Platform tenants, and dedicated Cloud Storage buckets—supporting both multi-school districts and standalone "District of One" schools.',
+      'Built the React 19, TypeScript, Vite, Radix UI, and Tailwind CSS v4 SPA featuring role-branched workflows for Students (Morning Brief, My Big 3 priorities, Start Work deep-links, Return + Replan, Check-In Requests, Courses, Budgeting, Banking, AI Coach), Teachers (Teacher Morning Brief, real-time Attention Queue, Schedule Submission), School/District Admins (anonymous telemetry rollups, Grade Bands, Experience Mode previews, Pilot Onboarding), and IT teams.',
+      'Engineered three separated serverless Firebase Cloud Functions codebases: core tenancy, Google Sync, schedules, check-ins, and governance (functions/); Cloud DLP-redacted Firebase Genkit AI coaching with structured tools and safety guardrails (functions-ai/); and server-isolated Plaid banking with AES-256-GCM token encryption (functions-plaid/).',
+      'Designed a zero-touch Terraform IaC and CLI provisioning pipeline (provision-district.sh/.ps1) that creates each district’s Identity Platform tenant, native Firestore database, Storage bucket, security rules release, Cloud DNS CNAME + SSL certificate, and bootstrapped IT admin in ~15 seconds.',
+      'Built a deterministic Google Workspace/Classroom sync engine and timezone/DST-aware bell-schedule resolver (including rotating A/B days), paired with a typed GoogleGateway emulation layer and seeded scenario generator for full CI verification without a live Workspace domain.',
+      'Implemented enterprise Phase 4 data governance driven by a CI-enforced central DATA_REGISTRY—covering cursor-resumable retention sweeps, dry-run Year/Term Rollover, 15-minute signed-URL person exports, 7-day soft-delete person purging, append-only admin audit logs, and verified tenant offboarding.',
+      'Authored fail-closed central, tenant, and storage security rules backed by Vitest unit suites, tenancy/gateway contract tests, WCAG 2.1 AA (vitest-axe) accessibility checks, bundle security scans, and 5 Firebase Emulator rules suites.',
     ],
     keyDecisions: [
       {
         title: 'Single GCP Project + Native Identity Platform Multi-Tenancy',
         summary:
-          'Rather than creating a GCP project per district, Able runs on one Identity Platform project with a single verified OAuth consent screen and provisions an isolated Identity Platform tenant (google_identity_platform_tenant) plus automated authorized subdomain per district via Terraform. Districts that contractually require a dedicated GCP project remain supported via an opt-in enterprise escape hatch without compromising default zero-touch onboarding.',
+          'Rather than creating a GCP project per district, Able SOE runs on one Identity Platform project with a single verified OAuth consent screen and provisions an isolated Identity Platform tenant (google_identity_platform_tenant) plus automated authorized subdomain per district via Terraform. Client browsers inspect window.location.hostname at runtime to bind auth.tenantId, the tenant Firestore database, and the tenant Storage bucket dynamically. Districts that contractually demand a dedicated GCP project remain supported via an opt-in enterprise escape hatch without sacrificing default zero-touch onboarding.',
       },
       {
-        title: 'Per-District Native Firestore Databases & Storage Buckets',
+        title: 'Per-District Native Firestore Databases, Compact Custom Claims & 4-Layer Settings',
         summary:
-          'Each district gets its own dedicated Firestore database (dist-<slug>) and Cloud Storage bucket rather than a shared database filtered by tenant ID. This eliminates cross-tenant hotspotting, enables per-district IAM Conditions and optional regional data residency or CMEK, and makes district offboarding a clean database deletion rather than a fragile filtered row-delete.',
+          'Each district receives its own dedicated Firestore database (dist-<slug>) rather than a shared tenant-filtered database—eliminating cross-tenant hotspotting, enabling per-district IAM Conditions, optional regional data residency or CMEK, and clean database-level offboarding. To stay inside Firebase Auth’s hard 1,000-byte custom-claim limit, buildCompactClaims() encodes multi-school RBAC memberships into a 750-byte soft ceiling (dRoles and single-letter sRoles) so 99.9% of users evaluate security rules with zero extra get() reads, falling back deterministically via sOverflow: true for itinerant staff. Configuration inherits cleanly across DEFAULT_SETTINGS → district → school → gradeBand via Zod-validated sparse overrides.',
       },
       {
-        title: 'Deterministic Experience-Mode Classification & Zero Free-Text Pilot Privacy',
+        title: 'Scope-Minimized Google Workspace Sync, Bell Schedules & Dual-Gateway Emulation',
         summary:
-          'To branch elementary (single_teacher) and secondary (multi_teacher) UX automatically from Google Classroom rosters, I built a pure, zero-I/O classifier with specials-course exclusion, 2-sync anti-flapping stability, and dry-run previews. Morning Brief and Check-In Requests intentionally eliminate free-text fields to remove unstructured minor-PII liability, and share a single resolveVisibility() contract between backend writes and pre-submit student disclosures.',
+          'Google Workspace OAuth requests strictly 4 read-only scopes (courses, rosters, directory users, org units) with per-tenant refresh tokens isolated in GCP Secret Manager and CSRF-protected HMAC-SHA256 OAuth state. A single Cloud Scheduler tick fans out per-tenant Pub/Sub jobs guarded by 10-minute lease locks, content-hash diff upserts, and partial-failure resilience, while pure timezone/DST-aware resolvers compute rotating A/B bell schedules and co-taught periods. All sync logic targets an official Discovery-typed GoogleGateway interface backed by a Mulberry32 scenario generator (up to 10 schools / 600+ students) and a local HTTP fake so CI validates pagination, 429 Retry-After backoff, and roster fault recovery end to end.',
       },
       {
-        title: 'Central Data-Map Registry & Cursor-Resumable Governance',
+        title: 'Deterministic Experience-Mode Classification & 2-Sync Anti-Flapping',
         summary:
-          'A single typed DATA_REGISTRY declares every tenant collection, storage prefix, and secret. Retention sweeps, scoped person exports (delivered via 15-minute signed URLs), soft-delete/purge flows, and tenant offboarding iterate this registry dynamically—enforced by a CI completeness test that fails builds if any new Firestore collection goes unregistered.',
+          'To branch elementary (single_teacher) and secondary (multi_teacher) UX automatically from Google Classroom rosters, I built a pure, zero-I/O classifyStudent() engine following strict precedence (manual override → auto-detect or OU mapping → grade band default → school default). Auto-detect excludes specials courses (art, music, PE, library, advisory) via word-boundary matching, evaluates distinct-teacher counts and dominant-teacher share, flags borderline cases, and requires 2 consecutive overnight syncs before automatically flipping a student’s mode. Admins inspect changes via a rate-limited Dry-Run Preview (surfacing Changing, Borderline, Insufficient Data, and Conflicting Signals) before triggering cursor-resumable recomputes.',
+      },
+      {
+        title: 'Zero Free-Text Morning Brief, Big 3 Check-Ins & Unified resolveVisibility() Contract',
+        summary:
+          'Student Morning Brief readiness scales (3-point or 4-point neutral options), My Big 3 daily priorities, and structured "I’m Stuck" / Check-In Requests intentionally eliminate free-text fields in pilot to remove unstructured minor-PII and crisis-text liability. One shared resolveVisibility() function governs both backend visibleTo/pendingFor writes and the student’s pre-submit "Who will see this?" disclosure. Direct client writes are denied, school/district admins and IT are blocked at the rules layer from reading individual student check-ins (consuming only server-aggregated anonymous rollups), and deactivated staff are automatically scrubbed from active visibility arrays.',
+      },
+      {
+        title: 'Central DATA_REGISTRY, Cursor-Resumable Governance & Year-Rollover Engine',
+        summary:
+          'A single typed DATA_REGISTRY declares every tenant Firestore collection, central collection, Storage prefix, and Secret Manager secret—enforced by a CI completeness test that parses firestore.tenant.rules, firestore.central.rules, and functions/src/** and fails builds if any collection goes unregistered. Scheduled tenant-scoped retention sweeps (chosen over native Firestore TTL for ISO-8601 compatibility, dry-run previews, and deterministic clock testing), mandatory dry-run Year/Term Rollovers with per-student exceptions, 15-minute V4 signed-URL person exports, 7-day soft-delete purging with zero-reference verification, append-only /adminAuditLog entries, and verified tenant offboarding all iterate this registry dynamically.',
+      },
+      {
+        title: 'Three Isolated Cloud Function Codebases: AES-256-GCM Plaid & Cloud DLP Genkit AI',
+        summary:
+          'High-risk integrations are physically isolated from core school orchestration into dedicated function codebases with least-privilege service accounts, App Check enforcement, and concurrency caps. functions-plaid/ encrypts Plaid access tokens at the application layer using authenticated AES-256-GCM inside server-only plaidSecrets subcollections, validates inbound Plaid webhooks via JWT verification and constant-time SHA-256 body comparison, and prevents races with atomic sync locks and idempotent webhook tracking. functions-ai/ runs Google Cloud DLP PII redaction (with regex fallback) before Gemini inference, enforces strict Zod tool/output schemas, applies age and crisis-support safety guardrails, and tracks token spend via an internal AI Cost Dashboard.',
+      },
+      {
+        title: 'Live Presenter Launchpad, Demo-vs-Prod Guards & Batched CI Deployments',
+        summary:
+          'To support realistic district pilot demonstrations without risking production tenants, Able SOE ships a live-data Presenter Launchpad and Demo Ops suite powered by a fixture-safe mock engine, 14-day multi-class trend curves, and live student-to-teacher check-in tracing—protected by assertProviderMatchesDemoFlag() so production tenants can never activate fake data and demo tenants can never connect real Google Workspace domains. Operational resilience includes computed 7-step school onboarding readiness (derived strictly from live Firestore state), zero-deploy kill switches for Morning Brief and Check-Ins, and batched Cloud Functions deployment scripts to prevent GCP 429 quota failures in CI.',
       },
     ],
     outcomeSummary:
-      'Able moved from a single-tenant concept into a hardened, pilot-ready K–12 platform spanning Phases 0–4—combining multi-tenant infrastructure, Google Classroom sync, student readiness & teacher attention queues, and enterprise data governance.',
+      'Able evolved from the Able Roadmap financial-literacy and coaching application into Able SOE—a hardened, pilot-ready multi-tenant K–12 Student Operating Experience spanning Phases 0–4, uniting zero-touch cloud infrastructure, daily student-teacher orchestration, and auditable privacy governance.',
     outcomeHighlights: [
-      'Zero-touch district provisioning in ~15 seconds via Terraform IaC, Cloud DNS CNAME automation, and admin bootstrap scripts.',
-      'Automated CI verification covering Vitest unit tests, WCAG 2.1 AA (vitest-axe) checks, bundle security scans, and 5 Firestore Security Rules emulator suites.',
-      'Server-isolated Plaid financial integration and App-Check-protected Genkit AI flows with strict Zod schemas and PII-free structured logging.',
-      'Instant operational controls including computed 7-step school onboarding readiness, demo-vs-production guards, and zero-deploy feature kill switches.',
+      'Zero-touch district and standalone-school provisioning in ~15 seconds via Terraform IaC, Cloud DNS CNAME + SSL automation, and admin bootstrap scripts.',
+      'Defense-in-depth multi-tenancy: single verified OAuth consent screen, per-district Identity Platform tenants and native Firestore databases, 0-read compact custom claims, and fail-closed security rules.',
+      'End-to-end daily K–12 orchestration connecting Student Morning Brief, My Big 3 priorities, rotating A/B bell schedules, class-scoped "I’m Stuck" check-ins, Teacher Attention Queues, and anonymous district rollups.',
+      'Scope-minimized Google Workspace/Classroom sync (4 read-only scopes) verified in CI via Discovery-typed fake and local-HTTP contract suites spanning 10-school, 600+ student scale scenarios.',
+      'Enterprise Phase 4 governance enforced by a CI-verified DATA_REGISTRY—delivering cursor-resumable retention sweeps, dry-run Year Rollovers, signed-URL exports, verified person deletion, and clean tenant offboarding.',
+      'AICPA SOC 2-aligned financial and AI isolation: AES-256-GCM Plaid token encryption, constant-time webhook verification, Cloud DLP PII redaction prior to Genkit LLM inference, and immutable backend gamification.',
+      'Comprehensive automated verification across Vitest unit suites, tenancy and Google Gateway contract tests, WCAG 2.1 AA (vitest-axe) checks, bundle security scans, and 5 Firestore/Storage rules emulator suites.',
+      'Zero-deploy operational controls including computed 7-step school onboarding readiness, strict demo-vs-production tenant guards, instant feature kill switches, and quota-safe batched Cloud Functions deployments.',
     ],
   },
 
