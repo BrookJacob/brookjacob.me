@@ -18,7 +18,7 @@ import {
   saveOutputPreview,
 } from './studioPhotoDraftDb';
 
-export const DEFAULT_PREVIEW_DEBOUNCE_MS = 700;
+export const DEFAULT_PREVIEW_DEBOUNCE_MS = 1000;
 export const DEFAULT_MAX_PREVIEW_DIMENSION = 1200;
 const PREVIEW_WEBP_QUALITY = 0.86;
 
@@ -48,6 +48,8 @@ export interface UseStudioPreviewCacheParams {
   debounceMs?: number;
   /** Maximum pixel dimension (longest edge) for the stored preview image. */
   maxPreviewDimension?: number;
+  /** Skip encoding/persisting previews while displaying transient diagnostic overlays (e.g. heatmaps). */
+  skipEncoding?: boolean;
 }
 
 export interface StudioPreviewCacheHandle {
@@ -106,7 +108,7 @@ function canvasToBlob(
   });
 }
 
-/** Encodes a canvas into a lightweight WebP (with PNG fallback) preview Blob. */
+/** Encodes a canvas into a lightweight WebP (with PNG fallback) preview Blob, preferring OffscreenCanvas when available. */
 export async function encodeCanvasPreviewBlob(
   canvas: HTMLCanvasElement,
   maxDim: number = DEFAULT_MAX_PREVIEW_DIMENSION
@@ -114,6 +116,28 @@ export async function encodeCanvasPreviewBlob(
   if (!canvas || canvas.width <= 0 || canvas.height <= 0) return null;
   const target = computePreviewDimensions(canvas.width, canvas.height, maxDim);
   if (target.width <= 0 || target.height <= 0) return null;
+
+  if (typeof OffscreenCanvas !== 'undefined') {
+    try {
+      const off = new OffscreenCanvas(target.width, target.height);
+      const ctx = off.getContext('2d');
+      if (ctx) {
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(canvas, 0, 0, target.width, target.height);
+        if (typeof off.convertToBlob === 'function') {
+          const webp = await off
+            .convertToBlob({ type: 'image/webp', quality: PREVIEW_WEBP_QUALITY })
+            .catch(() => null);
+          if (webp && webp.size > 0) return webp;
+          const png = await off.convertToBlob({ type: 'image/png' }).catch(() => null);
+          if (png && png.size > 0) return png;
+        }
+      }
+    } catch {
+      // Fall through to standard HTMLCanvasElement.toBlob path
+    }
+  }
 
   let source: HTMLCanvasElement = canvas;
   if (target.width < canvas.width || target.height < canvas.height) {
@@ -155,6 +179,7 @@ export function useStudioPreviewCache({
   disableRestore = false,
   debounceMs = DEFAULT_PREVIEW_DEBOUNCE_MS,
   maxPreviewDimension = DEFAULT_MAX_PREVIEW_DIMENSION,
+  skipEncoding = false,
 }: UseStudioPreviewCacheParams): StudioPreviewCacheHandle {
   const [cachedPreview, setCachedPreview] = useState<CachedStudioPreview | null>(null);
 
@@ -163,6 +188,8 @@ export function useStudioPreviewCache({
   hasLiveOutputRef.current = hasLiveOutput;
   const isProcessingRef = useRef<boolean>(isProcessing);
   isProcessingRef.current = isProcessing;
+  const skipEncodingRef = useRef<boolean>(skipEncoding);
+  skipEncodingRef.current = skipEncoding;
   const studioKeyRef = useRef<string | undefined>(studioKey);
   studioKeyRef.current = studioKey;
   const maxDimRef = useRef<number>(maxPreviewDimension);
@@ -250,6 +277,7 @@ export function useStudioPreviewCache({
       !canvas ||
       !hasLiveOutputRef.current ||
       isProcessingRef.current ||
+      skipEncodingRef.current ||
       canvas.width <= 0 ||
       canvas.height <= 0
     ) {
@@ -269,7 +297,10 @@ export function useStudioPreviewCache({
 
   // Schedule debounced + idle preview persistence whenever live output repaints and settles
   useEffect(() => {
-    if (!studioKey || !hasLiveOutput || renderToken <= 0) return;
+    if (!studioKey || !hasLiveOutput || renderToken <= 0 || skipEncoding) {
+      if (skipEncoding) cancelPendingSave();
+      return;
+    }
 
     dirtyRef.current = true;
     cancelPendingSave();
@@ -288,14 +319,21 @@ export function useStudioPreviewCache({
     return () => {
       cancelPendingSave();
     };
-  }, [studioKey, hasLiveOutput, isProcessing, renderToken, debounceMs, cancelPendingSave, persistNow]);
+  }, [studioKey, hasLiveOutput, isProcessing, skipEncoding, renderToken, debounceMs, cancelPendingSave, persistNow]);
 
   // Flush dirty preview when tab is hidden or page is unloading (survives Memory Saver discards)
   useEffect(() => {
     if (typeof window === 'undefined' || !studioKey) return;
 
     const flushIfDirty = () => {
-      if (!dirtyRef.current || !hasLiveOutputRef.current || isProcessingRef.current) return;
+      if (
+        !dirtyRef.current ||
+        !hasLiveOutputRef.current ||
+        isProcessingRef.current ||
+        skipEncodingRef.current
+      ) {
+        return;
+      }
       cancelPendingSave();
       void persistNow();
     };

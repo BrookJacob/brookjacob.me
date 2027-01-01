@@ -380,6 +380,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
     hasLiveOutput: Boolean(result && result.width > 0),
     isProcessing,
     renderToken: outputRenderVersion,
+    skipEncoding: params.showFragilityOverlay,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 

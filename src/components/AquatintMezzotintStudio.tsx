@@ -547,6 +547,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
     hasLiveOutput: Boolean(result && result.width > 0),
     isProcessing,
     renderToken: outputRenderVersion,
+    skipEncoding: viewMode !== 'composite',
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
