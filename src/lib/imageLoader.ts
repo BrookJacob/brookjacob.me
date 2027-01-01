@@ -7,6 +7,7 @@
  *
  * Everything stays strictly on-device.
  */
+import { putRgbaToCanvas } from './canvasUtils';
 import { detectImageIccProfile } from './scanAlignment';
 
 export interface DecodedScanImage {
@@ -117,6 +118,7 @@ export async function loadScanFile(
 
 /**
  * Helper to draw an RGBA buffer onto a canvas element sized to match.
+ * Uses `putRgbaToCanvas` for zero-copy upload when `rgba` is a `Uint8ClampedArray`.
  */
 export function drawRgbaToCanvas(
   canvas: HTMLCanvasElement | null,
@@ -125,13 +127,11 @@ export function drawRgbaToCanvas(
   height: number
 ): void {
   if (!canvas || width <= 0 || height <= 0) return;
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const imgData = ctx.createImageData(width, height);
-  imgData.data.set(rgba);
-  ctx.putImageData(imgData, 0, 0);
+  const clamped =
+    rgba instanceof Uint8ClampedArray
+      ? rgba
+      : new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+  putRgbaToCanvas(canvas, clamped, width, height);
 }
 
 /**

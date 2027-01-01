@@ -10,6 +10,29 @@ export const PRESET_LABELS: Record<string, string> = {
   custom: 'Custom',
 };
 
+/**
+ * Wrap a `Uint8Array` in a `Blob` without copying its backing buffer whenever
+ * it already owns a standard `ArrayBuffer` (avoids 20–100 MB GC spikes on exports).
+ */
+export const bytesToBlob = (bytes: Uint8Array, type: string): Blob => {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return new Blob([bytes as Uint8Array<ArrayBuffer>], { type });
+  }
+  if (bytes.buffer instanceof ArrayBuffer) {
+    return new Blob(
+      [bytes.subarray(0, bytes.byteLength) as Uint8Array<ArrayBuffer>],
+      { type }
+    );
+  }
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new Blob([copy], { type });
+};
+
 /** Trigger a browser download for a Blob and revoke the object URL shortly after. */
 export const downloadBlob = (blob: Blob, fileName: string): void => {
   const blobUrl = URL.createObjectURL(blob);
