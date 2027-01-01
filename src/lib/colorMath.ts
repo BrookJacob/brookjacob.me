@@ -37,6 +37,36 @@ export const linearToSrgb = (v: number): number => {
   return v > 0.0031308 ? 1.055 * Math.pow(v, 1 / 2.4) - 0.055 : 12.92 * v;
 };
 
+// Exact Float64 LUT for integer 8-bit sRGB bytes -> linear light (preserves bit-identical IEEE-754 parity)
+const SRGB_BYTE_TO_LINEAR_LUT = new Float64Array(256);
+for (let i = 0; i < 256; i++) {
+  SRGB_BYTE_TO_LINEAR_LUT[i] = srgbToLinear(i / 255);
+}
+
+// High-resolution LUT for linear light (> 0.0031308) -> 8-bit sRGB bytes
+const LINEAR_TO_SRGB_LUT_SIZE = 8192;
+const LINEAR_TO_SRGB_BYTE_LUT = new Uint8ClampedArray(LINEAR_TO_SRGB_LUT_SIZE + 1);
+for (let i = 0; i <= LINEAR_TO_SRGB_LUT_SIZE; i++) {
+  LINEAR_TO_SRGB_BYTE_LUT[i] = Math.min(
+    255,
+    Math.max(0, Math.round(linearToSrgb(i / LINEAR_TO_SRGB_LUT_SIZE) * 255))
+  );
+}
+
+const fastSrgbByteToLinear = (c: number): number => {
+  if ((c | 0) === c && c >= 0 && c <= 255) {
+    return SRGB_BYTE_TO_LINEAR_LUT[c];
+  }
+  return srgbToLinear(c / 255);
+};
+
+const fastLinearToSrgbByte = (v: number): number => {
+  if (v <= 0) return 0;
+  if (v >= 1) return 255;
+  if (v <= 0.0031308) return Math.round(v * 3294.6); // 12.92 * 255 exact
+  return LINEAR_TO_SRGB_BYTE_LUT[(v * LINEAR_TO_SRGB_LUT_SIZE + 0.5) | 0];
+};
+
 // Convert hex string to RGB
 export const hexToRgb = (hex: string): { r: number; g: number; b: number } => {
   const cleaned = hex.replace('#', '');
@@ -53,20 +83,47 @@ export const rgbToHex = (r: number, g: number, b: number): string => {
   return '#' + [r, g, b].map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');
 };
 
-// Convert sRGB to CIELAB (L*a*b*) matching main.py (cv2.COLOR_RGB2Lab)
-export const rgbToLab = (r: number, g: number, b: number): [number, number, number] => {
-  const sr = srgbToLinear(r / 255);
-  const sg = srgbToLinear(g / 255);
-  const sb = srgbToLinear(b / 255);
+const LAB_EPS = 0.008856;
+const LAB_OFFSET = 16 / 116;
+
+// Allocation-free sRGB -> CIELAB (L*a*b*) writing into out[offset..offset+2]
+export const rgbToLabInto = (
+  r: number,
+  g: number,
+  b: number,
+  out: Float32Array | Float64Array,
+  offset: number
+): void => {
+  const sr = fastSrgbByteToLinear(r);
+  const sg = fastSrgbByteToLinear(g);
+  const sb = fastSrgbByteToLinear(b);
 
   const x = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
   const y = (sr * 0.2126729 + sg * 0.7151522 + sb * 0.0721750) / 1.00000;
   const z = (sr * 0.0193339 + sg * 0.1191920 + sb * 0.9503041) / 1.08883;
 
-  const f = (t: number) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
-  const fx = f(x);
-  const fy = f(y);
-  const fz = f(z);
+  const fx = x > LAB_EPS ? Math.cbrt(x) : 7.787 * x + LAB_OFFSET;
+  const fy = y > LAB_EPS ? Math.cbrt(y) : 7.787 * y + LAB_OFFSET;
+  const fz = z > LAB_EPS ? Math.cbrt(z) : 7.787 * z + LAB_OFFSET;
+
+  out[offset] = 116 * fy - 16;
+  out[offset + 1] = 500 * (fx - fy);
+  out[offset + 2] = 200 * (fy - fz);
+};
+
+// Convert sRGB to CIELAB (L*a*b*) matching main.py (cv2.COLOR_RGB2Lab)
+export const rgbToLab = (r: number, g: number, b: number): [number, number, number] => {
+  const sr = fastSrgbByteToLinear(r);
+  const sg = fastSrgbByteToLinear(g);
+  const sb = fastSrgbByteToLinear(b);
+
+  const x = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
+  const y = (sr * 0.2126729 + sg * 0.7151522 + sb * 0.0721750) / 1.00000;
+  const z = (sr * 0.0193339 + sg * 0.1191920 + sb * 0.9503041) / 1.08883;
+
+  const fx = x > LAB_EPS ? Math.cbrt(x) : 7.787 * x + LAB_OFFSET;
+  const fy = y > LAB_EPS ? Math.cbrt(y) : 7.787 * y + LAB_OFFSET;
+  const fz = z > LAB_EPS ? Math.cbrt(z) : 7.787 * z + LAB_OFFSET;
 
   return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
 };
@@ -88,29 +145,57 @@ export const rgbToFalseLab = (r: number, g: number, b: number): [number, number,
   return [L, a, bVal];
 };
 
+// Allocation-free CIELAB [L*, a*, b*] -> 8-bit sRGB writing into out[offset..offset+2]
+export const labToRgbInto = (
+  L: number,
+  a: number,
+  b: number,
+  out: Uint8ClampedArray | Uint8Array,
+  offset: number
+): void => {
+  const fy = (L + 16) / 116;
+  const fx = a / 500 + fy;
+  const fz = fy - b / 200;
+
+  const fx3 = fx * fx * fx;
+  const fy3 = fy * fy * fy;
+  const fz3 = fz * fz * fz;
+
+  const x = (fx3 > LAB_EPS ? fx3 : (fx - LAB_OFFSET) / 7.787) * 0.95047;
+  const y = (fy3 > LAB_EPS ? fy3 : (fy - LAB_OFFSET) / 7.787) * 1.00000;
+  const z = (fz3 > LAB_EPS ? fz3 : (fz - LAB_OFFSET) / 7.787) * 1.08883;
+
+  const rLinear = x * 3.2406 + y * -1.5372 + z * -0.4986;
+  const gLinear = x * -0.9689 + y * 1.8758 + z * 0.0415;
+  const bLinear = x * 0.0557 + y * -0.2040 + z * 1.0570;
+
+  out[offset] = fastLinearToSrgbByte(rLinear);
+  out[offset + 1] = fastLinearToSrgbByte(gLinear);
+  out[offset + 2] = fastLinearToSrgbByte(bLinear);
+};
+
 // Convert CIELAB [L*, a*, b*] back to sRGB [R, G, B]
 export const labToRgb = (L: number, a: number, b: number): [number, number, number] => {
   const fy = (L + 16) / 116;
   const fx = a / 500 + fy;
   const fz = fy - b / 200;
 
-  const fInv = (t: number) => {
-    const t3 = t * t * t;
-    return t3 > 0.008856 ? t3 : (t - 16 / 116) / 7.787;
-  };
+  const fx3 = fx * fx * fx;
+  const fy3 = fy * fy * fy;
+  const fz3 = fz * fz * fz;
 
-  const x = fInv(fx) * 0.95047;
-  const y = fInv(fy) * 1.00000;
-  const z = fInv(fz) * 1.08883;
+  const x = (fx3 > LAB_EPS ? fx3 : (fx - LAB_OFFSET) / 7.787) * 0.95047;
+  const y = (fy3 > LAB_EPS ? fy3 : (fy - LAB_OFFSET) / 7.787) * 1.00000;
+  const z = (fz3 > LAB_EPS ? fz3 : (fz - LAB_OFFSET) / 7.787) * 1.08883;
 
   const rLinear = x * 3.2406 + y * -1.5372 + z * -0.4986;
   const gLinear = x * -0.9689 + y * 1.8758 + z * 0.0415;
   const bLinear = x * 0.0557 + y * -0.2040 + z * 1.0570;
 
   return [
-    Math.min(255, Math.max(0, Math.round(linearToSrgb(rLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(linearToSrgb(gLinear) * 255))),
-    Math.min(255, Math.max(0, Math.round(linearToSrgb(bLinear) * 255))),
+    fastLinearToSrgbByte(rLinear),
+    fastLinearToSrgbByte(gLinear),
+    fastLinearToSrgbByte(bLinear),
   ];
 };
 
@@ -118,10 +203,7 @@ export const labToRgb = (L: number, a: number, b: number): [number, number, numb
 export const buildLabBuffer = (pixels: Uint8ClampedArray, numPixels: number): Float32Array => {
   const labBuffer = new Float32Array(numPixels * 3);
   for (let p = 0, i = 0, j = 0; p < numPixels; p++, i += 4, j += 3) {
-    const [L, a, b] = rgbToLab(pixels[i], pixels[i + 1], pixels[i + 2]);
-    labBuffer[j] = L;
-    labBuffer[j + 1] = a;
-    labBuffer[j + 2] = b;
+    rgbToLabInto(pixels[i], pixels[i + 1], pixels[i + 2], labBuffer, j);
   }
   return labBuffer;
 };

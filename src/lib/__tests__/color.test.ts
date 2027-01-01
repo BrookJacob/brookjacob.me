@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildLabBuffer,
+  labToRgb,
+  labToRgbInto,
+  rgbToLab,
+  rgbToLabInto,
+} from '../colorMath';
+import {
   applyGlobalAdjustments,
   ciede2000,
   DEFAULT_GLOBAL_ADJUSTMENTS,
@@ -119,5 +126,59 @@ describe('remapByNearestColor', () => {
     expect(res.droppedOldIndices).toEqual([2]);
     expect(res.droppedCount).toBe(1);
     expect(res.idMap.get('old-red')).toBe('new-red');
+  });
+});
+
+describe('colorMath LUT-backed & allocation-free Lab conversions', () => {
+  it('rgbToLabInto and buildLabBuffer match rgbToLab across sample sRGB triplets', () => {
+    const samples: Array<[number, number, number]> = [
+      [0, 0, 0],
+      [255, 255, 255],
+      [12, 18, 24],
+      [70, 176, 132],
+      [217, 112, 38],
+      [172, 41, 37],
+      [28, 55, 65],
+      [66, 39, 86],
+    ];
+    const rgba = new Uint8ClampedArray(samples.length * 4);
+    const out = new Float64Array(samples.length * 3);
+    samples.forEach(([r, g, b], idx) => {
+      rgba[idx * 4] = r;
+      rgba[idx * 4 + 1] = g;
+      rgba[idx * 4 + 2] = b;
+      rgba[idx * 4 + 3] = 255;
+      rgbToLabInto(r, g, b, out, idx * 3);
+      const [L, a, bl] = rgbToLab(r, g, b);
+      expect(out[idx * 3]).toBe(L);
+      expect(out[idx * 3 + 1]).toBe(a);
+      expect(out[idx * 3 + 2]).toBe(bl);
+    });
+
+    const buf = buildLabBuffer(rgba, samples.length);
+    for (let i = 0; i < samples.length * 3; i++) {
+      expect(buf[i]).toBeCloseTo(out[i], 4);
+    }
+  });
+
+  it('labToRgbInto matches labToRgb and round-trips sRGB cleanly', () => {
+    const samples: Array<[number, number, number]> = [
+      [0, 0, 0],
+      [1, 2, 3],
+      [10, 20, 30],
+      [128, 64, 192],
+      [240, 215, 180],
+      [255, 255, 255],
+    ];
+    const rgbOut = new Uint8ClampedArray(samples.length * 3);
+    samples.forEach(([r, g, b], idx) => {
+      const [L, a, bl] = rgbToLab(r, g, b);
+      const tuple = labToRgb(L, a, bl);
+      labToRgbInto(L, a, bl, rgbOut, idx * 3);
+      expect([rgbOut[idx * 3], rgbOut[idx * 3 + 1], rgbOut[idx * 3 + 2]]).toEqual(tuple);
+      expect(Math.abs(tuple[0] - r)).toBeLessThanOrEqual(1);
+      expect(Math.abs(tuple[1] - g)).toBeLessThanOrEqual(1);
+      expect(Math.abs(tuple[2] - b)).toBeLessThanOrEqual(1);
+    });
   });
 });
