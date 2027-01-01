@@ -3,6 +3,7 @@ import {
   applyHdrToneMapToRgba,
   applyToneAdjustmentsToRgba,
   clampCropRect,
+  computeHdrLuminanceBase,
   computeStraightenFillScale,
   DEFAULT_IMAGE_TRANSFORMS,
   fitCropToAspectRatio,
@@ -288,6 +289,28 @@ describe('imageTransforms', () => {
     const m0 = data[(130 * w + 160) * 4];
     const m1 = data[(130 * w + 161) * 4];
     expect(Math.abs(m0 - m1)).toBeGreaterThan(28);
+  });
+
+  it('reuses precomputed HdrLuminanceBase identically to uncached HDR tone mapping', () => {
+    const w = 64;
+    const h = 48;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        src[i] = Math.round((x / (w - 1)) * 255);
+        src[i + 1] = Math.round((y / (h - 1)) * 255);
+        src[i + 2] = Math.round(((x + y) / (w + h - 2)) * 255);
+        src[i + 3] = 255;
+      }
+    }
+    const uncached = new Uint8ClampedArray(src);
+    const cached = new Uint8ClampedArray(src);
+    const hdrBase = computeHdrLuminanceBase(src, w, h);
+
+    applyHdrToneMapToRgba(uncached, w, h, 65, 35, -45);
+    applyHdrToneMapToRgba(cached, w, h, 65, 35, -45, hdrBase);
+    expect(Array.from(cached)).toEqual(Array.from(uncached));
   });
 
   it('clamps degenerate crop rects safely', () => {

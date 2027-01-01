@@ -680,6 +680,51 @@ function guidedFilterFloat(
 }
 
 /**
+ * Precomputed luminance + edge-preserving guided-filter base illumination for an image.
+ * Independent of `hdr`, `shadows`, and `highlights` slider values, so interactive editors
+ * can compute it once per geometry change and reuse it across 60 Hz slider drags.
+ */
+export interface HdrLuminanceBase {
+  width: number;
+  height: number;
+  lum: Float32Array;
+  base: Float32Array;
+}
+
+const HDR_LUT_SIZE = 1024;
+const HDR_SHADOW_POW_LUT = new Float32Array(HDR_LUT_SIZE + 1);
+const HDR_HIGHLIGHT_POW_LUT = new Float32Array(HDR_LUT_SIZE + 1);
+const HDR_EDGE_SIN_LUT = new Float32Array(HDR_LUT_SIZE + 1);
+for (let i = 0; i <= HDR_LUT_SIZE; i++) {
+  const t = i / HDR_LUT_SIZE;
+  HDR_SHADOW_POW_LUT[i] = Math.pow(t, 0.45);
+  HDR_HIGHLIGHT_POW_LUT[i] = Math.pow(t + 0.02, 0.42);
+  HDR_EDGE_SIN_LUT[i] = Math.sin(t * Math.PI);
+}
+
+/**
+ * Extract Rec. 709 normalized luminance and compute its edge-preserving guided-filter base layer.
+ */
+export function computeHdrLuminanceBase(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number
+): HdrLuminanceBase {
+  const n = Math.max(0, width * height);
+  const lum = new Float32Array(n);
+  if (n === 0 || data.length < n * 4) {
+    return { width, height, lum, base: new Float32Array(n) };
+  }
+  const inv255 = 1 / 255;
+  for (let p = 0, i = 0; p < n; p++, i += 4) {
+    lum[p] = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) * inv255;
+  }
+  const radius = Math.max(2, Math.min(64, Math.round(Math.min(width, height) * 0.045)));
+  const base = guidedFilterFloat(lum, width, height, radius, 0.03);
+  return { width, height, lum, base };
+}
+
+/**
  * Halo-free edge-preserving single-image HDR local tone mapping + Shadows / Highlights pass.
  * Mutates `data` in place; no-op when all three values are 0.
  *
@@ -693,7 +738,8 @@ export function applyHdrToneMapToRgba(
   height: number,
   hdr: number,
   shadows: number,
-  highlights: number
+  highlights: number,
+  precomputedBase?: HdrLuminanceBase | null
 ): void {
   if (width <= 0 || height <= 0) return;
   const hdrAmt = clamp(hdr, 0, 100) / 100;
@@ -704,21 +750,22 @@ export function applyHdrToneMapToRgba(
   const n = width * height;
   if (data.length < n * 4) return;
 
-  // Step 1: Extract Rec. 709 normalized luminance in [0, 1]
-  const lum = new Float32Array(n);
-  for (let p = 0, i = 0; p < n; p++, i += 4) {
-    lum[p] = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
-  }
-
-  // Step 2: Edge-preserving guided filter splits luminance into regional illumination base + fine detail
-  const radius = Math.max(2, Math.min(64, Math.round(Math.min(width, height) * 0.045)));
-  const base = guidedFilterFloat(lum, width, height, radius, 0.03);
+  // Reuse cached luminance + guided-filter base when dimensions match
+  const { lum, base } =
+    precomputedBase &&
+    precomputedBase.width === width &&
+    precomputedBase.height === height &&
+    precomputedBase.lum.length === n &&
+    precomputedBase.base.length === n
+      ? precomputedBase
+      : computeHdrLuminanceBase(data, width, height);
 
   // Combine explicit shadow/highlight controls with gentle automatic dynamic-range recovery from HDR
   const effShadow = clamp(shadAmt + hdrAmt * 0.45, -1, 1.35);
   const effHighlight = clamp(highAmt - hdrAmt * 0.4, -1.35, 1);
   const detailBoost = 1 + hdrAmt * 1.45;
   const vibranceBoost = hdrAmt * 0.18;
+  const inv255 = 1 / 255;
 
   for (let p = 0, i = 0; p < n; p++, i += 4) {
     const L = lum[p];
@@ -734,14 +781,15 @@ export function applyHdrToneMapToRgba(
 
     let deltaShadow = 0;
     if (effShadow > 0) {
-      deltaShadow = effShadow * 0.55 * wShadow * Math.pow(B, 0.45);
+      deltaShadow = effShadow * 0.55 * wShadow * HDR_SHADOW_POW_LUT[(B * HDR_LUT_SIZE + 0.5) | 0];
     } else if (effShadow < 0) {
       deltaShadow = effShadow * 0.55 * wShadow * B;
     }
 
     let deltaHighlight = 0;
     if (effHighlight < 0) {
-      deltaHighlight = effHighlight * 0.55 * wHighlight * Math.pow(oneMinusB + 0.02, 0.42);
+      deltaHighlight =
+        effHighlight * 0.55 * wHighlight * HDR_HIGHLIGHT_POW_LUT[(oneMinusB * HDR_LUT_SIZE + 0.5) | 0];
     } else if (effHighlight > 0) {
       deltaHighlight = effHighlight * 0.55 * wHighlight * oneMinusB;
     }
@@ -749,14 +797,14 @@ export function applyHdrToneMapToRgba(
     const mappedBase = clamp(B + deltaShadow + deltaHighlight, 0, 1);
 
     // Boost local micro-detail with soft rolloff near black/white to avoid clipping or shadow noise
-    const edgeGuard = 0.35 + 0.65 * Math.sin(mappedBase * Math.PI);
+    const edgeGuard = 0.35 + 0.65 * HDR_EDGE_SIN_LUT[(mappedBase * HDR_LUT_SIZE + 0.5) | 0];
     const effectiveDetailGain = 1 + (detailBoost - 1) * edgeGuard;
     const targetL = clamp(mappedBase + D * effectiveDetailGain, 0, 1);
 
     // Reconstruct hue-preserving RGB with gentle saturation guard on large luminance lifts
-    const r = data[i] / 255;
-    const g = data[i + 1] / 255;
-    const b = data[i + 2] / 255;
+    const r = data[i] * inv255;
+    const g = data[i + 1] * inv255;
+    const b = data[i + 2] * inv255;
     const ratio = targetL / L;
     const deltaL = targetL - L;
     const scaleMix = ratio > 1.8 ? 0.72 : 0.88;
@@ -767,8 +815,8 @@ export function applyHdrToneMapToRgba(
 
     // Subtle vibrance compensation for HDR tone-compression (protects already-vivid pixels)
     if (vibranceBoost > 0) {
-      const cMax = Math.max(nr, ng, nb);
-      const cMin = Math.min(nr, ng, nb);
+      const cMax = nr > ng ? (nr > nb ? nr : nb) : ng > nb ? ng : nb;
+      const cMin = nr < ng ? (nr < nb ? nr : nb) : ng < nb ? ng : nb;
       const sat = cMax > 1e-4 ? (cMax - cMin) / cMax : 0;
       const vib = 1 + vibranceBoost * (1 - sat * 0.65);
       const nl = 0.2126 * nr + 0.7152 * ng + 0.0722 * nb;
@@ -777,9 +825,9 @@ export function applyHdrToneMapToRgba(
       nb = nl + (nb - nl) * vib;
     }
 
-    data[i] = nr <= 0 ? 0 : nr >= 1 ? 255 : Math.round(nr * 255);
-    data[i + 1] = ng <= 0 ? 0 : ng >= 1 ? 255 : Math.round(ng * 255);
-    data[i + 2] = nb <= 0 ? 0 : nb >= 1 ? 255 : Math.round(nb * 255);
+    data[i] = nr <= 0 ? 0 : nr >= 1 ? 255 : (nr * 255 + 0.5) | 0;
+    data[i + 1] = ng <= 0 ? 0 : ng >= 1 ? 255 : (ng * 255 + 0.5) | 0;
+    data[i + 2] = nb <= 0 ? 0 : nb >= 1 ? 255 : (nb * 255 + 0.5) | 0;
   }
 }
 
