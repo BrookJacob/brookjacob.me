@@ -18,6 +18,7 @@ import type {
   RgbDotMatrixWorkerRequest,
   RgbDotMatrixWorkerResponse,
 } from '../workers/rgbDotMatrix.worker';
+import { useHiddenTabTrim } from './useHiddenTabTrim';
 
 export interface UseRgbDotMatrixWorkerParams {
   sourceCanvasRef: RefObject<HTMLCanvasElement | null>;
@@ -199,6 +200,20 @@ export const useRgbDotMatrixWorker = ({
       workerRef.current = null;
     };
   }, []);
+
+  useHiddenTabTrim(() => {
+    if (
+      workerRef.current &&
+      !previewBusyRef.current &&
+      !spectralBusyRef.current &&
+      pendingExportsRef.current.size === 0 &&
+      pendingSpectralRef.current.size === 0
+    ) {
+      syncedImageKeyRef.current = '';
+      syncedSpectralGeomIdRef.current = -1;
+      workerRef.current.postMessage({ type: 'trim-cache' } satisfies RgbDotMatrixWorkerRequest);
+    }
+  });
 
   // Stable serialized key covering nested `angles` object cleanly
   const paramsKey = JSON.stringify(geometryParams);

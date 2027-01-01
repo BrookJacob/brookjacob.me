@@ -64,6 +64,9 @@ export type PastelWorkerRequest =
       paperHex: string;
       width?: number;
       distort?: boolean;
+    }
+  | {
+      type: 'trim-cache';
     };
 
 export type PastelWorkerResponse =
@@ -184,6 +187,20 @@ function scaleParamsForProxy(
 self.onmessage = async (event: MessageEvent<PastelWorkerRequest>) => {
   const msg = event.data;
   const workerSelf = self as unknown as Worker;
+
+  if (msg.type === 'trim-cache') {
+    cachedImageVersion = -1;
+    cachedWidth = 0;
+    cachedHeight = 0;
+    cachedPixels = null;
+    cachedProxyKey = '';
+    cachedProxyWidth = 0;
+    cachedProxyHeight = 0;
+    cachedProxyPixels = null;
+    fullCache = {};
+    proxyCache = {};
+    return;
+  }
 
   if (msg.type === 'export-reduction-bundle') {
     try {

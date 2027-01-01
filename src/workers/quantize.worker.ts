@@ -35,6 +35,9 @@ export type QuantizeWorkerRequest =
       shapeSmoothing: number;
       minIslandArea: number;
       protectDarkestInk: boolean;
+    }
+  | {
+      type: 'trim-cache';
     };
 
 export type QuantizeWorkerResponse =
@@ -79,6 +82,19 @@ const collectUniqueTransfers = (arrays: Uint8Array[]): Transferable[] => {
 
 workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
   const msg = event.data;
+
+  if (msg.type === 'trim-cache') {
+    cachedPixelsImageVersion = -1;
+    cachedRawPixels = null;
+    cachedRawWidth = 0;
+    cachedRawHeight = 0;
+    cachedBaseImageVersion = -1;
+    cachedBaseLab = null;
+    cachedFilterKey = '';
+    cachedFilteredLab = null;
+    cachedFilteredPixels = null;
+    return;
+  }
 
   if (msg.type === 'quantize') {
     const numPixels = msg.width * msg.height;

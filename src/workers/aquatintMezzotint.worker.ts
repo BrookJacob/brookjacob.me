@@ -24,6 +24,9 @@ export type AquatintWorkerRequest =
       type: 'render-preview';
       requestId: number;
       options: IntaglioRenderOptions;
+    }
+  | {
+      type: 'trim-cache';
     };
 
 export interface AquatintProgressFrame {
@@ -109,6 +112,21 @@ function downsampleRgba(
 self.onmessage = (event: MessageEvent<AquatintWorkerRequest>) => {
   const msg = event.data;
   const workerSelf = self as unknown as Worker;
+
+  if (msg.type === 'trim-cache') {
+    // Release heavy source/stage scratch caches while keeping cachedFullResult for instant proof tweaks
+    cachedImageVersion = -1;
+    cachedWidth = 0;
+    cachedHeight = 0;
+    cachedPixels = null;
+    cachedProxyKey = '';
+    cachedProxyWidth = 0;
+    cachedProxyHeight = 0;
+    cachedProxyPixels = null;
+    fullCache = {};
+    proxyCache = {};
+    return;
+  }
 
   if (msg.type === 'render-preview') {
     try {

@@ -30,6 +30,9 @@ export type EngravingWorkerRequest =
         mirrored: boolean;
         physicalWidthMm: number;
       };
+    }
+  | {
+      type: 'trim-cache';
     };
 
 export interface EngravingProgressFrame {
@@ -112,6 +115,23 @@ function downsampleRgba(
 self.onmessage = (event: MessageEvent<EngravingWorkerRequest>) => {
   const msg = event.data;
   const workerSelf = self as unknown as Worker;
+
+  if (msg.type === 'trim-cache') {
+    // Release source pixels & heavy intermediate buffers while retaining vectors/inkMask for SVG export
+    cachedImageVersion = -1;
+    cachedPixels = null;
+    cachedProxyKey = '';
+    cachedProxyWidth = 0;
+    cachedProxyHeight = 0;
+    cachedProxyPixels = null;
+    proxyCache = {};
+    fullCache = {
+      polylines: fullCache.polylines,
+      stipples: fullCache.stipples,
+      inkMask: fullCache.inkMask,
+    };
+    return;
+  }
 
   if (msg.type === 'export-svg') {
     try {

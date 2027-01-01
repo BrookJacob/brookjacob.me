@@ -46,6 +46,9 @@ export type RgbDotMatrixWorkerRequest =
       inkThickness: number;
       alphaEnabled: boolean;
       opacityPercent: number;
+    }
+  | {
+      type: 'trim-cache';
     };
 
 export type RgbDotMatrixWorkerResponse =
@@ -88,6 +91,21 @@ let cachedSpectralMasks: Uint8Array[] = [];
 
 workerScope.onmessage = (event: MessageEvent<RgbDotMatrixWorkerRequest>) => {
   const msg = event.data;
+
+  if (msg.type === 'trim-cache') {
+    cachedImageVersion = -1;
+    cachedWidth = 0;
+    cachedHeight = 0;
+    cachedPixels = null;
+    cachedIntegral = null;
+    reusableOffscreen = null;
+    cachedSpectralGeomId = -1;
+    cachedSpectralWidth = 0;
+    cachedSpectralHeight = 0;
+    cachedSpectralChannels = [];
+    cachedSpectralMasks = [];
+    return;
+  }
 
   if (msg.type === 'composite-spectral') {
     if (typeof OffscreenCanvas === 'undefined') {

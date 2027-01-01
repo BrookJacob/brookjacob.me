@@ -55,6 +55,7 @@ import type {
   QuantizeWorkerRequest,
   QuantizeWorkerResponse,
 } from '../workers/quantize.worker';
+import { useHiddenTabTrim } from './useHiddenTabTrim';
 
 export interface UseQuantizationWorkerParams {
   originalCanvasRef: RefObject<HTMLCanvasElement>;
@@ -428,6 +429,8 @@ export const useQuantizationWorker = ({
   >(undefined);
   const [smoothingStats, setSmoothingStats] = useState<SmoothingStats | null>(null);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const isProcessingRef = useRef<boolean>(false);
+  isProcessingRef.current = isProcessing;
   const [hasOutput, setHasOutput] = useState<boolean>(false);
   const [revision, setRevision] = useState<number>(0);
   const [outputPaintVersion, setOutputPaintVersion] = useState<number>(0);
@@ -942,6 +945,15 @@ export const useQuantizationWorker = ({
       workerRef.current = null;
     };
   }, [applyQuantizeResult, reconcileInksAndEdits, renderPassOutput, setCurrentStep]);
+
+  useHiddenTabTrim(() => {
+    syncBaseLabRef.current = null;
+    syncFilteredRef.current = null;
+    if (workerRef.current && !isProcessingRef.current) {
+      syncedWorkerImageKeyRef.current = '';
+      workerRef.current.postMessage({ type: 'trim-cache' } satisfies QuantizeWorkerRequest);
+    }
+  });
 
   // Heavy Tier dispatch: Stage A pre-filter + K-Means + assignment
   const dispatchQuantize = () => {
