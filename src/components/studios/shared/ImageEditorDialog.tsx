@@ -33,6 +33,7 @@ import {
   MAX_STRAIGHTEN_DEG,
   applyHdrToneMapToRgba,
   applyToneAdjustmentsToRgba,
+  computeHdrLuminanceBase,
   fitCropToAspectRatio,
   flipTransforms,
   getOrientedDimensions,
@@ -46,6 +47,7 @@ import {
   rotateTransforms90,
   type AspectRatioPresetId,
   type CropHandle,
+  type HdrLuminanceBase,
   type ImageTransforms,
   type NormalizedCropRect,
 } from '../../../lib/imageTransforms';
@@ -180,6 +182,7 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
     height: number;
     baseData: Uint8ClampedArray;
     scratch: ImageData;
+    hdrBase: HdrLuminanceBase | null;
   } | null>(null);
   const previewRafRef = useRef<number | null>(null);
 
@@ -283,6 +286,7 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
           height: dims.height,
           baseData: new Uint8ClampedArray(captured.data),
           scratch: captured,
+          hdrBase: null,
         };
         geomCacheRef.current = cache;
       }
@@ -293,13 +297,17 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
       cache.scratch.data.set(cache.baseData);
       if (hasToneAdjustments(previewTransforms)) {
         if (hasHdrAdjustments(previewTransforms)) {
+          if (!cache.hdrBase) {
+            cache.hdrBase = computeHdrLuminanceBase(cache.baseData, cache.width, cache.height);
+          }
           applyHdrToneMapToRgba(
             cache.scratch.data,
             cache.width,
             cache.height,
             previewTransforms.hdr,
             previewTransforms.shadows,
-            previewTransforms.highlights
+            previewTransforms.highlights,
+            cache.hdrBase
           );
         }
         applyToneAdjustmentsToRgba(
