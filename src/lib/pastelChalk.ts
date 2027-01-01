@@ -481,10 +481,14 @@ export interface PastelChalkParams {
   errorFocus?: number;
   /** Line & Mass: density & weight of tip-drawn contour/crease lines (0..1). */
   contourLineStrength?: number;
-  /** Line & Mass: stick-tip width multiplier for constructive contour lines (0.3..1.4). */
+  /** Line & Mass: stick-tip width multiplier for constructive contour lines (0.4..1.6). */
   contourLineWidth?: number;
   /** Planar Regions: optional crisp stick-tip outline along shape perimeters (0..1, default 0). */
   planarOutlineStrength?: number;
+  /** Stick-scale detail simplification (0..1, default 0.55): smooths fine foliage/skyline intricacy into bold pastel masses before shaping. */
+  formSimplification?: number;
+  /** Non-uniform mark variety & detail-fill accents (0..1, default 0.35): mixes broad sweeps, tapered flicks, and short corner-tip dabs to fill in detail organically. */
+  markVariation?: number;
 }
 
 export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
@@ -526,8 +530,10 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   facetAngleSpreadDeg: 45,
   errorFocus: 0.68,
   contourLineStrength: 0.72,
-  contourLineWidth: 0.55,
+  contourLineWidth: 0.75,
   planarOutlineStrength: 0,
+  formSimplification: 0.55,
+  markVariation: 0.35,
 };
 
 export interface PhysicalStrokeMetrics {
@@ -2431,10 +2437,40 @@ interface FormRegionSegmentation {
   isBorder: Uint8Array;
 }
 
+/** 2-pass box-blurred RGB guide image used to simplify sub-stick photographic intricacy (leaves, twigs, wires) into bold pastel masses. */
+function buildSmoothedGuideRgb(
+  rgb: Float32Array,
+  width: number,
+  height: number,
+  radius: number
+): Float32Array {
+  const r = Math.max(0, Math.round(radius));
+  if (r <= 0) return rgb;
+  const n = width * height;
+  const chR = new Float32Array(n);
+  const chG = new Float32Array(n);
+  const chB = new Float32Array(n);
+  for (let p = 0, j = 0; p < n; p++, j += 3) {
+    chR[p] = rgb[j];
+    chG[p] = rgb[j + 1];
+    chB[p] = rgb[j + 2];
+  }
+  const bR = r >= 2 ? boxBlurFloat(boxBlurFloat(chR, width, height, r), width, height, r) : boxBlurFloat(chR, width, height, r);
+  const bG = r >= 2 ? boxBlurFloat(boxBlurFloat(chG, width, height, r), width, height, r) : boxBlurFloat(chG, width, height, r);
+  const bB = r >= 2 ? boxBlurFloat(boxBlurFloat(chB, width, height, r), width, height, r) : boxBlurFloat(chB, width, height, r);
+  const out = new Float32Array(n * 3);
+  for (let p = 0, j = 0; p < n; p++, j += 3) {
+    out[j] = bR[p];
+    out[j + 1] = bG[p];
+    out[j + 2] = bB[p];
+  }
+  return out;
+}
+
 /**
  * Segment the artwork into either organic edge-hugging color regions (`planar-regions`, SLIC +
- * adjacent color merging) or angular polygonal value planes (`sculpted-facets`, staggered
- * Voronoi with tonal plane bias). Runs in O(n) via local 2S×2S search windows.
+ * adjacent color merging + morphological shape smoothing) or angular polygonal value planes
+ * (`sculpted-facets`, staggered Voronoi with tonal plane bias). Runs in O(n) via local 2S×2S search windows.
  */
 function buildFormRegionSegmentation(
   tunedRgb: Float32Array,
@@ -2449,17 +2485,24 @@ function buildFormRegionSegmentation(
   regionScale: number,
   edgeLockStrength: number,
   facetAngleSpreadDeg: number,
-  seed: number
+  seed: number,
+  baseWidthPx = 8,
+  formSimplification = 0.55
 ): FormRegionSegmentation {
   const n = width * height;
   const minDim = Math.max(8, Math.min(width, height));
   const scale = clamp(regionScale, 0.25, 2.5);
   const edgeLock = clamp(edgeLockStrength, 0, 1);
   const spreadDeg = clamp(facetAngleSpreadDeg, 0, 90);
+  const simp = clamp(formSimplification, 0, 1);
+
+  // Pre-smooth RGB at stick scale before clustering so intricate leaves/twigs simplify into bold pastel masses
+  const preBlurR = simp > 0.02 ? clamp(Math.round(baseWidthPx * (0.12 + simp * 0.36)), 1, 14) : 0;
+  const segRgb = preBlurR > 0 ? buildSmoothedGuideRgb(tunedRgb, width, height, preBlurR) : tunedRgb;
 
   const isFacet = mode === 'sculpted-facets';
-  const baseFrac = isFacet ? 0.105 : 0.085;
-  const S = clamp(Math.round(minDim * baseFrac * scale), isFacet ? 6 : 5, 136);
+  const baseFrac = isFacet ? 0.105 : 0.088;
+  const S = clamp(Math.round(minDim * baseFrac * scale * (0.9 + simp * 0.35)), isFacet ? 6 : 5, 148);
   const cols = Math.max(2, Math.ceil(width / S));
   const rows = Math.max(2, Math.ceil(height / S));
   const initK = cols * rows;
@@ -2505,9 +2548,9 @@ function buildFormRegionSegmentation(
       cx[k] = sx;
       cy[k] = sy;
       const j = (sy * width + sx) * 3;
-      cR[k] = tunedRgb[j];
-      cG[k] = tunedRgb[j + 1];
-      cB[k] = tunedRgb[j + 2];
+      cR[k] = segRgb[j];
+      cG[k] = segRgb[j + 1];
+      cB[k] = segRgb[j + 2];
       cL[k] = 0.2126 * cR[k] + 0.7152 * cG[k] + 0.0722 * cB[k];
     }
   }
@@ -2525,8 +2568,8 @@ function buildFormRegionSegmentation(
   const searchR = Math.ceil(S * (isFacet ? 1.55 : 1.35));
   const invS2 = 1 / Math.max(1, S * S);
   // Planar: color-dominant SLIC; Facets: spatial Voronoi with moderate tonal-plane alignment
-  const planarSpatialW = (12 + (1 - edgeLock) * 38) * (12 + (1 - edgeLock) * 38) * invS2;
-  const facetTonalW = (0.04 + 0.24 * edgeLock) * (S / 16) * (S / 16);
+  const planarSpatialW = (14 + (1 - edgeLock) * 38 + simp * 18) * (14 + (1 - edgeLock) * 38 + simp * 18) * invS2;
+  const facetTonalW = (0.04 + 0.22 * edgeLock * (1 - simp * 0.4)) * (S / 16) * (S / 16);
 
   for (let iter = 0; iter < iters; iter++) {
     dists.fill(Infinity);
@@ -2553,14 +2596,14 @@ function buildFormRegionSegmentation(
           let d: number;
           if (isFacet) {
             const j = p * 3;
-            const lum = 0.2126 * tunedRgb[j] + 0.7152 * tunedRgb[j + 1] + 0.0722 * tunedRgb[j + 2];
+            const lum = 0.2126 * segRgb[j] + 0.7152 * segRgb[j + 1] + 0.0722 * segRgb[j + 2];
             const dl = lum - kl;
             d = dSp + dl * dl * facetTonalW;
           } else {
             const j = p * 3;
-            const dr = tunedRgb[j] - kr;
-            const dg = tunedRgb[j + 1] - kg;
-            const db = tunedRgb[j + 2] - kb;
+            const dr = segRgb[j] - kr;
+            const dg = segRgb[j + 1] - kg;
+            const db = segRgb[j + 2] - kb;
             d = dr * dr + dg * dg + db * db + dSp * planarSpatialW;
           }
           if (d < dists[p]) {
@@ -2586,9 +2629,9 @@ function buildFormRegionSegmentation(
           const j = p * 3;
           sumX[k] += x;
           sumY[k] += y;
-          sumR[k] += tunedRgb[j];
-          sumG[k] += tunedRgb[j + 1];
-          sumB[k] += tunedRgb[j + 2];
+          sumR[k] += segRgb[j];
+          sumG[k] += segRgb[j + 1];
+          sumB[k] += segRgb[j + 2];
           counts[k]++;
         }
       }
@@ -2612,16 +2655,16 @@ function buildFormRegionSegmentation(
     }
   }
 
-  // Recompute final cluster means
+  // Recompute final cluster means from smoothed guide RGB
   sumR.fill(0);
   sumG.fill(0);
   sumB.fill(0);
   counts.fill(0);
   for (let p = 0, j = 0; p < n; p++, j += 3) {
     const k = labels[p];
-    sumR[k] += tunedRgb[j];
-    sumG[k] += tunedRgb[j + 1];
-    sumB[k] += tunedRgb[j + 2];
+    sumR[k] += segRgb[j];
+    sumG[k] += segRgb[j + 1];
+    sumB[k] += segRgb[j + 2];
     counts[k]++;
   }
   for (let k = 0; k < initK; k++) {
@@ -2633,7 +2676,7 @@ function buildFormRegionSegmentation(
     }
   }
 
-  // Planar Regions: merge adjacent superpixels with similar mean color into bold organic shapes
+  // Planar Regions: merge adjacent superpixels with similar color & absorb tiny leaf/skyline slivers
   if (!isFacet) {
     const parent = new Int32Array(initK);
     for (let k = 0; k < initK; k++) parent[k] = k;
@@ -2648,16 +2691,19 @@ function buildFormRegionSegmentation(
       }
       return r;
     };
-    const mergeThresh = 18 + (1 - edgeLock) * 34;
+    const mergeThresh = 16 + (1 - edgeLock) * 26;
     const mergeThresh2 = mergeThresh * mergeThresh * 3;
-    const tryMerge = (a: number, b: number) => {
+    const minArea = Math.round(baseWidthPx * baseWidthPx * (0.28 + simp * 0.85));
+    const tryMerge = (a: number, b: number, forceSmall = false) => {
       const ra = find(a);
       const rb = find(b);
       if (ra === rb) return;
       const dr = cR[ra] - cR[rb];
       const dg = cG[ra] - cG[rb];
       const db = cB[ra] - cB[rb];
-      if (dr * dr + dg * dg + db * db <= mergeThresh2) {
+      const d2 = dr * dr + dg * dg + db * db;
+      const isTiny = forceSmall && (counts[ra] < minArea || counts[rb] < minArea);
+      if (d2 <= mergeThresh2 || (isTiny && d2 <= mergeThresh2 * 1.45)) {
         const total = counts[ra] + counts[rb];
         if (total > 0) {
           cR[ra] = (cR[ra] * counts[ra] + cR[rb] * counts[rb]) / total;
@@ -2674,31 +2720,77 @@ function buildFormRegionSegmentation(
       for (let x = 0; x < width; x++) {
         const p = row + x;
         const a = labels[p];
-        if (x + 1 < width && labels[p + 1] !== a) tryMerge(a, labels[p + 1]);
-        if (y + 1 < height && labels[p + width] !== a) tryMerge(a, labels[p + width]);
+        if (x + 1 < width && labels[p + 1] !== a) tryMerge(a, labels[p + 1], false);
+        if (y + 1 < height && labels[p + width] !== a) tryMerge(a, labels[p + width], false);
+      }
+    }
+    if (simp > 0.05) {
+      for (let y = 0; y < height; y++) {
+        const row = y * width;
+        for (let x = 0; x < width; x++) {
+          const p = row + x;
+          const a = labels[p];
+          if (x + 1 < width && labels[p + 1] !== a) tryMerge(a, labels[p + 1], true);
+          if (y + 1 < height && labels[p + width] !== a) tryMerge(a, labels[p + width], true);
+        }
       }
     }
     for (let p = 0; p < n; p++) {
       labels[p] = find(labels[p]);
     }
 
-    // 1-pass 4-neighbor majority cleanup for single-pixel salt-and-pepper specks
-    const cleaned = new Int32Array(labels);
-    for (let y = 1; y < height - 1; y++) {
-      const row = y * width;
-      for (let x = 1; x < width - 1; x++) {
-        const p = row + x;
-        const cur = labels[p];
-        const l = labels[p - 1];
-        const r = labels[p + 1];
-        const u = labels[p - width];
-        const d = labels[p + width];
-        if (l !== cur && r !== cur && u !== cur && d !== cur) {
-          cleaned[p] = l === r || l === u || l === d ? l : u === d ? u : r;
+    // Morphological radial majority smoothing: removes lacy twig cutouts & tiny sky pinholes inside trees
+    const smoothPasses = simp > 0.2 ? 2 : 1;
+    const rad = clamp(Math.round(1 + simp * Math.min(4, baseWidthPx * 0.28)), 1, 5);
+    const scratch = new Int32Array(n);
+    const candIds = new Int32Array(9);
+    const candCnt = new Uint8Array(9);
+    for (let sp = 0; sp < smoothPasses; sp++) {
+      scratch.set(labels);
+      for (let y = rad; y < height - rad; y++) {
+        const row = y * width;
+        for (let x = rad; x < width - rad; x++) {
+          const p = row + x;
+          const cur = labels[p];
+          // Fast skip interior pixels whose cardinal + diagonal neighbors all match
+          const n1 = labels[p - rad];
+          const n2 = labels[p + rad];
+          const n3 = labels[p - rad * width];
+          const n4 = labels[p + rad * width];
+          if (n1 === cur && n2 === cur && n3 === cur && n4 === cur) continue;
+          const rDiag = Math.max(1, (rad * 7) >> 3);
+          const n5 = labels[(y - rDiag) * width + (x - rDiag)];
+          const n6 = labels[(y - rDiag) * width + (x + rDiag)];
+          const n7 = labels[(y + rDiag) * width + (x - rDiag)];
+          const n8 = labels[(y + rDiag) * width + (x + rDiag)];
+          candIds[0] = cur;
+          candIds[1] = n1;
+          candIds[2] = n2;
+          candIds[3] = n3;
+          candIds[4] = n4;
+          candIds[5] = n5;
+          candIds[6] = n6;
+          candIds[7] = n7;
+          candIds[8] = n8;
+          let bestId = cur;
+          let bestVotes = 0;
+          for (let i = 0; i < 9; i++) {
+            const id = candIds[i];
+            let v = 0;
+            for (let j = 0; j < 9; j++) {
+              if (candIds[j] === id) v++;
+            }
+            candCnt[i] = v;
+            if (v > bestVotes) {
+              bestVotes = v;
+              bestId = id;
+            }
+          }
+          if (bestVotes >= 5) scratch[p] = bestId;
         }
       }
+      labels.set(scratch);
     }
-    labels.set(cleaned);
   }
 
   // Compact active region IDs to 0..numRegions-1
@@ -3492,15 +3584,33 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     1
   );
   const contourLineWidth = clamp(
-    params.contourLineWidth ?? DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.55,
-    0.3,
-    1.4
+    params.contourLineWidth ?? DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.75,
+    0.4,
+    1.6
   );
   const planarOutlineStrength = clamp(
     params.planarOutlineStrength ?? DEFAULT_PASTEL_PARAMS.planarOutlineStrength ?? 0,
     0,
     1
   );
+  const formSimplification = clamp(
+    params.formSimplification ?? DEFAULT_PASTEL_PARAMS.formSimplification ?? 0.55,
+    0,
+    1
+  );
+  const markVariation = clamp(
+    params.markVariation ?? DEFAULT_PASTEL_PARAMS.markVariation ?? 0.35,
+    0,
+    1
+  );
+
+  // Stick-scale smoothed guide RGB prevents bilateral clipping & ribbon stopping from stenciling 1px twigs/leaves/skyline wires
+  const guideBlurR =
+    formMode !== 'classic-scatter' && formSimplification > 0.02
+      ? clamp(Math.round(baseWidth * (0.14 + formSimplification * 0.65)), 1, 18)
+      : 0;
+  const guideRgb =
+    guideBlurR > 0 ? buildSmoothedGuideRgb(tunedRgb, safeW, safeH, guideBlurR) : tunedRgb;
 
   // Build or reuse region/facet segmentation when needed
   let regionSeg: FormRegionSegmentation | undefined = input.regionSeg;
@@ -3518,7 +3628,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       regionScale,
       edgeLockStrength,
       facetAngleSpreadDeg,
-      params.seed
+      params.seed,
+      baseWidth,
+      formSimplification
     );
   }
 
@@ -3727,16 +3839,18 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         })()
       : null;
 
-  // Macro-smoothed flow field for Curved Ribbons (smooth curves wrapping whole forms instead of micro-noise)
+  // Macro-diffused contour + curl-noise flow field for Curved Ribbons so strokes genuinely curve around forms & sweep across open grounds
   let flowTx = tx;
   let flowTy = ty;
   if (formMode === 'curved-ribbons') {
-    const macroR = clamp(Math.round(Math.min(safeW, safeH) * 0.022), 3, 14);
+    const minDim = Math.max(16, Math.min(safeW, safeH));
+    const macroR = clamp(Math.round(minDim * 0.03), 4, 20);
     const luma = new Float32Array(n);
     for (let p = 0, j = 0; p < n; p++, j += 3) {
       luma[p] = (0.2126 * tunedRgb[j] + 0.7152 * tunedRgb[j + 1] + 0.0722 * tunedRgb[j + 2]) / 255;
     }
-    const sm = boxBlurFloat(luma, safeW, safeH, Math.max(2, Math.round(macroR * 0.5)));
+    // Keep Sobel blur tight (r=2) so gradient energy isn't crushed before 2-pass tensor diffusion
+    const sm = boxBlurFloat(luma, safeW, safeH, 2);
     const mxx = new Float32Array(n);
     const mxy = new Float32Array(n);
     const myy = new Float32Array(n);
@@ -3753,36 +3867,71 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         myy[idx] = gy * gy;
       }
     }
-    const sxx = boxBlurFloat(mxx, safeW, safeH, macroR);
-    const sxy = boxBlurFloat(mxy, safeW, safeH, macroR);
-    const syy = boxBlurFloat(myy, safeW, safeH, macroR);
+    // Two-pass box blur approximates Gaussian diffusion, propagating contour tangents smoothly across shapes
+    const sxx = boxBlurFloat(boxBlurFloat(mxx, safeW, safeH, macroR), safeW, safeH, macroR);
+    const sxy = boxBlurFloat(boxBlurFloat(mxy, safeW, safeH, macroR), safeW, safeH, macroR);
+    const syy = boxBlurFloat(boxBlurFloat(myy, safeW, safeH, macroR), safeW, safeH, macroR);
+
+    // Scale-invariant trace normalization so soft or high-res photos never collapse to straight base angles
+    let traceSum = 0;
+    for (let p = 0; p < n; p++) traceSum += sxx[p] + syy[p];
+    const meanTrace = Math.max(1e-6, traceSum / Math.max(1, n));
+    const invNormTrace = 1 / (meanTrace * 1.4);
+
     const baseRad = ((params.strokeAngleDeg % 180) * Math.PI) / 180;
     const baseCos = Math.cos(baseRad);
     const baseSin = Math.sin(baseRad);
-    const follow = clamp(0.45 + params.contourFollow * 0.55, 0, 1);
+    const follow = clamp(0.35 + params.contourFollow * 0.65, 0, 1);
+
+    // Divergence-free 2D curl-noise field gives sweeping organic curves in open sky/ground regions
+    const curlPeriod = Math.max(28, minDim * (0.34 - ribbonCurvature * 0.14));
+    const curlFreq = 1 / curlPeriod;
+    const eps = 1.5;
+    const psiAt = (x: number, y: number): number =>
+      valueNoise2D(x * curlFreq, y * curlFreq, params.seed + 911) +
+      0.45 * valueNoise2D(x * curlFreq * 2.15, y * curlFreq * 2.15, params.seed + 953);
+
     flowTx = new Float32Array(n);
     flowTy = new Float32Array(n);
-    for (let p = 0; p < n; p++) {
-      const a = sxx[p];
-      const b = sxy[p];
-      const c = syy[p];
-      const trace = a + c;
-      const diff = a - c;
-      const disc = Math.sqrt(diff * diff + 4 * b * b);
-      const coh = trace > 1e-6 ? clamp(disc / trace, 0, 1) : 0;
-      const tanAngle = 0.5 * Math.atan2(2 * b, diff) + Math.PI * 0.5;
-      let cxv = Math.cos(tanAngle);
-      let cyv = Math.sin(tanAngle);
-      if (cxv * baseCos + cyv * baseSin < 0) {
-        cxv = -cxv;
-        cyv = -cyv;
+    for (let y = 0; y < safeH; y++) {
+      const row = y * safeW;
+      for (let x = 0; x < safeW; x++) {
+        const p = row + x;
+        // Organic curl vector perpendicular to potential gradient
+        const dPsiDx = (psiAt(x + eps, y) - psiAt(x - eps, y)) / (2 * eps);
+        const dPsiDy = (psiAt(x, y + eps) - psiAt(x, y - eps)) / (2 * eps);
+        const cLen = Math.hypot(dPsiDy, -dPsiDx);
+        let curlX = cLen > 1e-6 ? dPsiDy / cLen : baseCos;
+        let curlY = cLen > 1e-6 ? -dPsiDx / cLen : baseSin;
+        // Blend base stroke angle with organic curl according to ribbonCurvature
+        const curlBlend = clamp(ribbonCurvature * 0.92, 0, 0.95);
+        let bgX = baseCos * (1 - curlBlend) + curlX * curlBlend;
+        let bgY = baseSin * (1 - curlBlend) + curlY * curlBlend;
+        const bgLen = Math.hypot(bgX, bgY) || 1;
+        bgX /= bgLen;
+        bgY /= bgLen;
+
+        const a = sxx[p];
+        const b = sxy[p];
+        const c = syy[p];
+        const trace = a + c;
+        const diff = a - c;
+        const disc = Math.sqrt(diff * diff + 4 * b * b);
+        const coh = trace > 1e-7 ? clamp(disc / trace, 0, 1) : 0;
+        const tanAngle = 0.5 * Math.atan2(2 * b, diff) + Math.PI * 0.5;
+        let cxv = Math.cos(tanAngle);
+        let cyv = Math.sin(tanAngle);
+        if (cxv * bgX + cyv * bgY < 0) {
+          cxv = -cxv;
+          cyv = -cyv;
+        }
+        const w = follow * smoothstep(0.08, 0.55, coh * Math.min(1, trace * invNormTrace));
+        const fx = bgX * (1 - w) + cxv * w;
+        const fy = bgY * (1 - w) + cyv * w;
+        const len = Math.hypot(fx, fy) || 1;
+        flowTx[p] = fx / len;
+        flowTy[p] = fy / len;
       }
-      const w = follow * smoothstep(0.03, 0.3, coh * Math.min(1, trace * 28));
-      const fx = baseCos * (1 - w) + cxv * w;
-      const fy = baseSin * (1 - w) + cyv * w;
-      const len = Math.hypot(fx, fy) || 1;
-      flowTx[p] = fx / len;
-      flowTy[p] = fy / len;
     }
   }
 
@@ -3793,11 +3942,11 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     (formMode === 'planar-regions' && planarOutlineStrength > 0.02);
   const ribbonToken = needsRibbons ? new Int32Array(n) : null;
   let ribbonTokenId = 1;
-  const MAX_POLY_PTS = 56;
-  const backX = new Float32Array(28);
-  const backY = new Float32Array(28);
-  const fwdX = new Float32Array(28);
-  const fwdY = new Float32Array(28);
+  const MAX_POLY_PTS = 72;
+  const backX = new Float32Array(36);
+  const backY = new Float32Array(36);
+  const fwdX = new Float32Array(36);
+  const fwdY = new Float32Array(36);
   const polyX = new Float32Array(MAX_POLY_PTS);
   const polyY = new Float32Array(MAX_POLY_PTS);
   const polyArc = new Float32Array(MAX_POLY_PTS);
@@ -4042,7 +4191,10 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     loadPerHitScale: number,
     strokeId: number,
     bilateralLock = 0,
-    clipRegionId = -1
+    clipRegionId = -1,
+    taper = 0,
+    breakAmp = 0,
+    minGrip = 0
   ): void => {
     const perpX = -dirY;
     const perpY = dirX;
@@ -4080,10 +4232,10 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     const outRegionBleed = useRegionClip ? Math.pow(1 - edgeLockStrength, 2.5) * 0.35 : 1;
 
     const pCenter = clamp(cy | 0, 0, safeH - 1) * safeW + clamp(cx | 0, 0, safeW - 1);
-    const cR = tunedRgb[pCenter * 3];
-    const cG = tunedRgb[pCenter * 3 + 1];
-    const cB = tunedRgb[pCenter * 3 + 2];
-    const biTol = 8 + (1 - bilateralLock) * 62;
+    const cR = guideRgb[pCenter * 3];
+    const cG = guideRgb[pCenter * 3 + 1];
+    const cB = guideRgb[pCenter * 3 + 2];
+    const biTol = 10 + (1 - bilateralLock) * 62 + formSimplification * 12;
     const biHi = biTol * 1.4;
     const biLo = biTol * 0.45;
     const biFloor = Math.pow(1 - bilateralLock, 2.6);
@@ -4128,10 +4280,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       for (let x = rowX0; x <= rowX1; x++) {
         const dx = x - cx;
         const u = (dx * dirX + uOff) * invHalfLen;
-        const v = (dx * perpX + vOff) * invHalfW;
+        let v = (dx * perpX + vOff) * invHalfW;
         const absU = u < 0 ? -u : u;
+        if (absU > 1.02) continue;
+        if (taper !== 0) {
+          const wScale = clamp(1 + u * taper, 0.34, 1.48);
+          v /= wScale;
+        }
         const absV = v < 0 ? -v : v;
-        if (absU > 1.02 || absV > 1.02) continue;
+        if (absV > 1.02) continue;
 
         const corner = absU > 0.62 ? (absU - 0.62) / 0.38 : 0;
         const tipFade = 1 - corner * corner;
@@ -4139,33 +4296,39 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
 
         const p = row + x;
         let shapeMask = 1;
+        if (breakAmp > 0.01) {
+          const wave =
+            1 +
+            (fastSin(u * 4.2 + phaseA) * 0.32 + fastCos(u * 8.6 + phaseB) * 0.16) * breakAmp;
+          shapeMask *= clamp(wave, 0.42, 1.15);
+        }
         if (useRegionClip && regIds![p] !== clipRegionId) {
           if (outRegionBleed <= 0.015) continue;
-          shapeMask = outRegionBleed;
+          shapeMask *= outRegionBleed;
         }
         if (useBilateral) {
           const j = p * 3;
           const dPix =
-            (Math.abs(tunedRgb[j] - cR) +
-              Math.abs(tunedRgb[j + 1] - cG) +
-              Math.abs(tunedRgb[j + 2] - cB)) *
+            (Math.abs(guideRgb[j] - cR) +
+              Math.abs(guideRgb[j + 1] - cG) +
+              Math.abs(guideRgb[j + 2] - cB)) *
             0.333333;
-          // 2 ray checkpoints (1/3 and 2/3) prevent strokes from jumping over thin dark outlines or text
+          // 2 ray checkpoints (1/3 and 2/3) prevent strokes from jumping over major forms while ignoring sub-stick twigs
           const m1x = (cx + dx * 0.333333) | 0;
           const m1y = (cy + dy * 0.333333) | 0;
           const m1j = (m1y * safeW + m1x) * 3;
           const d1 =
-            (Math.abs(tunedRgb[m1j] - cR) +
-              Math.abs(tunedRgb[m1j + 1] - cG) +
-              Math.abs(tunedRgb[m1j + 2] - cB)) *
+            (Math.abs(guideRgb[m1j] - cR) +
+              Math.abs(guideRgb[m1j + 1] - cG) +
+              Math.abs(guideRgb[m1j + 2] - cB)) *
             0.333333;
           const m2x = (cx + dx * 0.666667) | 0;
           const m2y = (cy + dy * 0.666667) | 0;
           const m2j = (m2y * safeW + m2x) * 3;
           const d2 =
-            (Math.abs(tunedRgb[m2j] - cR) +
-              Math.abs(tunedRgb[m2j + 1] - cG) +
-              Math.abs(tunedRgb[m2j + 2] - cB)) *
+            (Math.abs(guideRgb[m2j] - cR) +
+              Math.abs(guideRgb[m2j + 1] - cG) +
+              Math.abs(guideRgb[m2j + 2] - cB)) *
             0.333333;
           const dEff = dPix > d1 ? (dPix > d2 ? dPix : d2) : d1 > d2 ? d1 : d2;
           const m = smoothstep(biHi, biLo, dEff);
@@ -4197,7 +4360,8 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           strokeErrGVal,
           strokeErrBVal,
           strokePressure,
-          loadPerHitScale
+          loadPerHitScale,
+          minGrip
         );
       }
     }
@@ -4229,7 +4393,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     ridgeField?: Float32Array,
     ridgeMinGrad = 0,
     minGrip = 0,
-    ribbonSculpt = 1.0
+    ribbonSculpt = 1.0,
+    taper = 0,
+    breakAmp = 0
   ): void => {
     if (!ribbonToken) {
       stampPastelStroke(
@@ -4258,16 +4424,16 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
     }
 
     const safeHalfW = Math.max(0.75, halfW);
-    const targetHalfLen = Math.max(3, halfLen * (1.45 + curvature * 2.0));
-    const ds = Math.max(1.5, Math.min(safeHalfW * 0.85, targetHalfLen * 0.16));
-    const maxSteps = Math.min(26, Math.max(3, Math.ceil(targetHalfLen / ds)));
+    const targetHalfLen = Math.max(4, halfLen * (1.65 + curvature * 2.5));
+    const ds = Math.max(1.5, Math.min(safeHalfW * 0.85, targetHalfLen * 0.14));
+    const maxSteps = Math.min(34, Math.max(4, Math.ceil(targetHalfLen / ds)));
 
     const pSeed = clamp(cy | 0, 0, safeH - 1) * safeW + clamp(cx | 0, 0, safeW - 1);
-    const cR = tunedRgb[pSeed * 3];
-    const cG = tunedRgb[pSeed * 3 + 1];
-    const cB = tunedRgb[pSeed * 3 + 2];
-    const stopTol = 16 + (1 - edgeStopStrength) * 95;
-    const turnBlend = 0.32 + curvature * 0.68;
+    const cR = guideRgb[pSeed * 3];
+    const cG = guideRgb[pSeed * 3 + 1];
+    const cB = guideRgb[pSeed * 3 + 2];
+    const stopTol = 20 + (1 - edgeStopStrength) * 95 + formSimplification * 14;
+    const turnBlend = 0.52 + curvature * 0.48;
 
     let backCount = 0;
     let fwdCount = 0;
@@ -4320,9 +4486,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         } else if (edgeStopStrength > 0.02) {
           const nj = np * 3;
           const dRgb =
-            (Math.abs(tunedRgb[nj] - cR) +
-              Math.abs(tunedRgb[nj + 1] - cG) +
-              Math.abs(tunedRgb[nj + 2] - cB)) *
+            (Math.abs(guideRgb[nj] - cR) +
+              Math.abs(guideRgb[nj + 1] - cG) +
+              Math.abs(guideRgb[nj + 2] - cB)) *
             0.333333;
           if (dRgb > stopTol) break;
         }
@@ -4474,35 +4640,45 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           }
 
           const dist = Math.sqrt(bestD2);
-          const absV = dist * invHalfW;
+          const u = bestArc * invTotalLen * 2 - 1;
+          const absU = u < 0 ? -u : u;
+          let absV = dist * invHalfW;
+          if (taper !== 0) {
+            const wScale = clamp(1 + u * taper, 0.38, 1.45);
+            absV /= wScale;
+          }
           if (absV > 1.02) continue;
           ribbonToken[p] = tok;
 
-          const u = bestArc * invTotalLen * 2 - 1;
-          const absU = u < 0 ? -u : u;
-          const v = (bestSignedV < 0 ? -dist : dist) * invHalfW;
+          const v = bestSignedV < 0 ? -absV : absV;
 
           const corner = absU > 0.78 ? (absU - 0.78) / 0.22 : 0;
           const tipFade = 1 - corner * corner;
           if (tipFade <= 0.01) continue;
 
           let shapeMask = 1;
+          if (breakAmp > 0.01) {
+            const wave =
+              1 +
+              (fastSin(u * 4.5 + phaseA) * 0.3 + fastCos(u * 9.0 + phaseB) * 0.15) * breakAmp;
+            shapeMask *= clamp(wave, 0.45, 1.15);
+          }
           if (sideLock > 0.02) {
             const j = p * 3;
             const dPix =
-              (Math.abs(tunedRgb[j] - cR) +
-                Math.abs(tunedRgb[j + 1] - cG) +
-                Math.abs(tunedRgb[j + 2] - cB)) *
+              (Math.abs(guideRgb[j] - cR) +
+                Math.abs(guideRgb[j + 1] - cG) +
+                Math.abs(guideRgb[j + 2] - cB)) *
               0.333333;
             const m = smoothstep(sideHi, sideLo, dPix);
-            shapeMask = sideFloor + (1 - sideFloor) * m;
+            shapeMask *= sideFloor + (1 - sideFloor) * m;
             if (shapeMask <= 0.02) continue;
           }
 
-          // Expressive sculptural ribbon edge profile: crisp outer band so sweeping curves read unmistakably
-          const edgeFade = smoothstep(1.02, isOil ? 0.76 : isNeocolor ? 0.7 : 0.62, absV);
+          // Expressive sculptural ribbon edge profile: crisp outer band & gentle ridge highlight so sweeping curves read unmistakably
+          const edgeFade = smoothstep(1.02, isOil ? 0.78 : isNeocolor ? 0.72 : 0.65, absV);
           const sculptShade =
-            ribbonSculpt > 1.01 ? 1 + (0.35 - absV * 0.55) * 0.14 * (ribbonSculpt - 1) : 1;
+            ribbonSculpt > 1.01 ? 1 + (0.38 - absV * 0.68) * 0.22 * (ribbonSculpt - 1) : 1;
           applyStrokePixel(
             p,
             u,
@@ -4628,7 +4804,7 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         : formMode === 'error-guided' && passIdx === 0
           ? 1.52
           : formMode === 'curved-ribbons'
-            ? 1.32
+            ? 1.26
             : 1.0;
     const modeWidthScale =
       formMode === 'line-and-mass'
@@ -4636,13 +4812,13 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         : formMode === 'error-guided' && passIdx === 0
           ? 1.25
           : formMode === 'curved-ribbons'
-            ? 0.92
+            ? 0.68
             : 1.0;
     const modeLenScale =
       formMode === 'line-and-mass'
         ? 1.45
         : formMode === 'curved-ribbons'
-          ? 1.45 + ribbonCurvature * 1.45
+          ? 1.65 + ribbonCurvature * 2.1
           : 1.0;
 
     const stepX = Math.max(2.2, baseWidth * pass.stepMult * modeStepScale);
@@ -4813,21 +4989,61 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         baseDirY = regionSeg.regionSin[seedReg];
       }
 
-      const jitterScale =
+      let jitterScale =
         formMode === 'sculpted-facets' ? 0.03 : formMode === 'planar-regions' ? 0.06 : 0.16;
+
+      let lenVar = 0.75 + hash01(gx, gy, params.seed + passIdx * 61 + 23) * 0.5;
+      let wVar = 0.82 + hash01(gx, gy, params.seed + passIdx * 67 + 29) * 0.36;
+      let markPressMult = 1.0;
+      let markTaper = 0;
+      let markBreakAmp = 0;
+
+      if (markVariation > 0.005) {
+        const mv = markVariation;
+        const archRoll = hash01(gx, gy, params.seed + passIdx * 89 + 43);
+        const taperSign = hash01(gx, gy, params.seed + passIdx * 97 + 59) < 0.5 ? -1 : 1;
+        const detailAffinity = clamp(gradMag[p] * 2.2, 0, 1);
+
+        if (archRoll < 0.28) {
+          // Broad, sweeping side-rub fill
+          lenVar *= 1 + mv * 0.52;
+          wVar *= 1 + mv * 0.36;
+          markPressMult = 1 - mv * 0.16;
+          markTaper = taperSign * mv * 0.24;
+          markBreakAmp = mv * 0.42;
+        } else if (archRoll > 0.68 - detailAffinity * 0.22) {
+          // Short, punchy corner-tip dab / accent flick tucked into details & tonal breaks
+          lenVar *= 1 - mv * 0.58;
+          wVar *= 1 - mv * 0.38;
+          markPressMult = 1 + mv * 0.22;
+          markTaper = taperSign * mv * 0.58;
+          markBreakAmp = mv * 0.32;
+          jitterScale += mv * (formMode === 'sculpted-facets' ? 0.14 : 0.42);
+        } else {
+          // Organic asymmetric gestural stroke
+          const rL = hash01(gx, gy, params.seed + passIdx * 103 + 71) * 2 - 1;
+          const rW = hash01(gx, gy, params.seed + passIdx * 107 + 73) * 2 - 1;
+          lenVar *= 1 + rL * mv * 0.42;
+          wVar *= 1 + rW * mv * 0.32;
+          markTaper = taperSign * mv * 0.42;
+          markBreakAmp = mv * 0.52;
+          jitterScale += mv * (formMode === 'sculpted-facets' ? 0.08 : 0.22);
+        }
+      }
+
       const jitterAng = (hash01(gx, gy, params.seed + passIdx * 53 + 19) - 0.5) * jitterScale;
       const ca = Math.cos(jitterAng);
       const sa = Math.sin(jitterAng);
       const dirX = baseDirX * ca - baseDirY * sa;
       const dirY = baseDirX * sa + baseDirY * ca;
 
-      const lenVar = 0.75 + hash01(gx, gy, params.seed + passIdx * 61 + 23) * 0.5;
-      const wVar = 0.82 + hash01(gx, gy, params.seed + passIdx * 67 + 29) * 0.36;
       let detailSizeScale = 1.0;
       if (formMode === 'error-guided' && passIdx >= 1) {
-        detailSizeScale = 1 - Math.min(0.55, gradMag[p] * 1.15) * (0.45 + 0.55 * errorFocus);
+        const maxShrink = 0.28 * (1 - formSimplification * 0.5);
+        detailSizeScale = 1 - Math.min(maxShrink, gradMag[p] * 0.7) * (0.45 + 0.55 * errorFocus);
       } else if (formMode === 'edge-locked' && passIdx >= 1) {
-        detailSizeScale = 1 - Math.min(0.55, gradMag[p] * 1.2) * edgeLockStrength;
+        const maxShrink = 0.28 * (1 - formSimplification * 0.5);
+        detailSizeScale = 1 - Math.min(maxShrink, gradMag[p] * 0.75) * edgeLockStrength;
       }
 
       const halfLen = Math.max(
@@ -4839,13 +5055,15 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           detailSizeScale *
           0.5
       );
+      const minPhysHalfW = formMode === 'classic-scatter' ? 1.0 : Math.max(1.2, baseWidth * 0.28);
       const halfW = Math.max(
-        1.0,
+        minPhysHalfW,
         baseWidth * pass.widthMult * modeWidthScale * wVar * detailSizeScale * 0.5
       );
       const effPressure = clamp(
         pressure *
           pass.pressureMult *
+          markPressMult *
           (formMode === 'error-guided'
             ? passIdx === 0
               ? 0.54
@@ -4883,7 +5101,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           undefined,
           0,
           0,
-          1.45 + ribbonCurvature * 0.55
+          1.45 + ribbonCurvature * 0.55,
+          markTaper,
+          markBreakAmp
         );
       } else if (formMode === 'edge-locked') {
         stampPastelStroke(
@@ -4907,7 +5127,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           loadPerHitScale,
           strokeCount,
           edgeLockStrength,
-          -1
+          -1,
+          markTaper,
+          markBreakAmp
         );
       } else if (formMode === 'planar-regions' || formMode === 'sculpted-facets') {
         stampPastelStroke(
@@ -4931,7 +5153,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           loadPerHitScale,
           strokeCount,
           0,
-          seedReg
+          seedReg,
+          markTaper,
+          markBreakAmp
         );
       } else if (formMode === 'error-guided') {
         const progLock =
@@ -4959,7 +5183,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           loadPerHitScale,
           strokeCount,
           progLock,
-          -1
+          -1,
+          markTaper,
+          markBreakAmp
         );
       } else if (formMode === 'line-and-mass') {
         stampPastelStroke(
@@ -4983,7 +5209,9 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           loadPerHitScale,
           strokeCount,
           edgeLockStrength * 0.82,
-          -1
+          -1,
+          markTaper,
+          markBreakAmp
         );
       } else {
         stampPastelStroke(
@@ -5005,10 +5233,194 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
           strokeErrBVal,
           effPressure,
           loadPerHitScale,
-          strokeCount
+          strokeCount,
+          0,
+          -1,
+          markTaper,
+          markBreakAmp
         );
       }
       strokeCount++;
+    }
+
+    // Non-Uniform Detail-Fill Accent Pass: tucks varied corner-tip dabs, tapered flicks & chisel hashes into unresolved detail pockets
+    if (passIdx === endPassIdx - 1 && endPassIdx === layerCount && markVariation > 0.04) {
+      const mv = markVariation;
+      const dStep = Math.max(3, Math.round(baseWidth * (1.42 - mv * 0.68)));
+      const dCols = Math.ceil(safeW / dStep);
+      const dRows = Math.ceil(safeH / dStep);
+      const dTotal = dCols * dRows;
+      const dPrime = 4999;
+      let dPerm = (params.seed * 73 + 613) % Math.max(1, dTotal);
+      const salienceThresh = 0.24 - mv * 0.145;
+      const detailMinGrip = 0.34 + mv * 0.38;
+      const detailLoadScale = 0.22;
+
+      for (let di = 0; di < dTotal; di++) {
+        dPerm = (dPerm + dPrime) % dTotal;
+        const dgx = dPerm % dCols;
+        const dgy = (dPerm / dCols) | 0;
+        const x0 = dgx * dStep;
+        const y0 = dgy * dStep;
+        const x1 = Math.min(safeW - 1, x0 + dStep - 1);
+        const y1 = Math.min(safeH - 1, y0 + dStep - 1);
+
+        // Pick highest-salience detail pixel in this cell (residual error + edge/tonal accent)
+        const stride = dStep > 8 ? 2 : 1;
+        let bestP = -1;
+        let bestSal = salienceThresh;
+        let bestX = x0;
+        let bestY = y0;
+
+        for (let y = y0; y <= y1; y += stride) {
+          const row = y * safeW;
+          for (let x = x0; x <= x1; x += stride) {
+            const p = row + x;
+            const dep = clamp(dryDeposit[p], 0, 1);
+            let curR = dryPigmentR[p];
+            let curG = dryPigmentG[p];
+            let curB = dryPigmentB[p];
+            if (
+              dep > 0.02 &&
+              dryStickState &&
+              dryStickState[p] === -2 &&
+              dryK &&
+              dryS &&
+              dryErrR &&
+              dryErrG &&
+              dryErrB
+            ) {
+              const [mr, mg, mb] = ks8ToSrgbBytes(dryK, p * FAST_BANDS, dryS[p]);
+              curR = clamp(mr + dryErrR[p], 0, 255);
+              curG = clamp(mg + dryErrG[p], 0, 255);
+              curB = clamp(mb + dryErrB[p], 0, 255);
+            }
+            const ph = paperHeight[p];
+            const pShade = 1 + (ph - 0.5) * (0.08 + toothStrength * 0.24);
+            const compR = clamp(paperRgb.r * pShade, 0, 255) * (1 - dep) + curR * dep;
+            const compG = clamp(paperRgb.g * pShade, 0, 255) * (1 - dep) + curG * dep;
+            const compB = clamp(paperRgb.b * pShade, 0, 255) * (1 - dep) + curB * dep;
+            const j = p * 3;
+            const err =
+              (Math.abs(compR - guideRgb[j]) +
+                Math.abs(compG - guideRgb[j + 1]) +
+                Math.abs(compB - guideRgb[j + 2])) /
+              765;
+            const lum = (0.2126 * guideRgb[j] + 0.7152 * guideRgb[j + 1] + 0.0722 * guideRgb[j + 2]) / 255;
+            const accentBoost = lum > 0.78 || lum < 0.2 ? 0.14 : 0;
+            const sal = err * 0.68 + Math.min(1, gradMag[p] * 1.45) * 0.32 + accentBoost;
+            if (sal > bestSal) {
+              bestSal = sal;
+              bestP = p;
+              bestX = x;
+              bestY = y;
+            }
+          }
+        }
+
+        if (bestP < 0) continue;
+
+        let dPicked = pickStickAt(bestP, passIdx, 777 + di);
+        const dReg = regionSeg ? regionSeg.regionId[bestP] : -1;
+        // In planar/facet modes, keep detail marks harmonized with region color on half the marks so shapes stay cohesive
+        if (regionColors && dReg >= 0 && hash01(dgx, dgy, params.seed + 853) < 0.55) {
+          const rc = regionColors[dReg];
+          if (rc) {
+            if (rc.isMixed && useSubtractive) {
+              for (let b = 0; b < FAST_BANDS; b++) strokeK8[b] = rc.k8[b];
+            }
+            dPicked = {
+              stickIdx: rc.stickIdx,
+              isMixed: rc.isMixed,
+              r: rc.r,
+              g: rc.g,
+              b: rc.b,
+              sVal: rc.sVal,
+              tint: rc.tint,
+              errR: rc.errR,
+              errG: rc.errG,
+              errB: rc.errB,
+            };
+          }
+        }
+
+        // Choose one of 3 distinct non-uniform accent mark shapes
+        const kindRoll = hash01(dgx, dgy, params.seed + 863);
+        const sizeRoll = hash01(dgx, dgy, params.seed + 877);
+        const signRoll = hash01(dgx, dgy, params.seed + 881) < 0.5 ? -1 : 1;
+
+        let dDirX = flowTx[bestP];
+        let dDirY = flowTy[bestP];
+        if ((formMode === 'sculpted-facets' || formMode === 'planar-regions') && regionSeg && dReg >= 0) {
+          dDirX = regionSeg.regionCos[dReg];
+          dDirY = regionSeg.regionSin[dReg];
+        }
+
+        let dHalfW: number;
+        let dHalfLen: number;
+        let dTaper: number;
+        let dAngleOffset: number;
+
+        if (kindRoll < 0.38) {
+          // 1. Compact Corner-Tip Dab / Stipple
+          dHalfW = Math.max(1.2, baseWidth * (0.24 + sizeRoll * 0.22));
+          dHalfLen = Math.max(1.6, dHalfW * (1.15 + sizeRoll * 0.85));
+          dTaper = signRoll * 0.35;
+          dAngleOffset = (hash01(dgx, dgy, params.seed + 887) - 0.5) * 1.1;
+        } else if (kindRoll < 0.74) {
+          // 2. Tapered Accent Flick / Wedge
+          dHalfW = Math.max(1.1, baseWidth * (0.2 + sizeRoll * 0.2));
+          dHalfLen = Math.max(2.4, baseLength * (0.22 + sizeRoll * 0.34));
+          dTaper = signRoll * 0.65;
+          dAngleOffset = (hash01(dgx, dgy, params.seed + 907) - 0.5) * 0.38;
+        } else {
+          // 3. Short Cross-Chisel Hash (breaks up parallel uniformity)
+          dHalfW = Math.max(1.2, baseWidth * (0.22 + sizeRoll * 0.2));
+          dHalfLen = Math.max(2.2, baseLength * (0.18 + sizeRoll * 0.28));
+          dTaper = signRoll * 0.45;
+          dAngleOffset = signRoll * (0.38 + sizeRoll * 0.45);
+        }
+
+        const dCa = Math.cos(dAngleOffset);
+        const dSa = Math.sin(dAngleOffset);
+        const fDirX = dDirX * dCa - dDirY * dSa;
+        const fDirY = dDirX * dSa + dDirY * dCa;
+        const dPress = clamp(pressure * (0.86 + mv * 0.28), 0.35, 1.0);
+        const dBiLock =
+          formMode === 'classic-scatter'
+            ? mv * 0.32
+            : formMode === 'planar-regions' || formMode === 'sculpted-facets'
+              ? 0
+              : edgeLockStrength * 0.85;
+
+        stampPastelStroke(
+          bestX,
+          bestY,
+          fDirX,
+          fDirY,
+          dHalfLen,
+          dHalfW,
+          dPicked.stickIdx,
+          dPicked.isMixed,
+          dPicked.r,
+          dPicked.g,
+          dPicked.b,
+          dPicked.sVal,
+          dPicked.tint,
+          dPicked.errR,
+          dPicked.errG,
+          dPicked.errB,
+          dPress,
+          detailLoadScale,
+          strokeCount,
+          dBiLock,
+          dReg,
+          dTaper,
+          mv * 0.45,
+          detailMinGrip
+        );
+        strokeCount++;
+      }
     }
 
     // Constructive Contour / Perimeter Line Accent Pass on final layer
@@ -5028,25 +5440,30 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
       const activeLineStrength = runLineAndMassContours
         ? contourLineStrength
         : planarOutlineStrength;
+      // Ground contour line width in real pastel stick-tip geometry (~3.4–4.5 mm) so skylines & horizons never collapse to 1px hairlines
       const lineHalfW = Math.max(
-        0.85,
-        baseWidth * (runLineAndMassContours ? 0.25 * contourLineWidth : 0.2)
+        1.4,
+        baseWidth * (runLineAndMassContours ? 0.28 * contourLineWidth : 0.24)
       );
       const lineHalfLen = Math.max(
-        4.0,
-        baseLength * (0.65 + 0.75 * activeLineStrength) * 0.5
+        4.5,
+        baseLength * (0.68 + 0.72 * activeLineStrength) * 0.5
       );
 
-      // Adaptive percentile edge threshold so contours trace cleanly on both soft photos and sharp graphics
+      // Stick-scale smoothed luminance gradient filters out lacy foliage/twig clutter & keeps bold skyline/mass contours
       let edgeField = gradMag;
       let edgeThresh = 0.12;
       if (runLineAndMassContours) {
-        const cleanR = clamp(Math.round(Math.min(safeW, safeH) * 0.006), 2, 5);
+        const cleanR = clamp(
+          Math.round(Math.max(Math.min(safeW, safeH) * 0.008, baseWidth * (0.24 + formSimplification * 0.68))),
+          2,
+          18
+        );
         const luma = new Float32Array(n);
         for (let p = 0, j = 0; p < n; p++, j += 3) {
           luma[p] = (0.2126 * tunedRgb[j] + 0.7152 * tunedRgb[j + 1] + 0.0722 * tunedRgb[j + 2]) / 255;
         }
-        const sm = boxBlurFloat(luma, safeW, safeH, cleanR);
+        const sm = boxBlurFloat(boxBlurFloat(luma, safeW, safeH, cleanR), safeW, safeH, cleanR);
         edgeField = new Float32Array(n);
         const hist = new Uint32Array(256);
         let maxG = 0.001;
@@ -5067,8 +5484,8 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
         for (let p = 0; p < n; p++) {
           hist[Math.min(255, (edgeField[p] * invMax) | 0)]++;
         }
-        // Select percentile cutoff: higher contourLineStrength -> lower percentile -> denser constructive lines
-        const targetPct = 0.94 - activeLineStrength * 0.16; // 94th -> 78th percentile
+        // Select percentile cutoff: higher contourLineStrength -> denser lines; higher formSimplification -> only boldest silhouettes
+        const targetPct = clamp(0.955 - activeLineStrength * 0.12 + formSimplification * 0.025, 0.8, 0.985);
         const targetCount = Math.floor(n * targetPct);
         let acc = 0;
         let bin = 200;
@@ -5079,14 +5496,14 @@ function runDryStrokeAndSmudgeStage(input: DryStageRunInput): PastelDryStageSnap
             break;
           }
         }
-        edgeThresh = Math.max(0.035, (bin / 255) * maxG);
+        edgeThresh = Math.max(0.02, (bin / 255) * maxG);
       }
 
-      const cellSize = Math.max(3, Math.round(lineHalfW * (3.6 - activeLineStrength * 1.5)));
+      const cellSize = Math.max(4, Math.round(lineHalfW * (3.8 - activeLineStrength * 1.4)));
       const lCols = Math.ceil(safeW / cellSize);
       const lRows = Math.ceil(safeH / cellSize);
-      const linePressure = clamp(0.68 + 0.32 * activeLineStrength, 0.5, 1.0);
-      const lineMinGrip = 0.52 + 0.38 * activeLineStrength;
+      const linePressure = clamp(0.62 + 0.32 * activeLineStrength, 0.45, 0.96);
+      const lineMinGrip = 0.42 + 0.38 * activeLineStrength;
       const lineLoadScale = 0.18;
 
       for (let gy = 0; gy < lRows; gy++) {
@@ -5717,7 +6134,9 @@ export function computeLayerDiminishingReturns(
           analysisParams.regionScale ?? DEFAULT_PASTEL_PARAMS.regionScale ?? 1.0,
           analysisParams.edgeLockStrength ?? DEFAULT_PASTEL_PARAMS.edgeLockStrength ?? 0.72,
           analysisParams.facetAngleSpreadDeg ?? DEFAULT_PASTEL_PARAMS.facetAngleSpreadDeg ?? 45,
-          analysisParams.seed
+          analysisParams.seed,
+          physMetrics.effectiveStrokeWidthPx,
+          analysisParams.formSimplification ?? DEFAULT_PASTEL_PARAMS.formSimplification ?? 0.55
         )
       : undefined;
 
@@ -6473,23 +6892,25 @@ export function generatePastelChalk(
   const effFacetSpread = clamp(params.facetAngleSpreadDeg ?? DEFAULT_PASTEL_PARAMS.facetAngleSpreadDeg ?? 45, 0, 90);
   const effErrorFocus = clamp(params.errorFocus ?? DEFAULT_PASTEL_PARAMS.errorFocus ?? 0.68, 0, 1);
   const effContourStrength = clamp(params.contourLineStrength ?? DEFAULT_PASTEL_PARAMS.contourLineStrength ?? 0.72, 0, 1);
-  const effContourWidth = clamp(params.contourLineWidth ?? DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.55, 0.3, 1.4);
+  const effContourWidth = clamp(params.contourLineWidth ?? DEFAULT_PASTEL_PARAMS.contourLineWidth ?? 0.75, 0.4, 1.6);
   const effPlanarOutline = clamp(params.planarOutlineStrength ?? DEFAULT_PASTEL_PARAMS.planarOutlineStrength ?? 0, 0, 1);
+  const effFormSimp = clamp(params.formSimplification ?? DEFAULT_PASTEL_PARAMS.formSimplification ?? 0.55, 0, 1);
+  const effMarkVar = clamp(params.markVariation ?? DEFAULT_PASTEL_PARAMS.markVariation ?? 0.35, 0, 1);
 
   const formKey =
     formMode === 'classic-scatter'
       ? 'classic'
       : formMode === 'curved-ribbons'
-        ? `ribbons:${effRibbonCurv.toFixed(3)}:${effEdgeLock.toFixed(3)}`
+        ? `ribbons:${effRibbonCurv.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFormSimp.toFixed(3)}`
         : formMode === 'planar-regions'
-          ? `planar:${effRegionScale.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFacetSpread.toFixed(1)}:${effPlanarOutline.toFixed(3)}`
+          ? `planar:${effRegionScale.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFacetSpread.toFixed(1)}:${effPlanarOutline.toFixed(3)}:${effFormSimp.toFixed(3)}`
           : formMode === 'edge-locked'
-            ? `edgelock:${effEdgeLock.toFixed(3)}`
+            ? `edgelock:${effEdgeLock.toFixed(3)}:${effFormSimp.toFixed(3)}`
             : formMode === 'sculpted-facets'
-              ? `facets:${effRegionScale.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFacetSpread.toFixed(1)}`
+              ? `facets:${effRegionScale.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFacetSpread.toFixed(1)}:${effFormSimp.toFixed(3)}`
               : formMode === 'error-guided'
-                ? `error:${effErrorFocus.toFixed(3)}:${effEdgeLock.toFixed(3)}`
-                : `linemass:${effContourStrength.toFixed(3)}:${effContourWidth.toFixed(3)}:${effEdgeLock.toFixed(3)}`;
+                ? `error:${effErrorFocus.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFormSimp.toFixed(3)}`
+                : `linemass:${effContourStrength.toFixed(3)}:${effContourWidth.toFixed(3)}:${effEdgeLock.toFixed(3)}:${effFormSimp.toFixed(3)}`;
 
   const commonDryKey = [
     paperKey,
@@ -6507,6 +6928,7 @@ export function generatePastelChalk(
     useSubtractive ? 1 : 0,
     mixBlendStrength.toFixed(3),
     formKey,
+    effMarkVar.toFixed(3),
   ].join('|');
 
   const ensureRegionSeg = (
@@ -6522,6 +6944,8 @@ export function generatePastelChalk(
       effRegionScale.toFixed(3),
       effEdgeLock.toFixed(3),
       effFacetSpread.toFixed(1),
+      effFormSimp.toFixed(3),
+      physMetrics.effectiveStrokeWidthPx.toFixed(2),
       params.contourFollow.toFixed(3),
       params.strokeAngleDeg,
       params.seed,
@@ -6548,7 +6972,9 @@ export function generatePastelChalk(
       effRegionScale,
       effEdgeLock,
       effFacetSpread,
-      params.seed
+      params.seed,
+      physMetrics.effectiveStrokeWidthPx,
+      effFormSimp
     );
     if (cache && imageKey !== '') {
       cache.regionKey = regionKey;
@@ -7552,7 +7978,7 @@ export function buildPastelRecipeNotes(
     `Medium: ${mediumLabel} | Form: ${getPastelFormModeLabel(params.formMode)} | Paper: ${result.preflight.substrateLabel} (${params.paperHex})`,
     `Layers: ${result.preflight.layers} (Recommended: ${result.preflight.recommendedLayers} · Capacity ~${result.preflight.toothCapacityLayers.toFixed(1)} layers · Mean Tooth Fill ${result.preflight.meanToothFillPct.toFixed(0)}%, Clogged ${result.preflight.cloggedAreaPct.toFixed(0)}%)`,
     `Size: ${params.drawingWidthIn.toFixed(1)} in (${result.preflight.physicalWidthMm} × ${result.preflight.physicalHeightMm} mm) | Stick Tip: ${result.preflight.stickWidthMm.toFixed(1)} mm (${result.preflight.effectiveStrokeWidthPx.toFixed(1)} px) | Stroke Length: ${Math.round(result.preflight.strokeLengthMm)} mm (${result.preflight.effectiveStrokeLengthPx.toFixed(1)} px${params.physicalScaleLock ? ', Physical Scale' : ''})`,
-    `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}% | Angle: ${Math.round(params.strokeAngleDeg)}°${(params.colorAngleSpreadDeg ?? 0) > 0 ? ` (±${Math.round((params.colorAngleSpreadDeg ?? 0) / 2)}° color spread)` : ''}${params.stickAngles && Object.keys(params.stickAngles).length > 0 ? ` | ${Object.keys(params.stickAngles).length} custom stick angle(s)` : ''}`,
+    `Pressure: ${Math.round(params.pressure * 100)}% | Tooth: ${Math.round(params.toothStrength * 100)}% | Contour Follow: ${Math.round(params.contourFollow * 100)}% | Angle: ${Math.round(params.strokeAngleDeg)}°${(params.colorAngleSpreadDeg ?? 0) > 0 ? ` (±${Math.round((params.colorAngleSpreadDeg ?? 0) / 2)}° color spread)` : ''}${params.stickAngles && Object.keys(params.stickAngles).length > 0 ? ` | ${Object.keys(params.stickAngles).length} custom stick angle(s)` : ''}${(params.markVariation ?? 0) > 0.01 ? ` | Non-Uniform Marks: ${Math.round((params.markVariation ?? 0) * 100)}%` : ''}`,
     params.medium === 'oil-pastel'
       ? `Oil Impasto Relief: ${Math.round(params.impastoRelief * 100)}% | Vibrancy: ${Math.round(params.vibrancy * 100)}%${params.trueStickColor ? ' | True Stick Color: On' : ''}`
       : params.medium === 'neocolor-ii'
