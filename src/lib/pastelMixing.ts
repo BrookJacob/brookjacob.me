@@ -202,6 +202,61 @@ export function rgbBytesToK8(
   }
 }
 
+/**
+ * Convert 8-bit sRGB + scalar scattering S into 8-band absorption K written at `outK[offset..offset+7]`,
+ * and simultaneously compute the Smits round-trip sRGB bytes directly from `refl` (zero Math.sqrt calls).
+ */
+function rgbBytesToK8AndRoundTrip(
+  r: number,
+  g: number,
+  b: number,
+  sVal: number,
+  outK: Float32Array,
+  offset: number,
+  outRt: Uint8ClampedArray
+): void {
+  const sSafe = Math.max(0.05, sVal);
+  rgbBytesToSpectrum8(r, g, b, outK, offset);
+  let X = 0;
+  let Y = 0;
+  let Z = 0;
+  for (let i = 0; i < FAST_BANDS; i++) {
+    const refl = outK[offset + i];
+    X += refl * OBS8_X[i];
+    Y += refl * OBS8_Y[i];
+    Z += refl * OBS8_Z[i];
+    const oneMinus = 1 - refl;
+    outK[offset + i] = ((oneMinus * oneMinus) / (2 * refl)) * sSafe;
+  }
+  outRt[0] = fastLinearToSrgbByte(3.2406 * X - 1.5372 * Y - 0.4986 * Z);
+  outRt[1] = fastLinearToSrgbByte(-0.9689 * X + 1.8758 * Y + 0.0415 * Z);
+  outRt[2] = fastLinearToSrgbByte(0.0557 * X - 0.2040 * Y + 1.0570 * Z);
+}
+
+/** Convert 8-band K + scalar S back to 8-bit sRGB written into `out[outOffset..outOffset+2]` (zero allocations). */
+export function ks8ToSrgbBytesInto(
+  kBuf: Float32Array,
+  offset: number,
+  sVal: number,
+  out: Uint8ClampedArray | Uint8Array,
+  outOffset: number
+): void {
+  const invS = 1 / Math.max(0.02, sVal);
+  let X = 0;
+  let Y = 0;
+  let Z = 0;
+  for (let i = 0; i < FAST_BANDS; i++) {
+    const ks = Math.max(0, kBuf[offset + i] * invS);
+    const refl = clampRefl(1 + ks - Math.sqrt(ks * ks + 2 * ks));
+    X += refl * OBS8_X[i];
+    Y += refl * OBS8_Y[i];
+    Z += refl * OBS8_Z[i];
+  }
+  out[outOffset] = fastLinearToSrgbByte(3.2406 * X - 1.5372 * Y - 0.4986 * Z);
+  out[outOffset + 1] = fastLinearToSrgbByte(-0.9689 * X + 1.8758 * Y + 0.0415 * Z);
+  out[outOffset + 2] = fastLinearToSrgbByte(0.0557 * X - 0.2040 * Y + 1.0570 * Z);
+}
+
 /** Convert 8-band K + scalar S (infinite masstone reflectance) back to 8-bit sRGB `[r, g, b]`. */
 export function ks8ToSrgbBytes(
   kBuf: Float32Array,
@@ -233,6 +288,75 @@ export function ks8ToSrgbBytes(
 const SCRATCH_K_A = new Float32Array(FAST_BANDS);
 const SCRATCH_K_B = new Float32Array(FAST_BANDS);
 const SCRATCH_K_M = new Float32Array(FAST_BANDS);
+const SCRATCH_RT_A = new Uint8ClampedArray(3);
+const SCRATCH_RT_B = new Uint8ClampedArray(3);
+const SCRATCH_MIX_OUT = new Uint8ClampedArray(3);
+
+/**
+ * Allocation-free endpoint-anchored 8-band Kubelka-Munk subtractive blend writing
+ * directly into `out[outOffset..outOffset+2]`. Avoids 16 redundant Math.sqrt calls per pixel.
+ */
+export function mixRgbSubtractiveFastInto(
+  r1: number,
+  g1: number,
+  b1: number,
+  r2: number,
+  g2: number,
+  b2: number,
+  weight: number,
+  out: Uint8ClampedArray | Uint8Array,
+  outOffset: number,
+  tint1 = 1.0,
+  tint2 = 1.0,
+  s1 = 1.4,
+  s2 = 1.4
+): void {
+  const t = clamp(weight, 0, 1);
+  if (t <= 0.001) {
+    out[outOffset] = clamp(Math.round(r1), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(g1), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(b1), 0, 255);
+    return;
+  }
+  if (t >= 0.999) {
+    out[outOffset] = clamp(Math.round(r2), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(g2), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(b2), 0, 255);
+    return;
+  }
+  if (Math.abs(r1 - r2) <= 1 && Math.abs(g1 - g2) <= 1 && Math.abs(b1 - b2) <= 1) {
+    const invT = 1 - t;
+    out[outOffset] = clamp(Math.round(r1 * invT + r2 * t), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(g1 * invT + g2 * t), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(b1 * invT + b2 * t), 0, 255);
+    return;
+  }
+
+  const w1 = (1 - t) * Math.max(0.15, tint1);
+  const w2 = t * Math.max(0.15, tint2);
+  const invW = 1 / (w1 + w2);
+  const n1 = w1 * invW;
+  const n2 = w2 * invW;
+
+  rgbBytesToK8AndRoundTrip(r1, g1, b1, 1.0, SCRATCH_K_A, 0, SCRATCH_RT_A);
+  rgbBytesToK8AndRoundTrip(r2, g2, b2, 1.0, SCRATCH_K_B, 0, SCRATCH_RT_B);
+
+  for (let i = 0; i < FAST_BANDS; i++) {
+    SCRATCH_K_M[i] = SCRATCH_K_A[i] * n1 + SCRATCH_K_B[i] * n2;
+  }
+
+  ks8ToSrgbBytesInto(SCRATCH_K_M, 0, 1.0, SCRATCH_MIX_OUT, 0);
+  const errR = (r1 - SCRATCH_RT_A[0]) * n1 + (r2 - SCRATCH_RT_B[0]) * n2;
+  const errG = (g1 - SCRATCH_RT_A[1]) * n1 + (g2 - SCRATCH_RT_B[1]) * n2;
+  const errB = (b1 - SCRATCH_RT_A[2]) * n1 + (b2 - SCRATCH_RT_B[2]) * n2;
+
+  void s1;
+  void s2;
+
+  out[outOffset] = clamp(Math.round(SCRATCH_MIX_OUT[0] + errR), 0, 255);
+  out[outOffset + 1] = clamp(Math.round(SCRATCH_MIX_OUT[1] + errG), 0, 255);
+  out[outOffset + 2] = clamp(Math.round(SCRATCH_MIX_OUT[2] + errB), 0, 255);
+}
 
 /**
  * Fast, endpoint-anchored 8-band Kubelka-Munk subtractive blend between two sRGB colors.
@@ -256,48 +380,8 @@ export function mixRgbSubtractiveFast(
   s1 = 1.4,
   s2 = 1.4
 ): [number, number, number] {
-  const t = clamp(weight, 0, 1);
-  if (t <= 0.001) return [clamp(Math.round(r1), 0, 255), clamp(Math.round(g1), 0, 255), clamp(Math.round(b1), 0, 255)];
-  if (t >= 0.999) return [clamp(Math.round(r2), 0, 255), clamp(Math.round(g2), 0, 255), clamp(Math.round(b2), 0, 255)];
-  if (Math.abs(r1 - r2) <= 1 && Math.abs(g1 - g2) <= 1 && Math.abs(b1 - b2) <= 1) {
-    return [
-      clamp(Math.round(r1 * (1 - t) + r2 * t), 0, 255),
-      clamp(Math.round(g1 * (1 - t) + g2 * t), 0, 255),
-      clamp(Math.round(b1 * (1 - t) + b2 * t), 0, 255),
-    ];
-  }
-
-  const w1 = (1 - t) * Math.max(0.15, tint1);
-  const w2 = t * Math.max(0.15, tint2);
-  const invW = 1 / (w1 + w2);
-  const n1 = w1 * invW;
-  const n2 = w2 * invW;
-
-  // Compute K/S directly (S=1) so `tint1/tint2` controls color dominance cleanly without being skewed by scattering
-  rgbBytesToK8(r1, g1, b1, 1.0, SCRATCH_K_A, 0);
-  rgbBytesToK8(r2, g2, b2, 1.0, SCRATCH_K_B, 0);
-
-  for (let i = 0; i < FAST_BANDS; i++) {
-    SCRATCH_K_M[i] = SCRATCH_K_A[i] * n1 + SCRATCH_K_B[i] * n2;
-  }
-
-  const [mr, mg, mb] = ks8ToSrgbBytes(SCRATCH_K_M, 0, 1.0);
-  // Endpoint anchoring cancels tiny ±1–2 byte Smits round-trip offsets smoothly toward endpoints
-  const [ar, ag, ab] = ks8ToSrgbBytes(SCRATCH_K_A, 0, 1.0);
-  const [br, bg, bb] = ks8ToSrgbBytes(SCRATCH_K_B, 0, 1.0);
-  const errR = (r1 - ar) * n1 + (r2 - br) * n2;
-  const errG = (g1 - ag) * n1 + (g2 - bg) * n2;
-  const errB = (b1 - ab) * n1 + (b2 - bb) * n2;
-
-  // Preserve unused-parameter compatibility for callers passing explicit scattering scales
-  void s1;
-  void s2;
-
-  return [
-    clamp(Math.round(mr + errR), 0, 255),
-    clamp(Math.round(mg + errG), 0, 255),
-    clamp(Math.round(mb + errB), 0, 255),
-  ];
+  mixRgbSubtractiveFastInto(r1, g1, b1, r2, g2, b2, weight, SCRATCH_MIX_OUT, 0, tint1, tint2, s1, s2);
+  return [SCRATCH_MIX_OUT[0], SCRATCH_MIX_OUT[1], SCRATCH_MIX_OUT[2]];
 }
 
 /** Precomputed 8-band Kubelka-Munk K/S + endpoint anchor error for a constant brush stick color. */
@@ -314,17 +398,78 @@ export interface PrecomputedStickK8 {
 /** Precompute 8-band K/S and endpoint anchor residual once per paint brush stroke. */
 export function precomputeStickK8(r: number, g: number, b: number): PrecomputedStickK8 {
   const k8 = new Float32Array(FAST_BANDS);
-  rgbBytesToK8(r, g, b, 1.0, k8, 0);
-  const [rtR, rtG, rtB] = ks8ToSrgbBytes(k8, 0, 1.0);
+  rgbBytesToK8AndRoundTrip(r, g, b, 1.0, k8, 0, SCRATCH_RT_B);
   return {
     r,
     g,
     b,
     k8,
-    errR: r - rtR,
-    errG: g - rtG,
-    errB: b - rtB,
+    errR: r - SCRATCH_RT_B[0],
+    errG: g - SCRATCH_RT_B[1],
+    errB: b - SCRATCH_RT_B[2],
   };
+}
+
+/**
+ * Allocation-free endpoint-anchored 8-band Kubelka-Munk blend against a precomputed constant
+ * stick color, writing directly into `out[outOffset..outOffset+2]`. Saves 8 Math.sqrt calls per pixel.
+ */
+export function mixRgbWithPrecomputedStickK8Into(
+  r1: number,
+  g1: number,
+  b1: number,
+  stick2: PrecomputedStickK8,
+  weight: number,
+  out: Uint8ClampedArray | Uint8Array,
+  outOffset: number,
+  tint1 = 1.0,
+  tint2 = 1.0
+): void {
+  const t = clamp(weight, 0, 1);
+  if (t <= 0.001) {
+    out[outOffset] = clamp(Math.round(r1), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(g1), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(b1), 0, 255);
+    return;
+  }
+  if (t >= 0.999) {
+    out[outOffset] = clamp(Math.round(stick2.r), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(stick2.g), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(stick2.b), 0, 255);
+    return;
+  }
+  if (
+    Math.abs(r1 - stick2.r) <= 1 &&
+    Math.abs(g1 - stick2.g) <= 1 &&
+    Math.abs(b1 - stick2.b) <= 1
+  ) {
+    const invT = 1 - t;
+    out[outOffset] = clamp(Math.round(r1 * invT + stick2.r * t), 0, 255);
+    out[outOffset + 1] = clamp(Math.round(g1 * invT + stick2.g * t), 0, 255);
+    out[outOffset + 2] = clamp(Math.round(b1 * invT + stick2.b * t), 0, 255);
+    return;
+  }
+
+  const w1 = (1 - t) * Math.max(0.15, tint1);
+  const w2 = t * Math.max(0.15, tint2);
+  const invW = 1 / (w1 + w2);
+  const n1 = w1 * invW;
+  const n2 = w2 * invW;
+
+  rgbBytesToK8AndRoundTrip(r1, g1, b1, 1.0, SCRATCH_K_A, 0, SCRATCH_RT_A);
+  const k2 = stick2.k8;
+  for (let i = 0; i < FAST_BANDS; i++) {
+    SCRATCH_K_M[i] = SCRATCH_K_A[i] * n1 + k2[i] * n2;
+  }
+
+  ks8ToSrgbBytesInto(SCRATCH_K_M, 0, 1.0, SCRATCH_MIX_OUT, 0);
+  const errR = (r1 - SCRATCH_RT_A[0]) * n1 + stick2.errR * n2;
+  const errG = (g1 - SCRATCH_RT_A[1]) * n1 + stick2.errG * n2;
+  const errB = (b1 - SCRATCH_RT_A[2]) * n1 + stick2.errB * n2;
+
+  out[outOffset] = clamp(Math.round(SCRATCH_MIX_OUT[0] + errR), 0, 255);
+  out[outOffset + 1] = clamp(Math.round(SCRATCH_MIX_OUT[1] + errG), 0, 255);
+  out[outOffset + 2] = clamp(Math.round(SCRATCH_MIX_OUT[2] + errB), 0, 255);
 }
 
 /**
@@ -340,52 +485,8 @@ export function mixRgbWithPrecomputedStickK8(
   tint1 = 1.0,
   tint2 = 1.0
 ): [number, number, number] {
-  const t = clamp(weight, 0, 1);
-  if (t <= 0.001) {
-    return [clamp(Math.round(r1), 0, 255), clamp(Math.round(g1), 0, 255), clamp(Math.round(b1), 0, 255)];
-  }
-  if (t >= 0.999) {
-    return [
-      clamp(Math.round(stick2.r), 0, 255),
-      clamp(Math.round(stick2.g), 0, 255),
-      clamp(Math.round(stick2.b), 0, 255),
-    ];
-  }
-  if (
-    Math.abs(r1 - stick2.r) <= 1 &&
-    Math.abs(g1 - stick2.g) <= 1 &&
-    Math.abs(b1 - stick2.b) <= 1
-  ) {
-    return [
-      clamp(Math.round(r1 * (1 - t) + stick2.r * t), 0, 255),
-      clamp(Math.round(g1 * (1 - t) + stick2.g * t), 0, 255),
-      clamp(Math.round(b1 * (1 - t) + stick2.b * t), 0, 255),
-    ];
-  }
-
-  const w1 = (1 - t) * Math.max(0.15, tint1);
-  const w2 = t * Math.max(0.15, tint2);
-  const invW = 1 / (w1 + w2);
-  const n1 = w1 * invW;
-  const n2 = w2 * invW;
-
-  rgbBytesToK8(r1, g1, b1, 1.0, SCRATCH_K_A, 0);
-  const k2 = stick2.k8;
-  for (let i = 0; i < FAST_BANDS; i++) {
-    SCRATCH_K_M[i] = SCRATCH_K_A[i] * n1 + k2[i] * n2;
-  }
-
-  const [mr, mg, mb] = ks8ToSrgbBytes(SCRATCH_K_M, 0, 1.0);
-  const [ar, ag, ab] = ks8ToSrgbBytes(SCRATCH_K_A, 0, 1.0);
-  const errR = (r1 - ar) * n1 + stick2.errR * n2;
-  const errG = (g1 - ag) * n1 + stick2.errG * n2;
-  const errB = (b1 - ab) * n1 + stick2.errB * n2;
-
-  return [
-    clamp(Math.round(mr + errR), 0, 255),
-    clamp(Math.round(mg + errG), 0, 255),
-    clamp(Math.round(mb + errB), 0, 255),
-  ];
+  mixRgbWithPrecomputedStickK8Into(r1, g1, b1, stick2, weight, SCRATCH_MIX_OUT, 0, tint1, tint2);
+  return [SCRATCH_MIX_OUT[0], SCRATCH_MIX_OUT[1], SCRATCH_MIX_OUT[2]];
 }
 
 /** 16-band full spectral profile for a single Neocolor II stick (dry + wet). */
@@ -874,8 +975,65 @@ export interface SolvePastelRecipeOptions {
   usePigmentPhysics?: boolean;
 }
 
+interface CachedSolverStickProfile {
+  profile: PastelStickSpectralProfile;
+  ksDry16: Float32Array;
+  ksWet16: Float32Array;
+  labL: number;
+  lab: [number, number, number];
+}
+
+const solverCalTokenMap = new WeakMap<object, number>();
+let nextSolverCalToken = 1;
+function getSolverCalToken(pal?: Record<string, CalibratedStickSwatch>): number {
+  if (!pal) return 0;
+  let tok = solverCalTokenMap.get(pal);
+  if (tok === undefined) {
+    tok = nextSolverCalToken++;
+    solverCalTokenMap.set(pal, tok);
+  }
+  return tok;
+}
+
+const SOLVER_PROFILE_CACHE_MAX = 12;
+const solverProfileCache = new Map<string, Map<string, CachedSolverStickProfile>>();
+
+function getCachedSolverProfiles(
+  medium: PastelMedium,
+  calibratedPalette: Record<string, CalibratedStickSwatch> | undefined,
+  usePhysics: boolean
+): Map<string, CachedSolverStickProfile> {
+  const key = `${medium}|${usePhysics ? 1 : 0}|${getSolverCalToken(calibratedPalette)}`;
+  const cached = solverProfileCache.get(key);
+  if (cached) return cached;
+
+  const map = new Map<string, CachedSolverStickProfile>();
+  for (const def of NEOCOLOR_II_30_SET) {
+    const profile = buildStickSpectralProfile(def, {
+      medium,
+      calibratedPalette,
+      usePigmentPhysics: usePhysics,
+    });
+    const ksDry16 = new Float32Array(SPECTRUM_BANDS);
+    const ksWet16 = new Float32Array(SPECTRUM_BANDS);
+    for (let b = 0; b < SPECTRUM_BANDS; b++) {
+      ksDry16[b] = profile.kDry[b] / Math.max(1e-4, profile.sDry[b]);
+      ksWet16[b] = profile.kWet[b] / Math.max(1e-4, profile.sWet[b]);
+    }
+    const lab = rgbToLab(profile.r, profile.g, profile.b);
+    map.set(def.code, { profile, ksDry16, ksWet16, labL: lab[0], lab });
+  }
+
+  if (solverProfileCache.size >= SOLVER_PROFILE_CACHE_MAX) {
+    const oldest = solverProfileCache.keys().next().value;
+    if (oldest !== undefined) solverProfileCache.delete(oldest);
+  }
+  solverProfileCache.set(key, map);
+  return map;
+}
+
 function buildTechniqueTip(
-  items: ReadonlyArray<{ profile: PastelStickSpectralProfile; ratio: number }>,
+  items: ReadonlyArray<{ profile: PastelStickSpectralProfile; ratio: number; labL?: number }>,
   wetMode: boolean
 ): string {
   if (items.length === 1) {
@@ -884,8 +1042,8 @@ function buildTechniqueTip(
       : `Direct single-stick pass with ${items[0].profile.code} ${items[0].profile.name} — no mixing needed.`;
   }
   const ordered = [...items].sort((a, b) => {
-    const labA = rgbToLab(a.profile.r, a.profile.g, a.profile.b)[0];
-    const labB = rgbToLab(b.profile.r, b.profile.g, b.profile.b)[0];
+    const labA = a.labL ?? rgbToLab(a.profile.r, a.profile.g, a.profile.b)[0];
+    const labB = b.labL ?? rgbToLab(b.profile.r, b.profile.g, b.profile.b)[0];
     return labB - labA || a.profile.tintStrength - b.profile.tintStrength;
   });
   const base = ordered[0];
@@ -900,6 +1058,9 @@ function buildTechniqueTip(
 /**
  * Solve ranked 1–3 stick Neocolor II mixing recipes to hit `targetHex` over `paperHex`
  * using ONLY the enabled sticks (specified by `enabledCodes`).
+ *
+ * Uses cached per-stick spectral profiles, reusable 16-band scratch buffers, and a
+ * zero-allocation numeric scoring pass so interactive color-picker drags stay responsive.
  */
 export function solvePastelRecipes(
   targetHex: string,
@@ -927,14 +1088,8 @@ export function solvePastelRecipes(
   const targetRgb = hexToRgb(targetHex);
   const targetLab = rgbToLab(targetRgb.r, targetRgb.g, targetRgb.b);
   const paperSpec = hexToSpectrum(paperHex);
-
-  const profiles = enabledDefs.map((def) =>
-    buildStickSpectralProfile(def, {
-      medium,
-      calibratedPalette: options.calibratedPalette,
-      usePigmentPhysics: usePhysics,
-    })
-  );
+  const profileMap = getCachedSolverProfiles(medium, options.calibratedPalette, usePhysics);
+  const cachedProfiles = enabledDefs.map((def) => profileMap.get(def.code)!);
 
   const thickness = wetMode
     ? medium === 'oil-pastel'
@@ -946,142 +1101,321 @@ export function solvePastelRecipes(
         ? 1.65
         : 1.45;
 
-  const evalCombo = (
-    items: ReadonlyArray<{ profile: PastelStickSpectralProfile; ratio: number }>
-  ): Omit<PastelRecipeCandidate, 'rank'> => {
-    const mixed = combinePastelProfilesKS(
-      items.map((it) => ({
-        k: wetMode ? it.profile.kWet : it.profile.kDry,
-        s: wetMode ? it.profile.sWet : it.profile.sDry,
-        ratio: it.ratio,
-        tintStrength: it.profile.tintStrength,
-      }))
-    );
-    const outSpec = blendKubelkaMunkKS(paperSpec, mixed.k, mixed.s, thickness, 1.0);
-    const predLab = spectrumToLab(outSpec);
-    const rawRgb = spectrumToSrgbBytes(outSpec);
+  // Call-scoped scratch buffers (zero heap allocations across all 5,600+ evaluations)
+  const scratchK = new Float32Array(SPECTRUM_BANDS);
+  const scratchS = new Float32Array(SPECTRUM_BANDS);
+  const scratchSpec = new Float32Array(SPECTRUM_BANDS);
+  const blendLabBuf: [number, number, number] = [0, 0, 0];
+  let lastPredR = 0;
+  let lastPredG = 0;
+  let lastPredB = 0;
+  let lastDeltaE = 100;
 
-    // Light endpoint anchoring on opaque dry mixes
-    let errR = 0;
-    let errG = 0;
-    let errB = 0;
-    const tintSum = items.reduce((a, it) => a + it.ratio * it.profile.tintStrength, 0) || 1;
-    let avgOp = 0;
-    for (const it of items) {
-      const share = (it.ratio * it.profile.tintStrength) / tintSum;
-      const err = wetMode ? it.profile.wetErr : it.profile.dryErr;
-      errR += err[0] * share;
-      errG += err[1] * share;
-      errB += err[2] * share;
-      avgOp += it.ratio * it.profile.opacityFactor;
+  const scoreFromScratch = (
+    errR: number,
+    errG: number,
+    errB: number,
+    avgOp: number,
+    complexityPenalty: number
+  ): number => {
+    blendKubelkaMunkKS(paperSpec, scratchK, scratchS, thickness, 1.0, scratchSpec);
+
+    // Single 16-band XYZ dot product produces BOTH spectrum Lab and sRGB bytes
+    let X = 0;
+    let Y = 0;
+    let Z = 0;
+    for (let b = 0; b < SPECTRUM_BANDS; b++) {
+      const refl = scratchSpec[b];
+      X += refl * OBS_X[b];
+      Y += refl * OBS_Y[b];
+      Z += refl * OBS_Z[b];
     }
-    const anchorW = wetMode ? 0.35 : clamp(avgOp * 0.85, 0, 1);
-    const predictedRgb: [number, number, number] = [
-      clamp(Math.round(rawRgb[0] + errR * anchorW), 0, 255),
-      clamp(Math.round(rawRgb[1] + errG * anchorW), 0, 255),
-      clamp(Math.round(rawRgb[2] + errB * anchorW), 0, 255),
-    ];
-    const finalLab = rgbToLab(predictedRgb[0], predictedRgb[1], predictedRgb[2]);
-    const dE = ciede2000(
-      [
-        finalLab[0] * 0.5 + predLab[0] * 0.5,
-        finalLab[1] * 0.5 + predLab[1] * 0.5,
-        finalLab[2] * 0.5 + predLab[2] * 0.5,
-      ],
-      targetLab
-    );
-    const complexityPenalty = items.length === 1 ? 0 : items.length === 2 ? 0.45 : 1.15;
 
-    return {
-      ingredients: [...items]
-        .sort((a, b) => b.ratio - a.ratio)
-        .map((it) => ({
-          code: it.profile.code,
-          name: it.profile.name,
-          hex: it.profile.hex,
-          ratio: Math.round(it.ratio * 1000) / 1000,
-          opacity: it.profile.opacity,
-          tintStrength: it.profile.tintStrength,
-        })),
-      predictedHex: rgbToHex(predictedRgb[0], predictedRgb[1], predictedRgb[2]),
-      predictedRgb,
-      deltaE: Math.round(dE * 10) / 10,
-      score: dE + complexityPenalty,
-      techniqueTip: buildTechniqueTip(items, wetMode),
-    };
+    const xN = X / 0.95047;
+    const yN = Y;
+    const zN = Z / 1.08883;
+    const fx = xN > 0.008856 ? Math.cbrt(xN) : 7.787 * xN + 16 / 116;
+    const fy = yN > 0.008856 ? Math.cbrt(yN) : 7.787 * yN + 16 / 116;
+    const fz = zN > 0.008856 ? Math.cbrt(zN) : 7.787 * zN + 16 / 116;
+    const predL = 116 * fy - 16;
+    const predA = 500 * (fx - fy);
+    const predB = 200 * (fy - fz);
+
+    const rawR = fastLinearToSrgbByte(3.2406 * X - 1.5372 * Y - 0.4986 * Z);
+    const rawG = fastLinearToSrgbByte(-0.9689 * X + 1.8758 * Y + 0.0415 * Z);
+    const rawB = fastLinearToSrgbByte(0.0557 * X - 0.2040 * Y + 1.0570 * Z);
+
+    const anchorW = wetMode ? 0.35 : clamp(avgOp * 0.85, 0, 1);
+    const pr = clamp(Math.round(rawR + errR * anchorW), 0, 255);
+    const pg = clamp(Math.round(rawG + errG * anchorW), 0, 255);
+    const pb = clamp(Math.round(rawB + errB * anchorW), 0, 255);
+    lastPredR = pr;
+    lastPredG = pg;
+    lastPredB = pb;
+
+    const sr = SRGB_TO_LIN_256[pr];
+    const sg = SRGB_TO_LIN_256[pg];
+    const sb = SRGB_TO_LIN_256[pb];
+    const fx2 = (sr * 0.4124564 + sg * 0.3575761 + sb * 0.1804375) / 0.95047;
+    const fy2 = sr * 0.2126729 + sg * 0.7151522 + sb * 0.0721750;
+    const fz2 = (sr * 0.0193339 + sg * 0.1191920 + sb * 0.9503041) / 1.08883;
+    const ffx2 = fx2 > 0.008856 ? Math.cbrt(fx2) : 7.787 * fx2 + 16 / 116;
+    const ffy2 = fy2 > 0.008856 ? Math.cbrt(fy2) : 7.787 * fy2 + 16 / 116;
+    const ffz2 = fz2 > 0.008856 ? Math.cbrt(fz2) : 7.787 * fz2 + 16 / 116;
+    const finL = 116 * ffy2 - 16;
+    const finA = 500 * (ffx2 - ffy2);
+    const finB = 200 * (ffy2 - ffz2);
+
+    blendLabBuf[0] = (finL + predL) * 0.5;
+    blendLabBuf[1] = (finA + predA) * 0.5;
+    blendLabBuf[2] = (finB + predB) * 0.5;
+    const dE = ciede2000(blendLabBuf, targetLab);
+    lastDeltaE = dE;
+    return dE + complexityPenalty;
   };
 
-  const candidates: Array<Omit<PastelRecipeCandidate, 'rank'>> = [];
+  const score1 = (p0: CachedSolverStickProfile): number => {
+    const prof = p0.profile;
+    const sSrc = wetMode ? prof.sWet : prof.sDry;
+    const ksSrc = wetMode ? p0.ksWet16 : p0.ksDry16;
+    for (let b = 0; b < SPECTRUM_BANDS; b++) {
+      const sv = Math.max(1e-4, sSrc[b]);
+      scratchS[b] = sv;
+      scratchK[b] = ksSrc[b] * sv;
+    }
+    const err = wetMode ? prof.wetErr : prof.dryErr;
+    return scoreFromScratch(err[0], err[1], err[2], prof.opacityFactor, 0);
+  };
+
+  const score2 = (
+    p0: CachedSolverStickProfile,
+    r0: number,
+    p1: CachedSolverStickProfile,
+    r1: number
+  ): number => {
+    const pr0 = p0.profile;
+    const pr1 = p1.profile;
+    const s0 = wetMode ? pr0.sWet : pr0.sDry;
+    const s1 = wetMode ? pr1.sWet : pr1.sDry;
+    const ks0 = wetMode ? p0.ksWet16 : p0.ksDry16;
+    const ks1 = wetMode ? p1.ksWet16 : p1.ksDry16;
+    const w0 = r0 * Math.max(0.1, pr0.tintStrength);
+    const w1 = r1 * Math.max(0.1, pr1.tintStrength);
+    const invT = 1 / Math.max(1e-12, w0 + w1);
+    const t0 = w0 * invT;
+    const t1 = w1 * invT;
+    for (let b = 0; b < SPECTRUM_BANDS; b++) {
+      const sMix = Math.max(1e-4, s0[b]) * r0 + Math.max(1e-4, s1[b]) * r1;
+      const ksMix = ks0[b] * t0 + ks1[b] * t1;
+      scratchS[b] = sMix;
+      scratchK[b] = ksMix * sMix;
+    }
+    const e0 = wetMode ? pr0.wetErr : pr0.dryErr;
+    const e1 = wetMode ? pr1.wetErr : pr1.dryErr;
+    return scoreFromScratch(
+      e0[0] * t0 + e1[0] * t1,
+      e0[1] * t0 + e1[1] * t1,
+      e0[2] * t0 + e1[2] * t1,
+      pr0.opacityFactor * r0 + pr1.opacityFactor * r1,
+      0.45
+    );
+  };
+
+  const score3 = (
+    p0: CachedSolverStickProfile,
+    r0: number,
+    p1: CachedSolverStickProfile,
+    r1: number,
+    p2: CachedSolverStickProfile,
+    r2: number
+  ): number => {
+    const pr0 = p0.profile;
+    const pr1 = p1.profile;
+    const pr2 = p2.profile;
+    const s0 = wetMode ? pr0.sWet : pr0.sDry;
+    const s1 = wetMode ? pr1.sWet : pr1.sDry;
+    const s2 = wetMode ? pr2.sWet : pr2.sDry;
+    const ks0 = wetMode ? p0.ksWet16 : p0.ksDry16;
+    const ks1 = wetMode ? p1.ksWet16 : p1.ksDry16;
+    const ks2 = wetMode ? p2.ksWet16 : p2.ksDry16;
+    const w0 = r0 * Math.max(0.1, pr0.tintStrength);
+    const w1 = r1 * Math.max(0.1, pr1.tintStrength);
+    const w2 = r2 * Math.max(0.1, pr2.tintStrength);
+    const invT = 1 / Math.max(1e-12, w0 + w1 + w2);
+    const t0 = w0 * invT;
+    const t1 = w1 * invT;
+    const t2 = w2 * invT;
+    for (let b = 0; b < SPECTRUM_BANDS; b++) {
+      const sMix =
+        Math.max(1e-4, s0[b]) * r0 + Math.max(1e-4, s1[b]) * r1 + Math.max(1e-4, s2[b]) * r2;
+      const ksMix = ks0[b] * t0 + ks1[b] * t1 + ks2[b] * t2;
+      scratchS[b] = sMix;
+      scratchK[b] = ksMix * sMix;
+    }
+    const e0 = wetMode ? pr0.wetErr : pr0.dryErr;
+    const e1 = wetMode ? pr1.wetErr : pr1.dryErr;
+    const e2 = wetMode ? pr2.wetErr : pr2.dryErr;
+    return scoreFromScratch(
+      e0[0] * t0 + e1[0] * t1 + e2[0] * t2,
+      e0[1] * t0 + e1[1] * t1 + e2[1] * t2,
+      e0[2] * t0 + e1[2] * t1 + e2[2] * t2,
+      pr0.opacityFactor * r0 + pr1.opacityFactor * r1 + pr2.opacityFactor * r2,
+      1.15
+    );
+  };
+
+  interface RawScoredCandidate {
+    items: Array<{ cp: CachedSolverStickProfile; ratio: number }>;
+    predR: number;
+    predG: number;
+    predB: number;
+    deltaE: number;
+    score: number;
+  }
+
+  const rawCandidates: RawScoredCandidate[] = [];
 
   // 1-stick matches
-  for (const prof of profiles) {
-    candidates.push(evalCombo([{ profile: prof, ratio: 1 }]));
+  for (let i = 0; i < cachedProfiles.length; i++) {
+    const cp = cachedProfiles[i];
+    const score = score1(cp);
+    rawCandidates.push({
+      items: [{ cp, ratio: 1 }],
+      predR: lastPredR,
+      predG: lastPredG,
+      predB: lastPredB,
+      deltaE: lastDeltaE,
+      score,
+    });
   }
 
   // 2-stick mixes across a fine physical ratio grid (includes 5% & 10% for high-tinting darks)
   const pairRatios = [0.05, 0.1, 0.15, 0.25, 0.35, 0.5, 0.65, 0.75, 0.85, 0.9, 0.95];
   const bestPairs: Array<{ i: number; j: number; rA: number; score: number }> = [];
 
-  if (maxSticks >= 2 && profiles.length >= 2) {
-    for (let i = 0; i < profiles.length; i++) {
-      for (let j = i + 1; j < profiles.length; j++) {
-        let bestForPair: Omit<PastelRecipeCandidate, 'rank'> | null = null;
+  if (maxSticks >= 2 && cachedProfiles.length >= 2) {
+    for (let i = 0; i < cachedProfiles.length; i++) {
+      const pi = cachedProfiles[i];
+      for (let j = i + 1; j < cachedProfiles.length; j++) {
+        const pj = cachedProfiles[j];
+        let bestScore = Infinity;
         let bestRatioA = 0.5;
-        for (const rA of pairRatios) {
-          const res = evalCombo([
-            { profile: profiles[i], ratio: rA },
-            { profile: profiles[j], ratio: 1 - rA },
-          ]);
-          if (!bestForPair || res.score < bestForPair.score) {
-            bestForPair = res;
+        let bestDE = 100;
+        let bestR = 0;
+        let bestG = 0;
+        let bestB = 0;
+        for (let ri = 0; ri < pairRatios.length; ri++) {
+          const rA = pairRatios[ri];
+          const sc = score2(pi, rA, pj, 1 - rA);
+          if (sc < bestScore) {
+            bestScore = sc;
             bestRatioA = rA;
+            bestDE = lastDeltaE;
+            bestR = lastPredR;
+            bestG = lastPredG;
+            bestB = lastPredB;
           }
         }
-        if (bestForPair) {
-          candidates.push(bestForPair);
-          bestPairs.push({ i, j, rA: bestRatioA, score: bestForPair.score });
-        }
+        rawCandidates.push({
+          items: [
+            { cp: pi, ratio: bestRatioA },
+            { cp: pj, ratio: 1 - bestRatioA },
+          ],
+          predR: bestR,
+          predG: bestG,
+          predB: bestB,
+          deltaE: bestDE,
+          score: bestScore,
+        });
+        bestPairs.push({ i, j, rA: bestRatioA, score: bestScore });
       }
     }
   }
 
   // 3-stick mixes: refine top 10 pairs by adding a 3rd enabled stick at modest ratios
-  if (maxSticks >= 3 && profiles.length >= 3 && bestPairs.length > 0) {
+  if (maxSticks >= 3 && cachedProfiles.length >= 3 && bestPairs.length > 0) {
     bestPairs.sort((a, b) => a.score - b.score);
     const seedPairs = bestPairs.slice(0, 10);
     const thirdRatios = [0.1, 0.2, 0.35];
     for (const pair of seedPairs) {
-      for (let k = 0; k < profiles.length; k++) {
+      const pi = cachedProfiles[pair.i];
+      const pj = cachedProfiles[pair.j];
+      for (let k = 0; k < cachedProfiles.length; k++) {
         if (k === pair.i || k === pair.j) continue;
-        let bestTriplet: Omit<PastelRecipeCandidate, 'rank'> | null = null;
-        for (const rC of thirdRatios) {
+        const pk = cachedProfiles[k];
+        let bestScore = Infinity;
+        let bestRC = 0.1;
+        let bestDE = 100;
+        let bestR = 0;
+        let bestG = 0;
+        let bestB = 0;
+        for (let ri = 0; ri < thirdRatios.length; ri++) {
+          const rC = thirdRatios[ri];
           const rem = 1 - rC;
-          const res = evalCombo([
-            { profile: profiles[pair.i], ratio: rem * pair.rA },
-            { profile: profiles[pair.j], ratio: rem * (1 - pair.rA) },
-            { profile: profiles[k], ratio: rC },
-          ]);
-          if (!bestTriplet || res.score < bestTriplet.score) {
-            bestTriplet = res;
+          const sc = score3(pi, rem * pair.rA, pj, rem * (1 - pair.rA), pk, rC);
+          if (sc < bestScore) {
+            bestScore = sc;
+            bestRC = rC;
+            bestDE = lastDeltaE;
+            bestR = lastPredR;
+            bestG = lastPredG;
+            bestB = lastPredB;
           }
         }
-        if (bestTriplet) candidates.push(bestTriplet);
+        const rem = 1 - bestRC;
+        rawCandidates.push({
+          items: [
+            { cp: pi, ratio: rem * pair.rA },
+            { cp: pj, ratio: rem * (1 - pair.rA) },
+            { cp: pk, ratio: bestRC },
+          ],
+          predR: bestR,
+          predG: bestG,
+          predB: bestB,
+          deltaE: bestDE,
+          score: bestScore,
+        });
       }
     }
   }
 
-  // Deduplicate by sorted stick code set (keep best ratio per unique combination of sticks)
-  candidates.sort((a, b) => a.score - b.score);
+  // Deduplicate by sorted stick code set and materialize full UI strings ONLY for the final topK winners
+  rawCandidates.sort((a, b) => a.score - b.score);
   const seenKey = new Set<string>();
   const ranked: PastelRecipeCandidate[] = [];
-  for (const cand of candidates) {
-    const key = cand.ingredients
-      .map((x) => x.code)
+  for (const cand of rawCandidates) {
+    const key = cand.items
+      .map((x) => x.cp.profile.code)
       .sort()
       .join('+');
     if (seenKey.has(key)) continue;
     seenKey.add(key);
-    ranked.push({ ...cand, rank: ranked.length + 1 });
+
+    const sortedItems = [...cand.items].sort((a, b) => b.ratio - a.ratio);
+    const predictedRgb: [number, number, number] = [cand.predR, cand.predG, cand.predB];
+    ranked.push({
+      rank: ranked.length + 1,
+      ingredients: sortedItems.map((it) => ({
+        code: it.cp.profile.code,
+        name: it.cp.profile.name,
+        hex: it.cp.profile.hex,
+        ratio: Math.round(it.ratio * 1000) / 1000,
+        opacity: it.cp.profile.opacity,
+        tintStrength: it.cp.profile.tintStrength,
+      })),
+      predictedHex: rgbToHex(cand.predR, cand.predG, cand.predB),
+      predictedRgb,
+      deltaE: Math.round(cand.deltaE * 10) / 10,
+      score: cand.score,
+      techniqueTip: buildTechniqueTip(
+        cand.items.map((it) => ({
+          profile: it.cp.profile,
+          ratio: it.ratio,
+          labL: it.cp.labL,
+        })),
+        wetMode
+      ),
+    });
     if (ranked.length >= topK) break;
   }
 
@@ -1099,32 +1433,23 @@ export function solvePastelRecipes(
   let suggestedMissingStick: PastelRecipeSolveResult['suggestedMissingStick'];
   if (bestDeltaE > 4.5 && enabledDefs.length < NEOCOLOR_II_30_SET.length) {
     const disabledDefs = NEOCOLOR_II_30_SET.filter((d) => !enabledSet.has(d.code));
-    // Check each disabled stick alone and paired with top 5 closest enabled sticks
-    const topEnabled = [...profiles]
-      .sort(
-        (a, b) =>
-          ciede2000(rgbToLab(a.r, a.g, a.b), targetLab) -
-          ciede2000(rgbToLab(b.r, b.g, b.b), targetLab)
-      )
+    const topEnabled = [...cachedProfiles]
+      .sort((a, b) => ciede2000(a.lab, targetLab) - ciede2000(b.lab, targetLab))
       .slice(0, 5);
 
     let bestMissing: PastelRecipeSolveResult['suggestedMissingStick'];
     const coarseRatios = [0.25, 0.5, 0.75];
 
     for (const dDef of disabledDefs) {
-      const dProf = buildStickSpectralProfile(dDef, {
-        medium,
-        calibratedPalette: options.calibratedPalette,
-        usePigmentPhysics: usePhysics,
-      });
-      let bestForDef = evalCombo([{ profile: dProf, ratio: 1 }]).deltaE;
+      const dCp = profileMap.get(dDef.code)!;
+      score1(dCp);
+      let bestForDef = Math.round(lastDeltaE * 10) / 10;
       if (maxSticks >= 2) {
-        for (const eProf of topEnabled) {
-          for (const rA of coarseRatios) {
-            const dE = evalCombo([
-              { profile: dProf, ratio: rA },
-              { profile: eProf, ratio: 1 - rA },
-            ]).deltaE;
+        for (const eCp of topEnabled) {
+          for (let ri = 0; ri < coarseRatios.length; ri++) {
+            const rA = coarseRatios[ri];
+            score2(dCp, rA, eCp, 1 - rA);
+            const dE = Math.round(lastDeltaE * 10) / 10;
             if (dE < bestForDef) bestForDef = dE;
           }
         }
@@ -1136,7 +1461,7 @@ export function solvePastelRecipes(
         bestMissing = {
           code: dDef.code,
           name: dDef.name,
-          hex: dProf.hex,
+          hex: dCp.profile.hex,
           improvedDeltaE: bestForDef,
         };
       }

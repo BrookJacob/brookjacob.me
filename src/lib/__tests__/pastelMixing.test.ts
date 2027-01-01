@@ -337,4 +337,27 @@ describe('pastelMixing — Kubelka-Munk spectral pastel mixing', () => {
     );
     expect(aMix).toBeLessThan(-12);
   });
+
+  it('solves 3-stick recipes cleanly across all 30 sticks with deterministic ranked output', () => {
+    const all30 = NEOCOLOR_II_30_SET.map((s) => s.code);
+    const res1 = solvePastelRecipes('#6b8e78', all30, {
+      paperHex: '#f5f1e8',
+      medium: 'neocolor-ii',
+      maxSticks: 3,
+      topK: 5,
+    });
+    const res2 = solvePastelRecipes('#6b8e78', all30, {
+      paperHex: '#f5f1e8',
+      medium: 'neocolor-ii',
+      maxSticks: 3,
+      topK: 5,
+    });
+
+    expect(res1.recipes.length).toBe(5);
+    expect(res1.bestDeltaE).toBeLessThan(4.5);
+    expect(res1).toEqual(res2);
+    for (let i = 1; i < res1.recipes.length; i++) {
+      expect(res1.recipes[i].score).toBeGreaterThanOrEqual(res1.recipes[i - 1].score);
+    }
+  });
 });
