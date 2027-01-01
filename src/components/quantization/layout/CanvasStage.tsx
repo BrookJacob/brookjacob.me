@@ -43,39 +43,54 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
   );
 
   const [splitPercent, setSplitPercent] = useState<number>(50);
-  const [isDraggingSplit, setIsDraggingSplit] = useState<boolean>(false);
   const innerStageRef = useRef<HTMLDivElement>(null);
+  const outputClipRef = useRef<HTMLDivElement>(null);
+  const splitHandleRef = useRef<HTMLDivElement>(null);
+  const isDraggingSplitRef = useRef<boolean>(false);
+  const liveSplitPercentRef = useRef<number>(50);
+  const splitDragRectRef = useRef<DOMRect | null>(null);
+  if (!isDraggingSplitRef.current) {
+    liveSplitPercentRef.current = splitPercent;
+  }
 
   const canvasImageRendering =
     view.viewportZoom >= PIXELATED_ZOOM_THRESHOLD ? ('pixelated' as const) : ('auto' as const);
 
   const updateSplitFromClientX = (clientX: number) => {
-    const stage = innerStageRef.current;
-    if (!stage) return;
-    const rect = stage.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const pct = ((clientX - rect.left) / rect.width) * 100;
-    setSplitPercent(Math.max(5, Math.min(95, pct)));
+    const rect = splitDragRectRef.current ?? innerStageRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0) return;
+    const pct = Math.max(5, Math.min(95, ((clientX - rect.left) / rect.width) * 100));
+    liveSplitPercentRef.current = pct;
+    if (outputClipRef.current) {
+      outputClipRef.current.style.clipPath = `inset(0 0 0 ${pct}%)`;
+    }
+    if (splitHandleRef.current) {
+      splitHandleRef.current.style.left = `${pct}%`;
+      splitHandleRef.current.setAttribute('aria-valuenow', String(Math.round(pct)));
+    }
   };
 
   const handleDividerPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (view.isEyedropperActive) return;
     e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    setIsDraggingSplit(true);
+    isDraggingSplitRef.current = true;
+    splitDragRectRef.current = innerStageRef.current?.getBoundingClientRect() ?? null;
     updateSplitFromClientX(e.clientX);
   };
 
   const handleDividerPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDraggingSplit) return;
+    if (!isDraggingSplitRef.current) return;
     e.stopPropagation();
     updateSplitFromClientX(e.clientX);
   };
 
   const handleDividerPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!isDraggingSplit) return;
+    if (!isDraggingSplitRef.current) return;
     e.stopPropagation();
-    setIsDraggingSplit(false);
+    isDraggingSplitRef.current = false;
+    splitDragRectRef.current = null;
+    setSplitPercent(liveSplitPercentRef.current);
   };
 
   const isPaintToolActive = paint.paintTool !== 'none';
@@ -102,7 +117,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
       }
       const rect = stage.getBoundingClientRect();
       const clickPct = ((e.clientX - rect.left) / rect.width) * 100;
-      view.handleEyedropperSample(coord, clickPct < splitPercent ? 'source' : 'output');
+      view.handleEyedropperSample(coord, clickPct < liveSplitPercentRef.current ? 'source' : 'output');
       return;
     }
 
@@ -283,6 +298,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
 
             {/* Output Canvas */}
             <div
+              ref={outputClipRef}
               className={
                 viewMode === 'split'
                   ? 'absolute inset-0 w-full h-full pointer-events-none'
@@ -340,6 +356,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
                   {splitCompareBase === 'raw' ? 'Smoothed' : 'Output'}
                 </span>
                 <div
+                  ref={splitHandleRef}
                   role="slider"
                   tabIndex={0}
                   aria-label="Split comparison divider"
@@ -349,6 +366,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
                   onPointerDown={handleDividerPointerDown}
                   onPointerMove={handleDividerPointerMove}
                   onPointerUp={handleDividerPointerUp}
+                  onPointerCancel={handleDividerPointerUp}
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowLeft') {
                       e.preventDefault();
