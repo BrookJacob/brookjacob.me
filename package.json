@@ -15,6 +15,7 @@
     "astro": "astro",
     "optimize-images": "node scripts/optimize-hover-images.js",
     "sync-prints": "node scripts/sync-prints.js",
+    "seed-case-studies": "node scripts/seed-case-studies.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
