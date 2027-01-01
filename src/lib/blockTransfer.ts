@@ -481,9 +481,10 @@ export function buildTransferRgba(params: {
   }
 
   const thresh = clamp(edgeThreshold, 5, 180);
+  const threshSq = (thresh * 4) * (thresh * 4);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
-      let edgeMag = 0;
+      let isEdge = false;
       if (x > 0 && x < width - 1 && y > 0 && y < height - 1) {
         const idx = y * width + x;
         const gx =
@@ -500,11 +501,10 @@ export function buildTransferRgba(params: {
           luma[idx + width - 1] +
           2 * luma[idx + width] +
           luma[idx + width + 1];
-        edgeMag = Math.hypot(gx, gy) * 0.25;
+        isEdge = gx * gx + gy * gy >= threshSq;
       }
 
       const d = (y * width + x) * 4;
-      const isEdge = edgeMag >= thresh;
       if (mode === 'carving-outlines') {
         if (isEdge) {
           out[d] = 18;
