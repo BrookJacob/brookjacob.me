@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  buildEngravingSvg,
   generateEngraving,
   type EngravingParams,
   type EngravingResult,
@@ -26,12 +27,16 @@ export function useEngravingHatchingWorker(
 
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
+  const latestGenReqIdRef = useRef(0);
   const busyRef = useRef(false);
   const busyIsFullHighResRef = useRef(false);
   const busyStartedAtRef = useRef(0);
   const pendingRef = useRef<(() => void) | null>(null);
   const syncedImageKeyRef = useRef<string>('');
   const prevStrokeKeyRef = useRef<string>('');
+  const pendingSvgExportsRef = useRef<
+    Map<number, { resolve: (svg: string) => void; reject: (err: Error) => void }>
+  >(new Map());
 
   const spawnWorker = useCallback((): Worker | null => {
     if (typeof Worker === 'undefined') return null;
@@ -45,8 +50,24 @@ export function useEngravingHatchingWorker(
     };
     worker.onmessage = (event: MessageEvent<EngravingWorkerResponse>) => {
       const msg = event.data;
+      if (msg.kind === 'svg-result') {
+        const exp = pendingSvgExportsRef.current.get(msg.requestId);
+        if (exp) {
+          pendingSvgExportsRef.current.delete(msg.requestId);
+          exp.resolve(msg.svg);
+        }
+        return;
+      }
+      if (msg.kind === 'error') {
+        const exp = pendingSvgExportsRef.current.get(msg.requestId);
+        if (exp) {
+          pendingSvgExportsRef.current.delete(msg.requestId);
+          exp.reject(new Error(msg.error));
+          return;
+        }
+      }
       if (msg.kind === 'progress') {
-        if (msg.requestId === reqIdRef.current) {
+        if (msg.requestId === latestGenReqIdRef.current) {
           setProgress(msg.progress);
         }
         return;
@@ -59,7 +80,7 @@ export function useEngravingHatchingWorker(
       }
       busyRef.current = false;
       busyIsFullHighResRef.current = false;
-      if (msg.requestId === reqIdRef.current) {
+      if (msg.requestId === latestGenReqIdRef.current) {
         setProgress(null);
         if (msg.kind === 'error') {
           setError(msg.error);
@@ -77,6 +98,10 @@ export function useEngravingHatchingWorker(
       setProgress(null);
       setIsProcessing(false);
       setError(err.message || 'Engraving worker failed.');
+      for (const [, exp] of pendingSvgExportsRef.current) {
+        exp.reject(new Error(err.message || 'Engraving worker failed.'));
+      }
+      pendingSvgExportsRef.current.clear();
       flushPending();
     };
     syncedImageKeyRef.current = '';
@@ -90,6 +115,10 @@ export function useEngravingHatchingWorker(
       pendingRef.current = null;
       busyRef.current = false;
       busyIsFullHighResRef.current = false;
+      for (const [, exp] of pendingSvgExportsRef.current) {
+        exp.reject(new Error('Engraving worker terminated.'));
+      }
+      pendingSvgExportsRef.current.clear();
       workerRef.current?.terminate();
       workerRef.current = null;
     };
@@ -136,6 +165,7 @@ export function useEngravingHatchingWorker(
       const c = sourceCanvasRef.current;
       if (!c || c.width === 0 || c.height === 0) return;
       const reqId = ++reqIdRef.current;
+      latestGenReqIdRef.current = reqId;
       setIsProcessing(true);
 
       const worker = workerRef.current;
@@ -148,7 +178,8 @@ export function useEngravingHatchingWorker(
           const ctx = c.getContext('2d', { willReadFrequently: true });
           if (!ctx) return;
           const imgData = ctx.getImageData(0, 0, c.width, c.height);
-          pixels = new Uint8ClampedArray(imgData.data);
+          // Zero-copy transfer: imgData.data owns a fresh unshared ArrayBuffer
+          pixels = imgData.data;
           transfers.push(pixels.buffer);
           syncedImageKeyRef.current = imgKey;
         }
@@ -158,6 +189,7 @@ export function useEngravingHatchingWorker(
         busyStartedAtRef.current = performance.now();
 
         const msg: EngravingWorkerRequest = {
+          type: 'generate',
           requestId: reqId,
           imageVersion,
           width: c.width,
@@ -189,6 +221,7 @@ export function useEngravingHatchingWorker(
       if (worker && busyRef.current) {
         if (
           busyIsFullHighResRef.current &&
+          pendingSvgExportsRef.current.size === 0 &&
           performance.now() - busyStartedAtRef.current > FULL_RES_ABORT_MS
         ) {
           worker.terminate();
@@ -220,5 +253,35 @@ export function useEngravingHatchingWorker(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourceCanvasRef, imageVersion, strokeKey, preflightKey, spawnWorker]);
 
-  return { result, progress, isProcessing, error };
+  const exportSvgAsync = useCallback(
+    (
+      fallbackResult: EngravingResult | null,
+      options: {
+        inkHex: string;
+        paperHex: string;
+        includeBackground: boolean;
+        mirrored: boolean;
+        physicalWidthMm: number;
+      }
+    ): Promise<string> => {
+      const worker = workerRef.current;
+      if (!worker) {
+        if (!fallbackResult) return Promise.reject(new Error('No engraving result available.'));
+        return Promise.resolve(buildEngravingSvg(fallbackResult, options));
+      }
+      const reqId = ++reqIdRef.current;
+      return new Promise((resolve, reject) => {
+        pendingSvgExportsRef.current.set(reqId, { resolve, reject });
+        const msg: EngravingWorkerRequest = {
+          type: 'export-svg',
+          requestId: reqId,
+          options,
+        };
+        worker.postMessage(msg);
+      });
+    },
+    []
+  );
+
+  return { result, progress, isProcessing, error, exportSvgAsync };
 }

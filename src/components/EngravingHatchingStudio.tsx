@@ -11,7 +11,6 @@ import {
   CARVING_MEDIUM_OPTIONS,
   CARVING_MEDIUM_PRESETS,
   DEFAULT_ENGRAVING_PARAMS,
-  buildEngravingSvg,
   renderEngravingPreviewRgba,
   type CarvingMediumId,
   type EngravingParams,
@@ -19,13 +18,13 @@ import {
   type GuillocheStyle,
 } from '../lib/engravingHatching';
 import { useEngravingHatchingWorker } from '../hooks/useEngravingHatchingWorker';
-import { putRgbaToCanvas } from '../lib/canvasUtils';
+import { getReusableImageData } from '../lib/canvasUtils';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
   validateImageTransforms,
   type ImageTransforms,
 } from '../lib/imageTransforms';
-import { encode1BitGrayscalePng } from '../lib/pngExport';
+import { encode1BitGrayscalePngFromPredicate } from '../lib/pngExport';
 import {
   buildHandoffUrl,
   canvasToPngBytes,
@@ -55,6 +54,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  bytesToBlob,
   clampWorkingResolution,
   clearDraft,
   downloadBlob,
@@ -356,11 +356,13 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { result, progress: liveProgress, isProcessing, error: workerError } = useEngravingHatchingWorker(
-    sourceCanvasRef,
-    image.imageVersion,
-    params
-  );
+  const {
+    result,
+    progress: liveProgress,
+    isProcessing,
+    error: workerError,
+    exportSvgAsync,
+  } = useEngravingHatchingWorker(sourceCanvasRef, image.imageVersion, params);
 
   useEffect(() => {
     if (workerError) ws.notify(workerError, 'error');
@@ -369,8 +371,19 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   useEffect(() => {
     const canvas = outputCanvasRef.current;
     if (!canvas || !result || result.width === 0 || result.height === 0) return;
-    const rgba = renderEngravingPreviewRgba(result, params.inkHex, params.paperHex, params.showFragilityOverlay);
-    putRgbaToCanvas(canvas, rgba, result.width, result.height);
+    if (canvas.width !== result.width) canvas.width = result.width;
+    if (canvas.height !== result.height) canvas.height = result.height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+    const imgData = getReusableImageData(canvas, ctx, result.width, result.height);
+    renderEngravingPreviewRgba(
+      result,
+      params.inkHex,
+      params.paperHex,
+      params.showFragilityOverlay,
+      imgData.data
+    );
+    ctx.putImageData(imgData, 0, 0);
     setOutputRenderVersion((v) => v + 1);
   }, [result, params.inkHex, params.paperHex, params.showFragilityOverlay]);
 
@@ -396,38 +409,38 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   const handleDownload1BitPng = useCallback(async () => {
     if (!result) return;
     const { width, height, inkMask } = result;
-    const gray = new Uint8Array(width * height);
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        gray[row + x] = inkMask[row + (isMirrored ? width - 1 - x : x)] > 127 ? 0 : 255;
-      }
-    }
-    const pngBytes = await encode1BitGrayscalePng(gray, width, height, exportDpi);
-    const copy = new Uint8Array(pngBytes.byteLength);
-    copy.set(pngBytes);
+    const pngBytes = await encode1BitGrayscalePngFromPredicate(
+      width,
+      height,
+      exportDpi,
+      (x, y) => inkMask[y * width + (isMirrored ? width - 1 - x : x)] <= 127
+    );
     downloadBlob(
-      new Blob([copy], { type: 'image/png' }),
+      bytesToBlob(pngBytes, 'image/png'),
       `${getFilenameStem(image.sourceFilenameStem)}-${params.pattern}-${exportDpi}dpi${isMirrored ? '-mirrored' : ''}.png`
     );
     ws.notify(`Exported 1-bit ${exportDpi} DPI PNG plate.`);
   }, [result, isMirrored, exportDpi, image.sourceFilenameStem, params.pattern, ws.notify]);
 
-  const handleDownloadSvg = useCallback(() => {
+  const handleDownloadSvg = useCallback(async () => {
     if (!result) return;
-    const svg = buildEngravingSvg(result, {
-      inkHex: params.inkHex,
-      paperHex: params.paperHex,
-      includeBackground: includeSvgBg,
-      mirrored: isMirrored,
-      physicalWidthMm: params.printWidthIn * 25.4,
-    });
-    downloadBlob(
-      new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
-      `${getFilenameStem(image.sourceFilenameStem)}-${params.pattern}-${Math.round(params.printWidthIn * 25.4)}mm${isMirrored ? '-mirrored' : ''}.svg`
-    );
-    ws.notify('Exported lossless physical-mm vector SVG.');
-  }, [result, params, includeSvgBg, isMirrored, image.sourceFilenameStem, ws.notify]);
+    try {
+      const svg = await exportSvgAsync(result, {
+        inkHex: params.inkHex,
+        paperHex: params.paperHex,
+        includeBackground: includeSvgBg,
+        mirrored: isMirrored,
+        physicalWidthMm: params.printWidthIn * 25.4,
+      });
+      downloadBlob(
+        new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }),
+        `${getFilenameStem(image.sourceFilenameStem)}-${params.pattern}-${Math.round(params.printWidthIn * 25.4)}mm${isMirrored ? '-mirrored' : ''}.svg`
+      );
+      ws.notify('Exported lossless physical-mm vector SVG.');
+    } catch (err) {
+      ws.notify(err instanceof Error ? err.message : 'Failed to export SVG.', 'error');
+    }
+  }, [result, exportSvgAsync, params.inkHex, params.paperHex, params.pattern, params.printWidthIn, includeSvgBg, isMirrored, image.sourceFilenameStem, ws.notify]);
 
   const handleSendToBlockTransfer = useCallback(async () => {
     const canvas = outputCanvasRef.current;
@@ -841,6 +854,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
         <>
           <input ref={fileInputRef} type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp" onChange={image.handleFileUpload} aria-label="Upload source image" className="hidden" />
           <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} isCompact={ws.isCompact} />
+          {ws.isExportOpen && (
           <StudioExportDialog
             open={ws.isExportOpen}
             onOpenChange={ws.setIsExportOpen}
@@ -870,7 +884,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
                       <button type="button" disabled={!result} onClick={() => void handleDownload1BitPng()} className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer">
                         <IconExport className="w-4 h-4" /> <span>1-Bit PNG ({exportDpi} DPI)</span>
                       </button>
-                      <button type="button" disabled={!result} onClick={handleDownloadSvg} className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-paper-border dark:border-carbon-border font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer">
+                      <button type="button" disabled={!result} onClick={() => void handleDownloadSvg()} className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-paper-border dark:border-carbon-border font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer">
                         <IconExport className="w-4 h-4" /> <span>Vector SVG (mm)</span>
                       </button>
                     </div>
@@ -937,6 +951,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
               },
             ]}
           />
+          )}
           {ws.isImageEditorOpen && (
             <Suspense fallback={null}>
               <ImageEditorDialog

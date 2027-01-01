@@ -218,12 +218,20 @@ export function buildDarknessField(
   const c = clamp(contrast, 0.25, 3.0);
   const g = clamp(gamma, 0.2, 4.0);
 
+  // Precompute 1024-entry contrast+gamma LUT to eliminate per-pixel Math.pow calls
+  const LUT_MAX = 1023;
+  const toneLut = new Float32Array(LUT_MAX + 1);
+  for (let i = 0; i <= LUT_MAX; i++) {
+    const luma = i / LUT_MAX;
+    let d = invertTone ? luma : 1 - luma;
+    d = clamp((d - 0.5) * c + 0.5, 0, 1);
+    toneLut[i] = g === 1 ? d : Math.pow(d, g);
+  }
+
+  const lumaScale = LUT_MAX / 255;
   for (let p = 0, i = 0; p < n; p++, i += 4) {
-    const luma = (0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]) / 255;
-    let darkness = invertTone ? luma : 1 - luma;
-    darkness = clamp((darkness - 0.5) * c + 0.5, 0, 1);
-    if (g !== 1) darkness = Math.pow(darkness, g);
-    out[p] = darkness;
+    const lumaIdx = ((0.2126 * rgba[i] + 0.7152 * rgba[i + 1] + 0.0722 * rgba[i + 2]) * lumaScale + 0.5) | 0;
+    out[p] = toneLut[lumaIdx > LUT_MAX ? LUT_MAX : lumaIdx];
   }
   return out;
 }
@@ -857,9 +865,13 @@ function generateGuillocheLines(
   return lines;
 }
 
+const MAX_VORONOI_GRID_DIM = 1024;
+
 /**
  * Generate Weighted Voronoi Stippling via exact O(W·H) separable 2D Euclidean Voronoi
  * (Felzenszwalb-Huttenlocher lower envelope) and darkness-weighted Lloyd relaxation (Secord).
+ * Automatically runs relaxation on a <= 1024px grid on ultra-high-res images and scales
+ * coordinates & radii back cleanly (up to 16× less RAM and 16× faster at 4K).
  */
 function generateStipples(
   darkness: Float32Array,
@@ -869,6 +881,48 @@ function generateStipples(
 ): StipplePoint[] {
   const n = width * height;
   if (n === 0) return [];
+
+  const longest = Math.max(width, height);
+  if (longest > MAX_VORONOI_GRID_DIM) {
+    const scale = MAX_VORONOI_GRID_DIM / longest;
+    const sw = Math.max(64, Math.round(width * scale));
+    const sh = Math.max(64, Math.round(height * scale));
+    const down = new Float32Array(sw * sh);
+    for (let dy = 0; dy < sh; dy++) {
+      const sy0 = Math.floor((dy * height) / sh);
+      const sy1 = Math.max(sy0 + 1, Math.floor(((dy + 1) * height) / sh));
+      const dRow = dy * sw;
+      for (let dx = 0; dx < sw; dx++) {
+        const sx0 = Math.floor((dx * width) / sw);
+        const sx1 = Math.max(sx0 + 1, Math.floor(((dx + 1) * width) / sw));
+        let sum = 0;
+        let cnt = 0;
+        for (let sy = sy0; sy < sy1; sy++) {
+          const sRow = sy * width;
+          for (let sx = sx0; sx < sx1; sx++) {
+            sum += darkness[sRow + sx];
+            cnt++;
+          }
+        }
+        down[dRow + dx] = sum / Math.max(1, cnt);
+      }
+    }
+    const scaledSpacing = clamp(params.lineSpacing * (sw / width), 3, 32);
+    const subStipples = generateStipples(down, sw, sh, {
+      ...params,
+      lineSpacing: scaledSpacing,
+    });
+    const sxBack = width / sw;
+    const syBack = height / sh;
+    const rBack = (sxBack + syBack) * 0.5;
+    for (let i = 0; i < subStipples.length; i++) {
+      const pt = subStipples[i];
+      pt.x *= sxBack;
+      pt.y *= syBack;
+      pt.r *= rBack;
+    }
+    return subStipples;
+  }
 
   const spacing = clamp(params.lineSpacing, 3, 32);
   const iterations = clamp(Math.round(params.voronoiIterations ?? 8), 1, 15);
@@ -1206,14 +1260,18 @@ export function computeSquaredDistanceTransform(
   const v = new Int32Array(maxDim);
   const z = new Float32Array(maxDim + 1);
 
-  // Transform columns
-  for (let x = 0; x < width; x++) {
-    for (let y = 0; y < height; y++) {
-      f[y] = binaryMask[y * width + x] > 127 ? INF : 0;
-    }
-    edt1d(f, height, d, v, z);
-    for (let y = 0; y < height; y++) {
-      tmp[y * width + x] = d[y];
+  // Transform columns in 64-column strips for L1 cache locality on large 4K masks
+  const STRIP = 64;
+  for (let xs = 0; xs < width; xs += STRIP) {
+    const xe = Math.min(width, xs + STRIP);
+    for (let x = xs; x < xe; x++) {
+      for (let y = 0; y < height; y++) {
+        f[y] = binaryMask[y * width + x] > 127 ? INF : 0;
+      }
+      edt1d(f, height, d, v, z);
+      for (let y = 0; y < height; y++) {
+        tmp[y * width + x] = d[y];
+      }
     }
   }
 
@@ -1355,6 +1413,10 @@ export interface EngravingEngineCache {
 export interface EngravingGenerateOptions {
   cache?: EngravingEngineCache;
   imageKey?: string;
+  /** Skip expensive 2D EDT thin-ridge preflight (e.g. during fast proxy drags when fragility overlay is off). */
+  skipPreflight?: boolean;
+  /** Omit cloning/returning raw `polylines` & `stipples` (retained in worker `cache` for on-demand SVG export). */
+  omitPolylines?: boolean;
 }
 
 function clonePolylinesForTransfer(
@@ -1558,25 +1620,55 @@ export function generateEngraving(
     }
   }
 
-  // Stage 3: Thin-ridge fragility preflight (fast-path when only `medium` or `printWidthIn` changed)
-  const { fragileMask, preflight } = computeThinRidgePreflight(
-    inkMask,
-    safeW,
-    safeH,
-    params.printWidthIn,
-    params.medium
-  );
+  // Stage 3: Thin-ridge fragility preflight (skipped on fast proxy renders when fragility overlay is off)
+  let fragileMask: Uint8Array;
+  let preflight: FragilityPreflight;
+  if (options?.skipPreflight) {
+    const preset = CARVING_MEDIUM_PRESETS[params.medium] ?? CARVING_MEDIUM_PRESETS['battleship-lino'];
+    const physicalWidthMm = Math.max(10, params.printWidthIn * 25.4);
+    const physicalHeightMm = safeW > 0 ? physicalWidthMm * (safeH / safeW) : physicalWidthMm;
+    const pxPerMm = safeW / physicalWidthMm;
+    fragileMask = new Uint8Array(0);
+    preflight = {
+      medium: params.medium,
+      minBridgeMm: preset.minBridgeMm,
+      minBridgePx: Math.round(preset.minBridgeMm * pxPerMm * 100) / 100,
+      physicalWidthMm: Math.round(physicalWidthMm * 10) / 10,
+      physicalHeightMm: Math.round(physicalHeightMm * 10) / 10,
+      pxPerMm: Math.round(pxPerMm * 100) / 100,
+      inkCoveragePct: 0,
+      fragilePixelCount: 0,
+      fragileSharePct: 0,
+      estimatedMinFeatureMm: preset.minBridgeMm,
+      status: 'safe',
+    };
+  } else {
+    const res = computeThinRidgePreflight(
+      inkMask,
+      safeW,
+      safeH,
+      params.printWidthIn,
+      params.medium
+    );
+    fragileMask = res.fragileMask;
+    preflight = res.preflight;
+  }
 
   // Clone cached buffers before returning when caller owns a persistent worker cache (safe for Transferables)
   const outInkMask = cache ? new Uint8Array(inkMask) : inkMask;
-  const outPolylines = cache ? clonePolylinesForTransfer(polylines) : polylines;
+  const outPolylines = options?.omitPolylines
+    ? []
+    : cache
+      ? clonePolylinesForTransfer(polylines)
+      : polylines;
+  const outStipples = options?.omitPolylines ? [] : stipples;
 
   return {
     width: safeW,
     height: safeH,
     pattern: params.pattern,
     polylines: outPolylines,
-    stipples,
+    stipples: outStipples,
     inkMask: outInkMask,
     fragileMask,
     preflight,
@@ -1584,21 +1676,41 @@ export function generateEngraving(
   };
 }
 
-/** Render preview RGBA buffer with ink/paper colors and optional crimson fragility overlay. */
+/** Render preview RGBA buffer with ink/paper colors and optional crimson fragility overlay (packed Uint32Array write). */
 export function renderEngravingPreviewRgba(
   result: EngravingResult,
   inkHex: string,
   paperHex: string,
-  showFragilityOverlay: boolean
+  showFragilityOverlay: boolean,
+  targetRgba?: Uint8ClampedArray
 ): Uint8ClampedArray {
   const { width, height, inkMask, fragileMask } = result;
   const n = width * height;
-  const out = new Uint8ClampedArray(n * 4);
+  const out = targetRgba && targetRgba.length >= n * 4 ? targetRgba : new Uint8ClampedArray(n * 4);
+  if (n === 0) return out;
   const ink = hexToRgb(inkHex);
   const paper = hexToRgb(paperHex);
+  const inkPacked = ((255 << 24) | (ink.b << 16) | (ink.g << 8) | ink.r) >>> 0;
+  const paperPacked = ((255 << 24) | (paper.b << 16) | (paper.g << 8) | paper.r) >>> 0;
+  const fragilePacked = ((255 << 24) | (72 << 16) | (29 << 8) | 225) >>> 0;
+  const useFragile = showFragilityOverlay && fragileMask.length === n;
+
+  if (out.byteOffset % 4 === 0) {
+    const out32 = new Uint32Array(out.buffer, out.byteOffset, n);
+    if (useFragile) {
+      for (let p = 0; p < n; p++) {
+        out32[p] = fragileMask[p] > 127 ? fragilePacked : inkMask[p] > 127 ? inkPacked : paperPacked;
+      }
+    } else {
+      for (let p = 0; p < n; p++) {
+        out32[p] = inkMask[p] > 127 ? inkPacked : paperPacked;
+      }
+    }
+    return out;
+  }
 
   for (let p = 0, i = 0; p < n; p++, i += 4) {
-    if (showFragilityOverlay && fragileMask[p] > 127) {
+    if (useFragile && fragileMask[p] > 127) {
       out[i] = 225;
       out[i + 1] = 29;
       out[i + 2] = 72;
