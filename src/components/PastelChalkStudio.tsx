@@ -549,6 +549,7 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     (p.contourLineWidth ?? 0.75) === (q.contourLineWidth ?? 0.75) &&
     (p.planarOutlineStrength ?? 0) === (q.planarOutlineStrength ?? 0) &&
     (p.formSimplification ?? 0.55) === (q.formSimplification ?? 0.55) &&
+    (p.markVariation ?? 0.35) === (q.markVariation ?? 0.35) &&
     stringArraysEqual(p.disabledStickCodes, q.disabledStickCodes) &&
     numberRecordsEqual(p.stickAngles, q.stickAngles)
   );
@@ -720,6 +721,16 @@ function validateSnapshot(raw: unknown): PastelSnapshot | null {
         Number.isFinite(rawParams.formSimplification)
         ? rawParams.formSimplification
         : DEFAULT_PASTEL_PARAMS.formSimplification ?? 0.55
+    )
+  );
+  merged.markVariation = Math.min(
+    1,
+    Math.max(
+      0,
+      typeof rawParams.markVariation === 'number' &&
+        Number.isFinite(rawParams.markVariation)
+        ? rawParams.markVariation
+        : DEFAULT_PASTEL_PARAMS.markVariation ?? 0.35
     )
   );
   delete merged.calibratedPalette;
@@ -1864,8 +1875,28 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
         {activeFormOption.description}
       </p>
 
-      {activeFormMode !== 'classic-scatter' && (
-        <div className="pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+      <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">
+        <SliderField
+          label="Non-Uniform Marks (Detail Fill)"
+          helpSlot={
+            <StudioHelpTip
+              label="Varied Hand-Drawn Marks & Detail Accents"
+              body="Breaks up uniform strokes into a lively mix of broad side-rubs, tapered wedges, and short corner-tip dabs/flicks that tuck into highlights, edges, and open pockets to fill in detail organically. Set to 0% for uniform classic strokes."
+            />
+          }
+          value={Math.round((params.markVariation ?? 0.35) * 100)}
+          min={0}
+          max={100}
+          step={5}
+          valueDisplay={
+            (params.markVariation ?? 0.35) > 0.01
+              ? `${Math.round((params.markVariation ?? 0.35) * 100)}%`
+              : 'Uniform'
+          }
+          hint="0% = uniform strokes; higher mixes broad sweeps, tapered flicks & corner-tip detail dabs."
+          onChange={(v) => updateParams({ markVariation: v / 100 }, 'markVariation')}
+        />
+        {activeFormMode !== 'classic-scatter' && (
           <SliderField
             label="Detail Simplification"
             helpSlot={
@@ -1882,8 +1913,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
             hint="Higher groups intricate trees & skylines into bolder pastel masses."
             onChange={(v) => updateParams({ formSimplification: v / 100 }, 'formSimplification')}
           />
-        </div>
-      )}
+        )}
+      </div>
 
       {activeFormMode === 'curved-ribbons' && (
         <div className="space-y-2.5 pt-1 border-t border-paper-border/50 dark:border-carbon-border/50">

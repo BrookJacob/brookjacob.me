@@ -172,6 +172,7 @@ export function usePastelChalkWorker(
     contourLineWidth: params.contourLineWidth ?? 0.75,
     planarOutlineStrength: params.planarOutlineStrength ?? 0,
     formSimplification: params.formSimplification ?? 0.55,
+    markVariation: params.markVariation ?? 0.35,
   });
 
   useEffect(() => {
