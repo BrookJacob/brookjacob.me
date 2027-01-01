@@ -1387,6 +1387,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     hasLiveOutput: Boolean(result && result.width > 0),
     isProcessing,
     renderToken: outputRenderVersion,
+    skipEncoding: viewMode !== 'composite',
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
