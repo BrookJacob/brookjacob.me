@@ -22,7 +22,9 @@ export type QuantizeWorkerRequest =
       imageVersion: number;
       preFilterMode: PreFilterMode;
       preFilterRadius: number;
-    } & Omit<QuantizeRequestPayload, 'labBuffer'>)
+      /** Provided only when `imageVersion` changes; cached in worker across parameter tweaks. */
+      pixels?: Uint8ClampedArray;
+    } & Omit<QuantizeRequestPayload, 'labBuffer' | 'pixels'>)
   | {
       type: 'smooth';
       requestId: number;
@@ -50,7 +52,12 @@ const workerScope = self as unknown as {
   postMessage: (message: QuantizeWorkerResponse, transfer?: Transferable[]) => void;
 };
 
-// Stage A caches: base raw Lab buffer per imageVersion + filtered Lab/RGBA per (imageVersion, mode, radius)
+// Stage A caches: raw RGBA pixels + base raw Lab buffer per imageVersion + filtered Lab/RGBA per (imageVersion, mode, radius)
+let cachedPixelsImageVersion = -1;
+let cachedRawPixels: Uint8ClampedArray | null = null;
+let cachedRawWidth = 0;
+let cachedRawHeight = 0;
+
 let cachedBaseImageVersion = -1;
 let cachedBaseLab: Float32Array | null = null;
 
@@ -75,6 +82,20 @@ workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
 
   if (msg.type === 'quantize') {
     const numPixels = msg.width * msg.height;
+    if (msg.pixels) {
+      cachedRawPixels = msg.pixels;
+      cachedRawWidth = msg.width;
+      cachedRawHeight = msg.height;
+      cachedPixelsImageVersion = msg.imageVersion;
+    }
+    const rawPixels =
+      cachedPixelsImageVersion === msg.imageVersion &&
+      cachedRawWidth === msg.width &&
+      cachedRawHeight === msg.height
+        ? cachedRawPixels
+        : null;
+    if (!rawPixels) return;
+
     const usePreFilter = msg.preFilterMode !== 'off' && msg.preFilterRadius > 0;
     const needsBaseLab = msg.colorSpace === 'lab' || usePreFilter;
 
@@ -84,7 +105,7 @@ workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
         !cachedBaseLab ||
         cachedBaseLab.length !== numPixels * 3
       ) {
-        cachedBaseLab = buildLabBuffer(msg.pixels, numPixels);
+        cachedBaseLab = buildLabBuffer(rawPixels, numPixels);
         cachedBaseImageVersion = msg.imageVersion;
         cachedFilterKey = '';
         cachedFilteredLab = null;
@@ -99,7 +120,7 @@ workerScope.onmessage = (event: MessageEvent<QuantizeWorkerRequest>) => {
     }
 
     let activeLab: Float32Array | undefined = cachedBaseLab ?? undefined;
-    let sourcePixels: Uint8ClampedArray = msg.pixels;
+    let sourcePixels: Uint8ClampedArray = rawPixels;
 
     if (usePreFilter && cachedBaseLab) {
       const key = `${msg.imageVersion}:${msg.preFilterMode}:${msg.preFilterRadius}`;

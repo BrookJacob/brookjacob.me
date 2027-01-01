@@ -264,12 +264,33 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     }
   }
 
-  // Weighted K-Means clustering in active color space
+  // Weighted K-Means clustering in active color space (flattened typed arrays for cache locality, bit-exact Float64 math)
   const numPinned = pinnedRgbList.length;
   const kCount = centroids.length;
   const numBins = weightedBins.length;
   const binAssignments = new Int16Array(numBins);
   binAssignments.fill(-1);
+
+  const binC0 = new Float64Array(numBins);
+  const binC1 = new Float64Array(numBins);
+  const binC2 = new Float64Array(numBins);
+  const binW = new Float64Array(numBins);
+  for (let i = 0; i < numBins; i++) {
+    const { coord, weight } = weightedBins[i];
+    binC0[i] = coord[0];
+    binC1[i] = coord[1];
+    binC2[i] = coord[2];
+    binW[i] = weight;
+  }
+
+  const cent0 = new Float64Array(kCount);
+  const cent1 = new Float64Array(kCount);
+  const cent2 = new Float64Array(kCount);
+  for (let k = 0; k < kCount; k++) {
+    cent0[k] = centroids[k][0];
+    cent1[k] = centroids[k][1];
+    cent2[k] = centroids[k][2];
+  }
 
   const sum0 = new Float64Array(kCount);
   const sum1 = new Float64Array(kCount);
@@ -285,11 +306,17 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
     let changed = false;
 
     for (let i = 0; i < numBins; i++) {
-      const { coord, weight } = weightedBins[i];
+      const c0 = binC0[i];
+      const c1 = binC1[i];
+      const c2 = binC2[i];
+      const weight = binW[i];
       let minDist = Infinity;
       let bestK = 0;
       for (let k = 0; k < kCount; k++) {
-        const dist = labDistSq(coord, centroids[k]);
+        const d0 = c0 - cent0[k];
+        const d1 = c1 - cent1[k];
+        const d2 = c2 - cent2[k];
+        const dist = d0 * d0 + d1 * d1 + d2 * d2;
         if (dist < minDist) {
           minDist = dist;
           bestK = k;
@@ -299,20 +326,26 @@ export const quantizeImage = (req: QuantizeRequestPayload): QuantizeResultPayloa
         binAssignments[i] = bestK;
         changed = true;
       }
-      sum0[bestK] += coord[0] * weight;
-      sum1[bestK] += coord[1] * weight;
-      sum2[bestK] += coord[2] * weight;
+      sum0[bestK] += c0 * weight;
+      sum1[bestK] += c1 * weight;
+      sum2[bestK] += c2 * weight;
       weightSum[bestK] += weight;
     }
 
     for (let k = numPinned; k < kCount; k++) {
       const w = weightSum[k];
       if (w > 0) {
-        centroids[k] = [sum0[k] / w, sum1[k] / w, sum2[k] / w];
+        cent0[k] = sum0[k] / w;
+        cent1[k] = sum1[k] / w;
+        cent2[k] = sum2[k] / w;
       }
     }
 
     if (!changed) break;
+  }
+
+  for (let k = numPinned; k < kCount; k++) {
+    centroids[k] = [cent0[k], cent1[k], cent2[k]];
   }
 
   // Convert clustered centroids back to sRGB (preserving exact RGB for pinned colors)

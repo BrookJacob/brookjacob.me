@@ -43,13 +43,15 @@ export const CarveTab: FC = () => {
   const [editionDraft, setEditionDraft] = useState<string | null>(null);
   const [carvingMedium, setCarvingMedium] = useState<CarvingMediumId>('battleship-lino');
 
-  const physicalPreflight = useMemo(() => {
+  // Split 2D EDT ridge preflight from editionSize ink-batch arithmetic so changing editionSize never re-runs EDT
+  const passIdx = swatches.length > 0 ? Math.max(0, Math.min(swatches.length - 1, passes.currentStep - 1)) : 0;
+
+  const ridgePreflight = useMemo(() => {
     const finalLabels = getFinalLabels();
     if (!finalLabels || imageSize.width === 0 || imageSize.height === 0 || swatches.length === 0) {
       return null;
     }
-    const passIdx = Math.max(0, Math.min(swatches.length - 1, passes.currentStep - 1));
-    const ridge = evaluatePassCarvingPreflight(
+    return evaluatePassCarvingPreflight(
       finalLabels,
       imageSize.width,
       imageSize.height,
@@ -57,7 +59,23 @@ export const CarveTab: FC = () => {
       printWidthIn,
       carvingMedium
     );
-    const batch = estimateEditionInkUsage({
+  }, [
+    getFinalLabels,
+    worker.revision,
+    imageSize.width,
+    imageSize.height,
+    swatches.length,
+    passIdx,
+    printWidthIn,
+    carvingMedium,
+  ]);
+
+  const batchEstimate = useMemo(() => {
+    const finalLabels = getFinalLabels();
+    if (!finalLabels || imageSize.width === 0 || imageSize.height === 0 || swatches.length === 0) {
+      return null;
+    }
+    return estimateEditionInkUsage({
       labels: finalLabels,
       width: imageSize.width,
       height: imageSize.height,
@@ -65,7 +83,6 @@ export const CarveTab: FC = () => {
       printWidthIn,
       editionSize,
     });
-    return { ridge, batch, passIdx };
   }, [
     getFinalLabels,
     worker.revision,
@@ -73,11 +90,12 @@ export const CarveTab: FC = () => {
     imageSize.height,
     swatches,
     overprintPlan,
-    passes.currentStep,
     printWidthIn,
-    carvingMedium,
     editionSize,
   ]);
+
+  const physicalPreflight =
+    ridgePreflight && batchEstimate ? { ridge: ridgePreflight, batch: batchEstimate, passIdx } : null;
 
   const closestLibraryMatches = useMemo(() => {
     if (inkLib.pigmentInks.length === 0 || swatches.length === 0) return [];

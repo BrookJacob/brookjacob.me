@@ -45,32 +45,25 @@ const boxBlurLabPass = (
     }
   }
 
-  // Vertical pass (temp -> dst)
+  // Vertical pass (temp -> dst) using row-major running column sums for L1 cache locality
   const rowStride = width * 3;
-  for (let x = 0; x < width; x++) {
-    const colOff = x * 3;
-    let s0 = temp[colOff] * (r + 1);
-    let s1 = temp[colOff + 1] * (r + 1);
-    let s2 = temp[colOff + 2] * (r + 1);
-
-    for (let k = 1; k <= r; k++) {
-      const idx = Math.min(k, height - 1) * rowStride + colOff;
-      s0 += temp[idx];
-      s1 += temp[idx + 1];
-      s2 += temp[idx + 2];
+  const colSums = new Float64Array(rowStride);
+  for (let i = 0; i < rowStride; i++) {
+    colSums[i] = temp[i] * (r + 1);
+  }
+  for (let k = 1; k <= r; k++) {
+    const srcOff = Math.min(k, height - 1) * rowStride;
+    for (let i = 0; i < rowStride; i++) {
+      colSums[i] += temp[srcOff + i];
     }
-
-    for (let y = 0; y < height; y++) {
-      const outIdx = y * rowStride + colOff;
-      dst[outIdx] = s0 * invDiam;
-      dst[outIdx + 1] = s1 * invDiam;
-      dst[outIdx + 2] = s2 * invDiam;
-
-      const topIdx = Math.max(0, y - r) * rowStride + colOff;
-      const bottomIdx = Math.min(height - 1, y + r + 1) * rowStride + colOff;
-      s0 += temp[bottomIdx] - temp[topIdx];
-      s1 += temp[bottomIdx + 1] - temp[topIdx + 1];
-      s2 += temp[bottomIdx + 2] - temp[topIdx + 2];
+  }
+  for (let y = 0; y < height; y++) {
+    const dstOff = y * rowStride;
+    const topOff = Math.max(0, y - r) * rowStride;
+    const botOff = Math.min(height - 1, y + r + 1) * rowStride;
+    for (let i = 0; i < rowStride; i++) {
+      dst[dstOff + i] = colSums[i] * invDiam;
+      colSums[i] += temp[botOff + i] - temp[topOff + i];
     }
   }
 };
@@ -262,58 +255,96 @@ export const filterLabKuwahara = (
 
   for (let y = 0; y < height; y++) {
     const yTop = Math.max(0, y - r);
-    const yBot = Math.min(height - 1, y + r);
+    const yBot1 = Math.min(height - 1, y + r) + 1;
+    const yMid1 = y + 1;
+    const rowTop = yTop * sw;
+    const rowMid0 = y * sw;
+    const rowMid1 = yMid1 * sw;
+    const rowBot1 = yBot1 * sw;
+    const hTop = yMid1 - yTop;
+    const hBot = yBot1 - y;
+    const outRow = y * width * 3;
 
     for (let x = 0; x < width; x++) {
       const xLeft = Math.max(0, x - r);
-      const xRight = Math.min(width - 1, x + r);
+      const xRight1 = Math.min(width - 1, x + r) + 1;
+      const xMid1 = x + 1;
+      const wLeft = xMid1 - xLeft;
+      const wRight = xRight1 - x;
 
-      // 4 overlapping quadrants: TL, TR, BL, BR
-      const qx0 = [xLeft, x, xLeft, x];
-      const qy0 = [yTop, yTop, y, y];
-      const qx1 = [x, xRight, x, xRight];
-      const qy1 = [y, y, yBot, yBot];
+      // Quadrant 0: TL [xLeft..x] x [yTop..y]
+      let invCount = 1 / (wLeft * hTop);
+      let i11 = rowMid1 + xMid1;
+      let i01 = rowMid1 + xLeft;
+      let i10 = rowTop + xMid1;
+      let i00 = rowTop + xLeft;
+      let mL = (satL[i11] - satL[i01] - satL[i10] + satL[i00]) * invCount;
+      let mA = (satA[i11] - satA[i01] - satA[i10] + satA[i00]) * invCount;
+      let mB = (satB[i11] - satB[i01] - satB[i10] + satB[i00]) * invCount;
+      let bestVar =
+        (satSq[i11] - satSq[i01] - satSq[i10] + satSq[i00]) * invCount -
+        (mL * mL + mA * mA + mB * mB);
+      let bestL = mL;
+      let bestA = mA;
+      let bestB = mB;
 
-      let bestVar = Infinity;
-      let bestL = 0;
-      let bestA = 0;
-      let bestB = 0;
-
-      for (let q = 0; q < 4; q++) {
-        const x0 = qx0[q];
-        const y0 = qy0[q];
-        const x1 = qx1[q] + 1;
-        const y1 = qy1[q] + 1;
-
-        const count = (x1 - x0) * (y1 - y0);
-        const invCount = 1 / count;
-
-        const i11 = y1 * sw + x1;
-        const i01 = y1 * sw + x0;
-        const i10 = y0 * sw + x1;
-        const i00 = y0 * sw + x0;
-
-        const sumL = satL[i11] - satL[i01] - satL[i10] + satL[i00];
-        const sumA = satA[i11] - satA[i01] - satA[i10] + satA[i00];
-        const sumB = satB[i11] - satB[i01] - satB[i10] + satB[i00];
-        const sumSq = satSq[i11] - satSq[i01] - satSq[i10] + satSq[i00];
-
-        const mL = sumL * invCount;
-        const mA = sumA * invCount;
-        const mB = sumB * invCount;
-
-        // Variance = E[L^2 + a^2 + b^2] - (E[L]^2 + E[a]^2 + E[b]^2)
-        const variance = sumSq * invCount - (mL * mL + mA * mA + mB * mB);
-
-        if (variance < bestVar) {
-          bestVar = variance;
-          bestL = mL;
-          bestA = mA;
-          bestB = mB;
-        }
+      // Quadrant 1: TR [x..xRight] x [yTop..y]
+      invCount = 1 / (wRight * hTop);
+      i11 = rowMid1 + xRight1;
+      i01 = rowMid1 + x;
+      i10 = rowTop + xRight1;
+      i00 = rowTop + x;
+      mL = (satL[i11] - satL[i01] - satL[i10] + satL[i00]) * invCount;
+      mA = (satA[i11] - satA[i01] - satA[i10] + satA[i00]) * invCount;
+      mB = (satB[i11] - satB[i01] - satB[i10] + satB[i00]) * invCount;
+      let v =
+        (satSq[i11] - satSq[i01] - satSq[i10] + satSq[i00]) * invCount -
+        (mL * mL + mA * mA + mB * mB);
+      if (v < bestVar) {
+        bestVar = v;
+        bestL = mL;
+        bestA = mA;
+        bestB = mB;
       }
 
-      const outIdx = (y * width + x) * 3;
+      // Quadrant 2: BL [xLeft..x] x [y..yBot]
+      invCount = 1 / (wLeft * hBot);
+      i11 = rowBot1 + xMid1;
+      i01 = rowBot1 + xLeft;
+      i10 = rowMid0 + xMid1;
+      i00 = rowMid0 + xLeft;
+      mL = (satL[i11] - satL[i01] - satL[i10] + satL[i00]) * invCount;
+      mA = (satA[i11] - satA[i01] - satA[i10] + satA[i00]) * invCount;
+      mB = (satB[i11] - satB[i01] - satB[i10] + satB[i00]) * invCount;
+      v =
+        (satSq[i11] - satSq[i01] - satSq[i10] + satSq[i00]) * invCount -
+        (mL * mL + mA * mA + mB * mB);
+      if (v < bestVar) {
+        bestVar = v;
+        bestL = mL;
+        bestA = mA;
+        bestB = mB;
+      }
+
+      // Quadrant 3: BR [x..xRight] x [y..yBot]
+      invCount = 1 / (wRight * hBot);
+      i11 = rowBot1 + xRight1;
+      i01 = rowBot1 + x;
+      i10 = rowMid0 + xRight1;
+      i00 = rowMid0 + x;
+      mL = (satL[i11] - satL[i01] - satL[i10] + satL[i00]) * invCount;
+      mA = (satA[i11] - satA[i01] - satA[i10] + satA[i00]) * invCount;
+      mB = (satB[i11] - satB[i01] - satB[i10] + satB[i00]) * invCount;
+      v =
+        (satSq[i11] - satSq[i01] - satSq[i10] + satSq[i00]) * invCount -
+        (mL * mL + mA * mA + mB * mB);
+      if (v < bestVar) {
+        bestL = mL;
+        bestA = mA;
+        bestB = mB;
+      }
+
+      const outIdx = outRow + x * 3;
       out[outIdx] = bestL;
       out[outIdx + 1] = bestA;
       out[outIdx + 2] = bestB;

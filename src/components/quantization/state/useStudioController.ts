@@ -14,6 +14,7 @@ import {
   type ImageTransforms,
 } from '../../../lib/imageTransforms';
 import { countEditedPixels } from '../../../lib/labels';
+import { putRgbaToCanvas } from '../../../lib/canvasUtils';
 import {
   clampKeyBlockLineWidth,
   DEFAULT_KEY_BLOCK_LINE_WIDTH_PX,
@@ -354,6 +355,7 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     hasLiveOutput: worker.hasOutput,
     isProcessing: worker.isProcessing,
     renderToken: worker.outputPaintVersion,
+    skipEncoding: canvasViewMode === 'key-block',
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -961,27 +963,26 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
     studioMode,
   ]);
 
-  // Render smoothed Key Block canvas whenever Key Block view is active
+  // Render smoothed Key Block canvas whenever Key Block view is active (debounced for line-width drags)
   useEffect(() => {
     if (canvasViewMode !== 'key-block' || !worker.hasOutput) return;
-    const canvas = keyBlockCanvasRef.current;
-    if (!canvas) return;
-    const preview = worker.getFinalPreviewLabels();
-    if (!preview || preview.width <= 0 || preview.height <= 0) return;
+    const timer = window.setTimeout(() => {
+      const canvas = keyBlockCanvasRef.current;
+      if (!canvas) return;
+      const preview = worker.getFinalPreviewLabels();
+      if (!preview || preview.width <= 0 || preview.height <= 0) return;
 
-    const { rgba, width, height } = renderKeyBlockRgba({
-      labels: preview.labels,
-      width: preview.width,
-      height: preview.height,
-      scale: preview.scale,
-      lineWidthPx: keyBlockLineWidth,
-      mirrored: false, // Mirroring is applied visually via CSS -scale-x-100 on the canvas element
-    });
-    if (canvas.width !== width) canvas.width = width;
-    if (canvas.height !== height) canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), width, height), 0, 0);
+      const { rgba, width, height } = renderKeyBlockRgba({
+        labels: preview.labels,
+        width: preview.width,
+        height: preview.height,
+        scale: preview.scale,
+        lineWidthPx: keyBlockLineWidth,
+        mirrored: false, // Mirroring is applied visually via CSS -scale-x-100 on the canvas element
+      });
+      putRgbaToCanvas(canvas, rgba, width, height);
+    }, 40);
+    return () => window.clearTimeout(timer);
   }, [
     canvasViewMode,
     keyBlockLineWidth,
@@ -995,8 +996,13 @@ export const useStudioController = ({ initialImageSrc }: UseStudioControllerPara
   // Derived values
   // ---------------------------------------------------------------------------
   const totalPasses = worker.swatches.length || settings.paletteSize;
-  const editedPixelCount =
-    worker.revision >= 0 && unified.editHistoryVersion >= 0 ? countEditedPixels(editLayerRef.current) : 0;
+  const editedPixelCount = useMemo(
+    () =>
+      worker.revision >= 0 && unified.editHistoryVersion >= 0
+        ? countEditedPixels(editLayerRef.current)
+        : 0,
+    [worker.revision, unified.editHistoryVersion, editLayerRef]
+  );
   const hasEditsOrOverrides =
     editedPixelCount > 0 ||
     worker.inks.some((i) => Boolean(i.overrideColor)) ||

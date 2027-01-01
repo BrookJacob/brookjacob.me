@@ -59,18 +59,24 @@ const boxBlurFloatPass = (
     }
   }
 
-  // Vertical pass
+  // Vertical pass using row-major running column sums for L1 cache locality
+  const colSums = new Float64Array(width);
   for (let x = 0; x < width; x++) {
-    let sum = temp[x] * (r + 1);
-    for (let k = 1; k <= r; k++) {
-      sum += temp[Math.min(k, height - 1) * width + x];
+    colSums[x] = temp[x] * (r + 1);
+  }
+  for (let k = 1; k <= r; k++) {
+    const srcRow = Math.min(k, height - 1) * width;
+    for (let x = 0; x < width; x++) {
+      colSums[x] += temp[srcRow + x];
     }
-
-    for (let y = 0; y < height; y++) {
-      dst[y * width + x] = sum * invDiam;
-      const topIdx = Math.max(0, y - r) * width + x;
-      const bottomIdx = Math.min(height - 1, y + r + 1) * width + x;
-      sum += temp[bottomIdx] - temp[topIdx];
+  }
+  for (let y = 0; y < height; y++) {
+    const dstRow = y * width;
+    const topRow = Math.max(0, y - r) * width;
+    const botRow = Math.min(height - 1, y + r + 1) * width;
+    for (let x = 0; x < width; x++) {
+      dst[dstRow + x] = colSums[x] * invDiam;
+      colSums[x] += temp[botRow + x] - temp[topRow + x];
     }
   }
 };
@@ -349,6 +355,59 @@ export const supersampleEdges2x = (
   const outH = height * 2;
   const outPixels = outW * outH;
 
+  // Identify 1x boundary pixels within radius 2 of any label transition:
+  // interior pixels (isNearEdge === 0) have uniform 5x5 neighborhoods, so their 4 subpixels
+  // identically inherit the 1x label without needing K bilinear passes.
+  const isEdge1 = new Uint8Array(numPixels);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const y0 = y > 0 ? row - width : row;
+    const y1 = y + 1 < height ? row + width : row;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const l = labels[p];
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x + 1 < width ? x + 1 : width - 1;
+      if (
+        labels[row + xm] !== l ||
+        labels[row + xp] !== l ||
+        labels[y0 + xm] !== l ||
+        labels[y0 + x] !== l ||
+        labels[y0 + xp] !== l ||
+        labels[y1 + xm] !== l ||
+        labels[y1 + x] !== l ||
+        labels[y1 + xp] !== l
+      ) {
+        isEdge1[p] = 1;
+      }
+    }
+  }
+
+  const isNearEdge = new Uint8Array(numPixels);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const y0 = y > 0 ? row - width : row;
+    const y1 = y + 1 < height ? row + width : row;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const xm = x > 0 ? x - 1 : 0;
+      const xp = x + 1 < width ? x + 1 : width - 1;
+      if (
+        isEdge1[p] ||
+        isEdge1[row + xm] ||
+        isEdge1[row + xp] ||
+        isEdge1[y0 + xm] ||
+        isEdge1[y0 + x] ||
+        isEdge1[y0 + xp] ||
+        isEdge1[y1 + xm] ||
+        isEdge1[y1 + x] ||
+        isEdge1[y1 + xp]
+      ) {
+        isNearEdge[p] = 1;
+      }
+    }
+  }
+
   const mask = new Float32Array(numPixels);
   const temp = new Float32Array(numPixels);
   const blurred = new Float32Array(numPixels);
@@ -356,6 +415,31 @@ export const supersampleEdges2x = (
   bestScore.fill(-1);
   const bestLabel = new Uint8Array(outPixels);
   const origScore = new Float32Array(outPixels);
+
+  // Fast-fill interior 2x2 blocks once
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    const oy0 = (y * 2) * outW;
+    const oy1 = oy0 + outW;
+    for (let x = 0; x < width; x++) {
+      if (!isNearEdge[row + x]) {
+        const l = labels[row + x];
+        const ox = x * 2;
+        bestLabel[oy0 + ox] = l;
+        bestLabel[oy0 + ox + 1] = l;
+        bestLabel[oy1 + ox] = l;
+        bestLabel[oy1 + ox + 1] = l;
+        bestScore[oy0 + ox] = 1;
+        bestScore[oy0 + ox + 1] = 1;
+        bestScore[oy1 + ox] = 1;
+        bestScore[oy1 + ox + 1] = 1;
+        origScore[oy0 + ox] = 1;
+        origScore[oy0 + ox + 1] = 1;
+        origScore[oy1 + ox] = 1;
+        origScore[oy1 + ox + 1] = 1;
+      }
+    }
+  }
 
   for (let k = 0; k < numLabels; k++) {
     let count = 0;
@@ -379,11 +463,15 @@ export const supersampleEdges2x = (
       const fy = sy < 0 ? 0 : sy > height - 1 ? 0 : sy - y0;
       const wy0 = 1 - fy;
       const ny = oy >> 1;
+      const nearRow = ny * width;
       const row0 = y0 * width;
       const row1 = y1 * width;
       const outRow = oy * outW;
 
       for (let ox = 0; ox < outW; ox++) {
+        const nx = ox >> 1;
+        if (!isNearEdge[nearRow + nx]) continue;
+
         const sx = (ox + 0.5) * 0.5 - 0.5;
         const x0 = sx < 0 ? 0 : Math.floor(sx);
         const x1 = x0 + 1 < width ? x0 + 1 : width - 1;
@@ -398,7 +486,7 @@ export const supersampleEdges2x = (
         const score = (v00 * wx0 + v10 * fx) * wy0 + (v01 * wx0 + v11 * fx) * fy;
         const outIdx = outRow + ox;
 
-        if (labels[ny * width + (ox >> 1)] === k) {
+        if (labels[nearRow + nx] === k) {
           origScore[outIdx] = score;
         }
         if (score > bestScore[outIdx]) {
