@@ -67,12 +67,39 @@ describe('pastelExport (Light-to-Dark Reduction Layer Bundle)', () => {
     expect(entries.has('project.json')).toBe(true);
     expect(entries.has('reference.png')).toBe(true);
     expect(entries.has('labels.png')).toBe(true);
+    // Avoids duplicating reference.png as final-simulated.png (~40-50% smaller ZIP)
+    expect(entries.has('final-simulated.png')).toBe(false);
 
     const parsed = parseProjectManifest(new TextDecoder().decode(entries.get('project.json')!));
     expect(parsed.passes.length).toBe(plan.orderedSticks.length);
     for (const pass of parsed.passes) {
       expect(entries.has(pass.maskFile)).toBe(true);
-      expect(entries.get(pass.maskFile)!.byteLength).toBeGreaterThan(20);
+      const maskBytes = entries.get(pass.maskFile)!;
+      expect(maskBytes.byteLength).toBeGreaterThan(20);
+      // Verify valid PNG signature (89 50 4E 47 0D 0A 1A 0A)
+      expect(Array.from(maskBytes.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    }
+
+    // Verify slim source payload matches legacy result+params output identically (PNG bytes + passes)
+    const slim = await buildPastelReductionBundle({
+      name: 'Sunset Study',
+      source: {
+        width: res.width,
+        height: res.height,
+        sticks: res.sticks,
+        stickMap: res.stickMap,
+        compositeRgba: res.compositeRgba,
+        paperHex: params.paperHex,
+      },
+      mirrorForTransfer: true,
+    });
+    expect(slim.passCount).toBe(mirrored.passCount);
+    const slimEntries = readStoreZipArchive(slim.zipBytes);
+    expect(slimEntries.has('final-simulated.png')).toBe(false);
+    expect(slimEntries.get('reference.png')).toEqual(entries.get('reference.png'));
+    expect(slimEntries.get('labels.png')).toEqual(entries.get('labels.png'));
+    for (const pass of slim.manifest.passes) {
+      expect(slimEntries.get(pass.maskFile)).toEqual(entries.get(pass.maskFile));
     }
   });
 });
