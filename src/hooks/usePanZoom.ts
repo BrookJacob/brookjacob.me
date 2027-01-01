@@ -52,6 +52,16 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
   const dragStartRef = useRef<Point>({ x: 0, y: 0 });
   const lastPinchDistRef = useRef<number>(0);
   const lastPinchMidRef = useRef<Point>({ x: 0, y: 0 });
+  const rafIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, []);
 
   const containerRef = useCallback((node: HTMLDivElement | null) => {
     containerElRef.current = node;
@@ -73,16 +83,31 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
     };
   }, [minScale]);
 
+  const flushTransformState = useCallback(() => {
+    rafIdRef.current = null;
+    setScale(scaleRef.current);
+    setPosition(positionRef.current);
+  }, []);
+
   const applyTransform = useCallback(
-    (nextScale: number, nextPos: Point) => {
+    (nextScale: number, nextPos: Point, immediate = false) => {
       const clampedScale = clamp(nextScale, minScale, maxScale);
       const clampedPos = clampPosition(nextPos, clampedScale);
       scaleRef.current = clampedScale;
       positionRef.current = clampedPos;
-      setScale(clampedScale);
-      setPosition(clampedPos);
+
+      if (immediate) {
+        if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          rafIdRef.current = null;
+        }
+        setScale(clampedScale);
+        setPosition(clampedPos);
+      } else if (rafIdRef.current === null) {
+        rafIdRef.current = window.requestAnimationFrame(flushTransformState);
+      }
     },
-    [minScale, maxScale, clampPosition]
+    [minScale, maxScale, clampPosition, flushTransformState]
   );
 
   const resetZoom = useCallback(() => {
@@ -91,7 +116,7 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
     isPinchingRef.current = false;
     lastPinchDistRef.current = 0;
     setIsInteracting(false);
-    applyTransform(minScale, { x: 0, y: 0 });
+    applyTransform(minScale, { x: 0, y: 0 }, true);
   }, [minScale, applyTransform]);
 
   const handleZoomIn = useCallback(() => {
@@ -99,10 +124,14 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
     const nextScale = clamp(currentScale + buttonStep, minScale, maxScale);
     if (nextScale === currentScale) return;
     const ratio = nextScale / currentScale;
-    applyTransform(nextScale, {
-      x: positionRef.current.x * ratio,
-      y: positionRef.current.y * ratio,
-    });
+    applyTransform(
+      nextScale,
+      {
+        x: positionRef.current.x * ratio,
+        y: positionRef.current.y * ratio,
+      },
+      true
+    );
   }, [buttonStep, minScale, maxScale, applyTransform]);
 
   const handleZoomOut = useCallback(() => {
@@ -110,10 +139,14 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
     const nextScale = clamp(currentScale - buttonStep, minScale, maxScale);
     if (nextScale === currentScale) return;
     const ratio = nextScale / currentScale;
-    applyTransform(nextScale, {
-      x: positionRef.current.x * ratio,
-      y: positionRef.current.y * ratio,
-    });
+    applyTransform(
+      nextScale,
+      {
+        x: positionRef.current.x * ratio,
+        y: positionRef.current.y * ratio,
+      },
+      true
+    );
   }, [buttonStep, minScale, maxScale, applyTransform]);
 
   // Native non-passive wheel, touch, and Safari gesture listeners
@@ -247,7 +280,10 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
         setIsInteracting(false);
         // Snap near-1x scale cleanly back to 1x
         if (scaleRef.current < minScale + 0.02) {
-          applyTransform(minScale, { x: 0, y: 0 });
+          applyTransform(minScale, { x: 0, y: 0 }, true);
+        } else if (rafIdRef.current !== null) {
+          window.cancelAnimationFrame(rafIdRef.current);
+          flushTransformState();
         }
       }
     };
@@ -274,7 +310,7 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
       containerEl.removeEventListener('gesturestart', onGesture);
       containerEl.removeEventListener('gesturechange', onGesture);
     };
-  }, [containerEl, minScale, maxScale, applyTransform]);
+  }, [containerEl, minScale, maxScale, applyTransform, flushTransformState]);
 
   // Mouse drag handlers for desktop panning
   const handleMouseDown = useCallback(
@@ -305,7 +341,11 @@ export function usePanZoom(options: UsePanZoomOptions = {}) {
     if (!isMouseDraggingRef.current) return;
     isMouseDraggingRef.current = false;
     setIsInteracting(false);
-  }, []);
+    if (rafIdRef.current !== null) {
+      window.cancelAnimationFrame(rafIdRef.current);
+      flushTransformState();
+    }
+  }, [flushTransformState]);
 
   return {
     containerRef,
