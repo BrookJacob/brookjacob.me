@@ -24,7 +24,7 @@ const MOCK_PROJECTS: Project[] = [
   {
     id: 'proj-1',
     slug: 'able-roadmap',
-    title: 'ABLE — Multi-Tenant K–12 Student Orchestration Platform',
+    title: 'ABLE Roadmap & Able SOE — Multi-Tenant K–12 Student Operating Experience',
     description: "Multi-tenant K–12 Student Operating Experience (Able SOE) built on Able Roadmap’s life-skills & AI coaching engine—featuring per-district database isolation, automated infrastructure provisioning, Google Classroom sync, Morning Brief & Big 3 workflows, and privacy-first AI coaching.",
     longDescription: "Architected as a multi-tenant K–12 SaaS platform (Able SOE) unifying Able Roadmap’s financial literacy, budgeting, and AI coaching workspace with daily student Morning Brief & Big 3 priorities, teacher Attention Queues, rotating A/B bell-schedule resolvers, compact role-based auth claims, registry-driven data governance, and automated Terraform district provisioning.",
     techStack: ["React 19", "TypeScript", "Vite", "Firebase", "Firestore", "Terraform IaC", "Genkit AI"],
