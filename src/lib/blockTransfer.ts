@@ -13,7 +13,17 @@
  *     hikitsuke) corner/side notch templates, and 4-corner registration crosshairs.
  *   - Exact-mm multi-page PDF export (`pdfExport.ts`) and standalone Vector Jig SVG.
  */
-import { buildPdfDocument, rgbaToRgbBytes, type PdfCommand, type PdfPageSpec } from './pdfExport';
+import {
+  buildPdfDocument,
+  buildPdfDocumentBlobCompressed,
+  buildPdfDocumentCompressed,
+  isBinaryMonochromeRgba,
+  rgbaTo1BitGrayBytes,
+  rgbaToRgbBytes,
+  type PdfCommand,
+  type PdfPageSpec,
+  type PdfRgbImage,
+} from './pdfExport';
 
 export type TransferSheetId = 'letter' | 'a4' | 'tabloid' | 'a3' | 'super-b';
 export type SheetOrientation = 'auto' | 'portrait' | 'landscape';
@@ -706,21 +716,102 @@ function cropRgbaRect(
   return { rgba: out, width: w, height: h };
 }
 
-/**
- * Build a multi-page exact-scale PDF for physical block transfer & poster tiling.
- */
-export function buildTiledTransferPdf(params: {
+const OVERVIEW_MAX_DIM = 1000;
+
+/** Fast box-average downsample for Page 1 assembly overview thumbnail (<= 1000px longest edge). */
+function downsampleRgbaForOverview(
+  rgba: Uint8ClampedArray | Uint8Array,
+  srcW: number,
+  srcH: number,
+  maxDim = OVERVIEW_MAX_DIM
+): { rgba: Uint8ClampedArray | Uint8Array; width: number; height: number } {
+  const longest = Math.max(srcW, srcH);
+  if (longest <= maxDim || srcW <= 0 || srcH <= 0) {
+    return { rgba, width: srcW, height: srcH };
+  }
+  const scale = maxDim / longest;
+  const dstW = Math.max(1, Math.round(srcW * scale));
+  const dstH = Math.max(1, Math.round(srcH * scale));
+  const out = new Uint8ClampedArray(dstW * dstH * 4);
+  for (let dy = 0; dy < dstH; dy++) {
+    const sy0 = Math.floor((dy * srcH) / dstH);
+    const sy1 = Math.max(sy0 + 1, Math.floor(((dy + 1) * srcH) / dstH));
+    const dstRow = dy * dstW;
+    for (let dx = 0; dx < dstW; dx++) {
+      const sx0 = Math.floor((dx * srcW) / dstW);
+      const sx1 = Math.max(sx0 + 1, Math.floor(((dx + 1) * srcW) / dstW));
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let cnt = 0;
+      for (let sy = sy0; sy < sy1; sy++) {
+        const sRow = sy * srcW * 4;
+        for (let sx = sx0; sx < sx1; sx++) {
+          const si = sRow + sx * 4;
+          r += rgba[si];
+          g += rgba[si + 1];
+          b += rgba[si + 2];
+          cnt++;
+        }
+      }
+      const di = (dstRow + dx) * 4;
+      const inv = 1 / Math.max(1, cnt);
+      out[di] = (r * inv + 0.5) | 0;
+      out[di + 1] = (g * inv + 0.5) | 0;
+      out[di + 2] = (b * inv + 0.5) | 0;
+      out[di + 3] = 255;
+    }
+  }
+  return { rgba: out, width: dstW, height: dstH };
+}
+
+function encodePdfImageSpec(
+  name: string,
+  rgba: Uint8ClampedArray | Uint8Array,
+  width: number,
+  height: number,
+  allow1BitMono: boolean
+): PdfRgbImage {
+  if (allow1BitMono && isBinaryMonochromeRgba(rgba)) {
+    return {
+      name,
+      width,
+      height,
+      rgbBytes: rgbaTo1BitGrayBytes(rgba, width, height, 128),
+      colorSpace: 'DeviceGray',
+      bitsPerComponent: 1,
+    };
+  }
+  return {
+    name,
+    width,
+    height,
+    rgbBytes: rgbaToRgbBytes(rgba),
+    colorSpace: 'DeviceRGB',
+    bitsPerComponent: 8,
+  };
+}
+
+export interface BuildTiledTransferPdfParams {
   title: string;
   transferRgba: Uint8ClampedArray | Uint8Array;
   width: number;
   height: number;
   config: BlockTransferConfig;
   layout: PosterTileLayout;
-}): Uint8Array {
+}
+
+function buildTiledTransferPdfPages(
+  params: BuildTiledTransferPdfParams,
+  options: { allow1BitMono: boolean }
+): PdfPageSpec[] {
   const { title, transferRgba, width, height, config, layout } = params;
+  const allow1Bit =
+    options.allow1BitMono &&
+    (config.renderMode === 'carving-outlines' || config.renderMode === 'full-tone');
   const pages: PdfPageSpec[] = [];
 
-  // Optional Page 1: Assembly Overview Map + 100 mm Printer Scale Ruler
+  // Optional Page 1: Assembly Overview Map (downsampled <= 1000px) + 100 mm Printer Scale Ruler
   if (config.includeOverviewPage) {
     const cmds: PdfCommand[] = [];
     const pad = 16;
@@ -803,17 +894,13 @@ export function buildTiledTransferPdf(params: {
       ...buildCalibrationRulerCommands(pad, layout.sheetHeightMm - 18, Math.min(100, availW))
     );
 
+    const overview = downsampleRgbaForOverview(transferRgba, width, height, OVERVIEW_MAX_DIM);
     pages.push({
       widthMm: layout.sheetWidthMm,
       heightMm: layout.sheetHeightMm,
       commands: cmds,
       images: [
-        {
-          name: 'OverviewImg',
-          width,
-          height,
-          rgbBytes: rgbaToRgbBytes(transferRgba),
-        },
+        encodePdfImageSpec('OverviewImg', overview.rgba, overview.width, overview.height, allow1Bit),
       ],
     });
   }
@@ -836,12 +923,7 @@ export function buildTiledTransferPdf(params: {
         tile.v1
       );
       const imgName = `TileIm${i}`;
-      images.push({
-        name: imgName,
-        width: crop.width,
-        height: crop.height,
-        rgbBytes: rgbaToRgbBytes(crop.rgba),
-      });
+      images.push(encodePdfImageSpec(imgName, crop.rgba, crop.width, crop.height, allow1Bit));
       cmds.push({
         type: 'image',
         imageName: imgName,
@@ -918,7 +1000,35 @@ export function buildTiledTransferPdf(params: {
     });
   }
 
-  return buildPdfDocument(pages);
+  return pages;
+}
+
+/**
+ * Build a multi-page exact-scale PDF synchronously (uncompressed streams; OverviewImg downsampled <=1000px).
+ */
+export function buildTiledTransferPdf(params: BuildTiledTransferPdfParams): Uint8Array {
+  return buildPdfDocument(buildTiledTransferPdfPages(params, { allow1BitMono: false }));
+}
+
+/**
+ * Build a `FlateDecode`-compressed multi-page exact-scale PDF (`Uint8Array`), using 1-bit `/DeviceGray`
+ * automatically for monochrome carving outlines and downsampling OverviewImg <= 1000px.
+ */
+export function buildTiledTransferPdfCompressed(
+  params: BuildTiledTransferPdfParams
+): Promise<Uint8Array> {
+  return buildPdfDocumentCompressed(buildTiledTransferPdfPages(params, { allow1BitMono: true }));
+}
+
+/**
+ * Build a `FlateDecode`-compressed multi-page exact-scale PDF `Blob` directly from chunks (zero `concatBytes`).
+ */
+export function buildTiledTransferPdfBlobCompressed(
+  params: BuildTiledTransferPdfParams
+): Promise<Blob> {
+  return buildPdfDocumentBlobCompressed(
+    buildTiledTransferPdfPages(params, { allow1BitMono: true })
+  );
 }
 
 /** Export a standalone exact-mm Vector SVG of the registration jig + artwork frame + 100 mm ruler. */
