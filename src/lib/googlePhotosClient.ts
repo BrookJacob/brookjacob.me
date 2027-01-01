@@ -7,11 +7,12 @@
  */
 
 import { getFunctionEndpointUrl } from './firebaseClient';
+import { formatByteSize, GOOGLE_PHOTOS_MAX_UPLOAD_BYTES } from './imageExport';
 
 export const GOOGLE_PHOTOS_DEFAULT_ALBUM = 'BrookJacob Studios';
 const TOKEN_STORAGE_KEY = 'brookjacob:gphotos-token-v1';
 const DEFAULT_TOKEN_TTL_MS = 50 * 60 * 1000; // 50 minutes (Google tokens expire at ~60 min)
-const MAX_CLIENT_UPLOAD_BYTES = 25 * 1024 * 1024;
+export const MAX_CLIENT_UPLOAD_BYTES = GOOGLE_PHOTOS_MAX_UPLOAD_BYTES;
 
 export interface PickerPollingConfig {
   pollInterval?: string;
@@ -360,7 +361,9 @@ export async function exportBlobToGooglePhotos(
     throw new Error('Cannot export an empty image to Google Photos.');
   }
   if (blob.size > MAX_CLIENT_UPLOAD_BYTES) {
-    throw new Error('Image exceeds the 25 MB Google Photos export limit. Try lowering DPI or resolution.');
+    throw new Error(
+      `Image is ${formatByteSize(blob.size)}, exceeding the ${formatByteSize(MAX_CLIENT_UPLOAD_BYTES)} Google Photos upload limit. Switch to WebP or JPEG, or lower quality.`
+    );
   }
 
   const headers = await getOwnerAuthHeaders(googleAccessToken);
