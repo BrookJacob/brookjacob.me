@@ -69,6 +69,11 @@ function opacityPenalty(opacityEstimate: number, pref: OpacityPreference): numbe
   return Math.abs(opacityEstimate - 0.52) * 5;
 }
 
+// Reusable 16-band scratch buffers for inner recipe evaluation (eliminates thousands of Float32Array allocations)
+const SOLVER_SCRATCH_K = new Float32Array(SPECTRUM_BANDS);
+const SOLVER_SCRATCH_S = new Float32Array(SPECTRUM_BANDS);
+const SOLVER_SCRATCH_OUT = new Float32Array(SPECTRUM_BANDS);
+
 function evaluateMix(
   components: Array<{ ink: InkRecord; weight: number }>,
   substrateSpec: Float32Array,
@@ -84,42 +89,63 @@ function evaluateMix(
   ingredients: RecipeIngredient[];
 } {
   let sumW = 0;
-  for (const c of components) sumW += c.weight;
-  const active = components.filter((c) => c.weight / Math.max(1e-9, sumW) >= 0.015);
-  const normSum = active.reduce((acc, c) => acc + c.weight, 0);
+  for (let i = 0; i < components.length; i++) sumW += components[i].weight;
+  const minW = Math.max(1e-9, sumW) * 0.015;
 
-  // Apply tint strength weighting on K/S mix when mixing pigments with extender or other pigments
-  const mixInputs = active.map((c) => {
-    const rawFrac = c.weight / Math.max(1e-9, normSum);
+  let normSum = 0;
+  let totalEffW = 0;
+  let nonExtCount = 0;
+  for (let i = 0; i < components.length; i++) {
+    const c = components[i];
+    if (c.weight < minW) continue;
+    normSum += c.weight;
     const strength = c.ink.isExtender ? 1.0 : Math.max(0.1, c.ink.tintStrength || 1.0);
-    return {
-      k: c.ink.kSpectrum,
-      s: c.ink.sSpectrum,
-      weight: rawFrac * strength,
-    };
-  });
+    totalEffW += c.weight * strength;
+    if (!c.ink.isExtender) nonExtCount++;
+  }
 
-  const mixed = mixKubelkaMunkKS(mixInputs, true);
-  const outSpec = blendKubelkaMunkKS(substrateSpec, mixed.k, mixed.s, thickness);
-  const predLab = spectrumToLab(outSpec);
-  const predictedRgb = spectrumToSrgbBytes(outSpec);
+  SOLVER_SCRATCH_K.fill(0);
+  SOLVER_SCRATCH_S.fill(0);
+  const invTotalEffW = totalEffW > 1e-12 ? 1 / totalEffW : 0;
+  if (invTotalEffW > 0) {
+    for (let i = 0; i < components.length; i++) {
+      const c = components[i];
+      if (c.weight < minW) continue;
+      const strength = c.ink.isExtender ? 1.0 : Math.max(0.1, c.ink.tintStrength || 1.0);
+      const w = c.weight * strength * invTotalEffW;
+      const kSpec = c.ink.kSpectrum;
+      const sSpec = c.ink.sSpectrum;
+      for (let b = 0; b < SPECTRUM_BANDS; b++) {
+        SOLVER_SCRATCH_K[b] += Math.max(0, kSpec[b]) * w;
+        SOLVER_SCRATCH_S[b] += Math.max(0, sSpec[b]) * w;
+      }
+    }
+  }
+
+  blendKubelkaMunkKS(substrateSpec, SOLVER_SCRATCH_K, SOLVER_SCRATCH_S, thickness, 1.0, SOLVER_SCRATCH_OUT);
+  const predLab = spectrumToLab(SOLVER_SCRATCH_OUT);
+  const predictedRgb = spectrumToSrgbBytes(SOLVER_SCRATCH_OUT);
   const deltaE = ciede2000(predLab, targetLab);
-  const opacity = computeOpacityEstimate(mixed.k, mixed.s, thickness);
+  const opacity = computeOpacityEstimate(SOLVER_SCRATCH_K, SOLVER_SCRATCH_S, thickness);
 
-  const nonExtCount = active.filter((c) => !c.ink.isExtender).length;
   const score =
     deltaE +
     0.12 * Math.max(0, nonExtCount - 1) +
     opacityPenalty(opacity, pref);
 
-  const ingredients: RecipeIngredient[] = active
-    .map((c) => ({
+  const invNorm = 1 / Math.max(1e-9, normSum);
+  const ingredients: RecipeIngredient[] = [];
+  for (let i = 0; i < components.length; i++) {
+    const c = components[i];
+    if (c.weight < minW) continue;
+    ingredients.push({
       inkId: c.ink.id,
       inkName: c.ink.name,
-      ratio: Math.round((c.weight / Math.max(1e-9, normSum)) * 1000) / 1000,
+      ratio: Math.round(c.weight * invNorm * 1000) / 1000,
       isExtender: c.ink.isExtender || undefined,
-    }))
-    .sort((a, b) => b.ratio - a.ratio);
+    });
+  }
+  ingredients.sort((a, b) => b.ratio - a.ratio);
 
   return {
     predictedRgb,

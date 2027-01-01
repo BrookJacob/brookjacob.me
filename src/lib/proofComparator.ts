@@ -14,7 +14,7 @@
  *   - Synthetic proof scan generator for instant zero-print testing.
  */
 import { ciede2000 } from './color';
-import { hexToRgb, rgbToHex, rgbToLab, srgbToLinear, linearToSrgb } from './colorMath';
+import { hexToRgb, rgbToHex, rgbToLab, rgbToLabInto, srgbToLinear, linearToSrgb } from './colorMath';
 import { boxBlurFloat } from './dspUtils';
 import {
   SPECTRUM_BANDS,
@@ -576,7 +576,8 @@ export function estimateRegistrationOffset(
 export function analyzeProofDiscrepancy(params: {
   simRgba: Uint8ClampedArray | Uint8Array;
   scanRgba: Uint8ClampedArray | Uint8Array;
-  deltaEMap: Float32Array;
+  /** Optional precomputed ΔE map; when omitted, computed in the same fused Lab pass. */
+  deltaEMap?: Float32Array;
   labels: Uint8Array;
   inkedMask: Uint8Array;
   paperRgb: [number, number, number];
@@ -585,10 +586,16 @@ export function analyzeProofDiscrepancy(params: {
   height: number;
   scanDpi: number;
   marginSwatch?: { expectedHex: string; measuredRgb: [number, number, number] };
+  /** Optional output buffer populated with per-pixel ΔE when `deltaEMap` is omitted. */
+  outDeltaEMap?: Float32Array;
 }): DiscrepancySummary {
-  const { simRgba, scanRgba, deltaEMap, labels, inkedMask, paperRgb, passes, width, height, scanDpi } = params;
+  const { simRgba, scanRgba, labels, inkedMask, paperRgb, passes, width, height, scanDpi } = params;
   const n = width * height;
+  const hasPrecomputedDe = Boolean(params.deltaEMap && params.deltaEMap.length === n);
+  const deltaEMap = params.deltaEMap ?? params.outDeltaEMap ?? new Float32Array(n);
   const paperLab = rgbToLab(paperRgb[0], paperRgb[1], paperRgb[2]);
+  const simLab: [number, number, number] = [0, 0, 0];
+  const scanLab: [number, number, number] = [0, 0, 0];
 
   const allDes: number[] = [];
   const sampleStep = Math.max(1, Math.floor(n / 15000));
@@ -630,14 +637,16 @@ export function analyzeProofDiscrepancy(params: {
   };
 
   for (let p = 0; p < n; p++) {
-    const de = deltaEMap[p];
+    const i = p * 4;
+    rgbToLabInto(simRgba[i], simRgba[i + 1], simRgba[i + 2], simLab, 0);
+    rgbToLabInto(scanRgba[i], scanRgba[i + 1], scanRgba[i + 2], scanLab, 0);
+    const de = hasPrecomputedDe ? deltaEMap[p] : ciede2000(simLab, scanLab);
+    if (!hasPrecomputedDe) deltaEMap[p] = de;
+
     sumDe += de;
     if (de > maxDe) maxDe = de;
     if (p % sampleStep === 0) allDes.push(de);
 
-    const i = p * 4;
-    const simLab = rgbToLab(simRgba[i], simRgba[i + 1], simRgba[i + 2]);
-    const scanLab = rgbToLab(scanRgba[i], scanRgba[i + 1], scanRgba[i + 2]);
     const dPaperSim = ciede2000(simLab, paperLab);
     const dPaperScan = ciede2000(scanLab, paperLab);
 

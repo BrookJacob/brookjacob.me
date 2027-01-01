@@ -147,6 +147,12 @@ function classifyOpacity(opacityEstimate: number): InkOpacityType {
   return 'opaque';
 }
 
+// Reusable 16-band scratch buffers for inner Nelder-Mead observation evaluation (zero per-call Float32Array allocations)
+const FIT_SCRATCH_MIX_K = new Float32Array(SPECTRUM_BANDS);
+const FIT_SCRATCH_MIX_S = new Float32Array(SPECTRUM_BANDS);
+const FIT_SCRATCH_SPEC_A = new Float32Array(SPECTRUM_BANDS);
+const FIT_SCRATCH_SPEC_B = new Float32Array(SPECTRUM_BANDS);
+
 function predictObservationSpectrum(
   obs: FitObservation,
   inkKSMap: Map<string, { k: Float32Array; s: Float32Array; tintStrength: number }>,
@@ -168,18 +174,19 @@ function predictObservationSpectrum(
       0.01,
       Math.min(0.999, (obs.inkRatio * p.tintStrength) / (obs.inkRatio * p.tintStrength + (1 - obs.inkRatio)))
     );
-    const mixed = mixKubelkaMunkKS([
-      { k: p.k, s: p.s, weight: effRatio },
-      { k: extK, s: extS, weight: 1 - effRatio },
-    ]);
-    return blendKubelkaMunkKS(sub, mixed.k, mixed.s, thick);
+    const invRatio = 1 - effRatio;
+    for (let i = 0; i < SPECTRUM_BANDS; i++) {
+      FIT_SCRATCH_MIX_K[i] = Math.max(0, p.k[i]) * effRatio + Math.max(0, extK[i]) * invRatio;
+      FIT_SCRATCH_MIX_S[i] = Math.max(0, p.s[i]) * effRatio + Math.max(0, extS[i]) * invRatio;
+    }
+    return blendKubelkaMunkKS(sub, FIT_SCRATCH_MIX_K, FIT_SCRATCH_MIX_S, thick, 1.0, FIT_SCRATCH_SPEC_A);
   }
 
-  const afterFirst = blendKubelkaMunkKS(sub, p.k, p.s, thick);
+  const afterFirst = blendKubelkaMunkKS(sub, p.k, p.s, thick, 1.0, FIT_SCRATCH_SPEC_A);
   if (obs.kind === 'overprint' && obs.secondaryInkId) {
     const s = inkKSMap.get(obs.secondaryInkId);
     if (s) {
-      return blendKubelkaMunkKS(afterFirst, s.k, s.s, thick);
+      return blendKubelkaMunkKS(afterFirst, s.k, s.s, thick, 1.0, FIT_SCRATCH_SPEC_B);
     }
   }
   return afterFirst;

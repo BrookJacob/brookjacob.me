@@ -24,7 +24,7 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import * as Toast from '@radix-ui/react-toast';
-import { useInkLibrary } from '../hooks/useInkLibrary';
+import { useInkLibrary, type InkLibraryHandle } from '../hooks/useInkLibrary';
 import { downsampleRgba, drawRgbaToCanvas, loadScanFile } from '../lib/imageLoader';
 import { generateInkId } from '../lib/inkLibrary';
 import { DEFAULT_PAPER_HEX, type OverprintMode } from '../lib/overprint';
@@ -32,7 +32,6 @@ import { parsePaletteText } from '../lib/paletteIO';
 import { buildPdfDocument, rgbaToRgbBytes } from '../lib/pdfExport';
 import { decodeProjectZipBundle } from '../lib/projectExport';
 import {
-  computePressureRollupMap,
   generateSyntheticProofScan,
   refineInkKSFromProof,
   type ComparatorPassConfig,
@@ -165,6 +164,8 @@ function buildSampleProject(): LoadedProject {
 export interface ProofComparatorStudioProps {
   /** When embedded inside Ink & Proof Lab, skips the outer card frame and uses parent toasts. */
   embedded?: boolean;
+  /** Optional shared Ink Library handle from parent studio (avoids opening a duplicate IDB connection). */
+  library?: InkLibraryHandle;
   incomingProjectZip?: { bytes: Uint8Array; name: string } | null;
   onProjectZipLoaded?: (zip: { bytes: Uint8Array; name: string }) => void;
   onLibraryMutated?: () => void;
@@ -173,12 +174,14 @@ export interface ProofComparatorStudioProps {
 
 export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
   embedded = false,
+  library: externalLibrary,
   incomingProjectZip,
   onProjectZipLoaded,
   onLibraryMutated,
   onNotify,
 }) => {
-  const lib = useInkLibrary();
+  const localLib = useInkLibrary(!externalLibrary);
+  const lib = externalLibrary ?? localLib;
   const [project, setProject] = useState<LoadedProject | null>(null);
   const [passBindings, setPassBindings] = useState<Record<number, string>>({}); // pass -> inkId or recipe:<id>
   const [activePass, setActivePass] = useState<number>(2);
@@ -213,6 +216,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
   const [simRgba, setSimRgba] = useState<Uint8ClampedArray | null>(null);
   const [passResultRgb, setPassResultRgb] = useState<Array<[number, number, number]>>([]);
   const [heatmapRgba, setHeatmapRgba] = useState<Uint8ClampedArray | null>(null);
+  const [pressureDiagnostic, setPressureDiagnostic] = useState<PressureRollupDiagnostic | null>(null);
   const [spreadRgba, setSpreadRgba] = useState<Uint8ClampedArray | null>(null);
   const [spreadStats, setSpreadStats] = useState<{ mean: number; p95: number } | null>(null);
   const [summary, setSummary] = useState<DiscrepancySummary | null>(null);
@@ -231,8 +235,16 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
 
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(1);
+  const latestMainReqIdRef = useRef(0);
+  const latestHeatmapReqIdRef = useRef(0);
+  const latestSpreadReqIdRef = useRef(0);
   const activePassRef = useRef(activePass);
   activePassRef.current = activePass;
+  const heatmapScaleRef = useRef(heatmapScale);
+  heatmapScaleRef.current = heatmapScale;
+  const showPressureMapRef = useRef(showPressureMap);
+  showPressureMapRef.current = showPressureMap;
+  const hasCachedCompareRef = useRef(false);
   const simCanvasRef = useRef<HTMLCanvasElement>(null);
   const scanCanvasRef = useRef<HTMLCanvasElement>(null);
   const heatCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -264,17 +276,28 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
     });
     worker.onmessage = (event: MessageEvent<ProofWorkerResponse>) => {
       const msg = event.data;
-      setIsWorking(false);
       if (msg.type === 'simulated') {
+        if (msg.requestId !== latestMainReqIdRef.current) return;
+        setIsWorking(false);
+        hasCachedCompareRef.current = false;
         setSimRgba(msg.simRgba);
         setPassResultRgb(msg.passResultRgb);
+        setPressureDiagnostic(null);
         return;
       }
       if (msg.type === 'compared') {
+        if (msg.requestId !== latestMainReqIdRef.current) return;
+        setIsWorking(false);
+        hasCachedCompareRef.current = true;
         const currentPass = activePassRef.current;
         setSimRgba(msg.simRgba);
         setHeatmapRgba(msg.heatmapRgba);
         setSummary(msg.summary);
+        if (msg.pressureDiagnostic) {
+          setPressureDiagnostic(msg.pressureDiagnostic);
+        } else if (!showPressureMapRef.current) {
+          setPressureDiagnostic(null);
+        }
         setDriftHistory((prev) => {
           const rest = prev.filter((d) => d.pass !== currentPass);
           return [
@@ -291,12 +314,22 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
         });
         return;
       }
+      if (msg.type === 'heatmapRecolored') {
+        if (msg.requestId !== latestHeatmapReqIdRef.current) return;
+        setHeatmapRgba(msg.heatmapRgba);
+        if (msg.pressureDiagnostic) {
+          setPressureDiagnostic(msg.pressureDiagnostic);
+        }
+        return;
+      }
       if (msg.type === 'spreadComputed') {
+        if (msg.requestId !== latestSpreadReqIdRef.current) return;
         setSpreadRgba(msg.spreadRgba);
         setSpreadStats({ mean: msg.meanSpreadDeltaE, p95: msg.p95SpreadDeltaE });
         return;
       }
       if (msg.type === 'replanned') {
+        setIsWorking(false);
         setReplanResult({
           suggestions: msg.suggestions,
           origMean: msg.originalFinalMeanDeltaE,
@@ -306,6 +339,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
         return;
       }
       if (msg.type === 'error') {
+        setIsWorking(false);
         setErrorMsg(msg.message);
       }
     };
@@ -353,7 +387,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
 
   const activeScan = correctedScans[selectedScanIdx] ?? null;
 
-  // Dispatch simulate or compare whenever inputs change
+  // Dispatch simulate or compare whenever inputs change (heatmapScale & showPressureMap use fast cached worker recolor!)
   useEffect(() => {
     const worker = workerRef.current;
     if (!worker || !project) return;
@@ -374,6 +408,7 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
     };
 
     const reqId = reqIdRef.current++;
+    latestMainReqIdRef.current = reqId;
     setIsWorking(true);
 
     if (activeScan) {
@@ -388,7 +423,8 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
         simOptions,
         scanRgba: scanCopy,
         scanDpi,
-        heatmapScale,
+        heatmapScale: heatmapScaleRef.current,
+        includePressureMap: showPressureMapRef.current,
         marginSwatch: marginSwatchRgb
           ? { expectedHex, measuredRgb: marginSwatchRgb }
           : undefined,
@@ -402,7 +438,21 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       } satisfies ProofWorkerRequest);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, boundPasses, activePass, engine, inkGainPx, densityVariation, activeScan, scanDpi, heatmapScale, marginSwatchRgb, lib.inks]);
+  }, [project, boundPasses, activePass, engine, inkGainPx, densityVariation, activeScan, scanDpi, marginSwatchRgb, lib.inks]);
+
+  // Fast worker-side heatmap & pressure-map recolor when only heatmapScale or showPressureMap changes
+  useEffect(() => {
+    const worker = workerRef.current;
+    if (!worker || !hasCachedCompareRef.current || !activeScan) return;
+    const reqId = reqIdRef.current++;
+    latestHeatmapReqIdRef.current = reqId;
+    worker.postMessage({
+      type: 'recolorHeatmap',
+      requestId: reqId,
+      heatmapScale,
+      includePressureMap: showPressureMap,
+    } satisfies ProofWorkerRequest);
+  }, [heatmapScale, showPressureMap, activeScan]);
 
   // Multi-scan edition spread calculation
   useEffect(() => {
@@ -413,9 +463,11 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
       return;
     }
     const copies = correctedScans.map((s) => new Uint8ClampedArray(s.alignedRgba));
+    const reqId = reqIdRef.current++;
+    latestSpreadReqIdRef.current = reqId;
     const req: ProofWorkerRequest = {
       type: 'spread',
-      requestId: reqIdRef.current++,
+      requestId: reqId,
       alignedScans: copies,
       width: project.width,
       height: project.height,
@@ -423,17 +475,6 @@ export const ProofComparatorStudio: FC<ProofComparatorStudioProps> = ({
     };
     worker.postMessage(req, copies.map((c) => c.buffer));
   }, [correctedScans, project, heatmapScale]);
-
-  const pressureDiagnostic = useMemo<PressureRollupDiagnostic | null>(() => {
-    if (!project || !simRgba || !activeScan) return null;
-    return computePressureRollupMap(
-      simRgba,
-      activeScan.alignedRgba,
-      project.width,
-      project.height,
-      heatmapScale * 0.7
-    );
-  }, [project, simRgba, activeScan, heatmapScale]);
 
   // Paint stage canvases
   useEffect(() => {
