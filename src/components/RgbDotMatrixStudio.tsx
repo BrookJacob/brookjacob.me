@@ -38,9 +38,11 @@ import {
   clearDraft,
   loadDraft,
   useDraftAutoSave,
+  useLazyWakeOnChange,
   useSnapshotHistory,
   useStudioImageSource,
   useStudioPreviewCache,
+  useStudioPreviewRestore,
   useStudioWorkspace,
   type StudioRecipeItem,
 } from './studios/shared';
@@ -161,6 +163,31 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   useDraftAutoSave(DOT_MATRIX_DRAFT_KEY, draftPayload, draftHydrated);
 
   const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const previewRestore = useStudioPreviewRestore({
+    studioKey: initialImageSrc ? undefined : DOT_MATRIX_PHOTO_DRAFT_KEY,
+    disableRestore: Boolean(initialImageSrc),
+    forceWake:
+      draftHydrated &&
+      (ws.compareMode !== 'output' || viewMode === 'tac-heatmap' || viewMode === 'plates'),
+  });
+  const lazyWakeKey = previewRestore.shouldDeferCompute
+    ? JSON.stringify({
+        state: history.state,
+        maxDimension,
+        imageTransforms: ws.imageTransforms,
+        viewMode,
+        compareMode: ws.compareMode,
+        isExportOpen: ws.isExportOpen,
+        isImageEditorOpen: ws.isImageEditorOpen,
+      })
+    : '';
+  useLazyWakeOnChange(
+    previewRestore.shouldDeferCompute,
+    draftHydrated,
+    lazyWakeKey,
+    previewRestore.wake
+  );
+
   const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
@@ -170,6 +197,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : DOT_MATRIX_PHOTO_DRAFT_KEY,
+    deferInitialLoad: !draftHydrated || previewRestore.shouldDeferCompute,
     sourceCanvasRef,
     maxDimension,
     transforms: ws.imageTransforms,
@@ -304,6 +332,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
     isProcessing,
     renderToken: outputRenderVersion,
     skipEncoding: viewMode === 'tac-heatmap' || viewMode === 'plates',
+    restore: previewRestore,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -519,6 +548,8 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           imageHeight={viewportHeight}
           hasOutput={hasOutput}
           cachedPreview={previewCache.cachedPreview}
+          isLazySuspended={previewCache.isLazySuspended}
+          onWakeLazyPreview={previewCache.wake}
           loadingLabel="Separating halftone plates…"
           outputAriaLabel={`Halftone output — ${viewMode} view`}
           splitRightLabel={viewMode === 'composite' ? params.colorModel.toUpperCase() : viewMode.toUpperCase()}
