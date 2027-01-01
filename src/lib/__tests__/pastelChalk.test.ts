@@ -1252,4 +1252,63 @@ describe('pastelChalk engine', () => {
     });
     expect(meanDiff(planarRaw.compositeRgba, planarSimplified.compositeRgba)).toBeGreaterThan(1.0);
   });
+
+  it('creates non-uniform marks and detail-fill accents via markVariation slider', () => {
+    const w = 80;
+    const h = 60;
+    const rgba = makeColorTestImage(w, h);
+    const meanDiff = (a: Uint8ClampedArray, b: Uint8ClampedArray): number => {
+      let sum = 0;
+      const pixels = a.length / 4;
+      for (let i = 0; i < a.length; i += 4) {
+        sum +=
+          (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])) /
+          3;
+      }
+      return sum / Math.max(1, pixels);
+    };
+
+    const base = {
+      ...DEFAULT_PASTEL_PARAMS,
+      medium: 'neocolor-ii' as const,
+      physicalScaleLock: false,
+      strokeWidth: 7,
+      strokeLength: 20,
+      layers: 4,
+      waterWash: 0,
+      stickCount: 14,
+      formMode: 'classic-scatter' as const,
+    };
+
+    const markCache: PastelEngineCache = {};
+    const uniformRes = generatePastelChalk(
+      rgba,
+      w,
+      h,
+      { ...base, markVariation: 0 },
+      { cache: markCache, imageKey: 'mark-var' }
+    );
+    const variedRes = generatePastelChalk(
+      rgba,
+      w,
+      h,
+      { ...base, markVariation: 0.9 },
+      { cache: markCache, imageKey: 'mark-var' }
+    );
+    const freshVaried = generatePastelChalk(rgba, w, h, {
+      ...base,
+      markVariation: 0.9,
+    });
+
+    expect(variedRes.preflight.strokeCount).toBeGreaterThan(uniformRes.preflight.strokeCount);
+    expect(meanDiff(uniformRes.compositeRgba, variedRes.compositeRgba)).toBeGreaterThan(0.8);
+    expect(variedRes.compositeRgba).toEqual(freshVaried.compositeRgba);
+
+    const notesWithVar = buildPastelRecipeNotes(
+      'still-life',
+      { ...base, markVariation: 0.9 },
+      variedRes
+    );
+    expect(notesWithVar).toContain('Non-Uniform Marks: 90%');
+  });
 });
