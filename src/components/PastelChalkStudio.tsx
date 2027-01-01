@@ -96,6 +96,17 @@ import {
 } from '../lib/imageTransforms';
 import { injectPngDpi } from '../lib/pngExport';
 import {
+  DEFAULT_EXPORT_QUALITY,
+  EXPORT_IMAGE_FORMAT_OPTIONS,
+  GOOGLE_PHOTOS_MAX_UPLOAD_BYTES,
+  encodeCanvasToBlob,
+  evaluateUploadBudget,
+  formatByteSize,
+  getExtensionForFormat,
+  getFormatOption,
+  type ExportImageFormat,
+} from '../lib/imageExport';
+import {
   buildHandoffUrl,
   canvasToPngBytes,
   consumeStudioHandoff,
@@ -768,6 +779,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const [maxDimension, setMaxDimension] = useState<number>(STUDIO_WORKING_RES_DEFAULT);
   const [viewMode, setViewMode] = useState<PastelViewMode>('composite');
   const [exportDpi, setExportDpi] = useState<number>(300);
+  const [exportFormat, setExportFormat] = useState<ExportImageFormat>('png');
+  const [exportQuality, setExportQuality] = useState<number>(DEFAULT_EXPORT_QUALITY);
+  const [exportPreviewBytes, setExportPreviewBytes] = useState<number | null>(null);
+  const [isEstimatingExportSize, setIsEstimatingExportSize] = useState<boolean>(false);
   const [mirrorTransferLayers, setMirrorTransferLayers] = useState<boolean>(true);
   const [draftHydrated, setDraftHydrated] = useState(false);
 
@@ -1472,8 +1487,27 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     [history, ws.notify, handleUnifiedUndo]
   );
 
+  const exportCanvasCacheRef = useRef<{
+    key: string;
+    canvas: HTMLCanvasElement;
+  } | null>(null);
+  const exportEncodedCacheRef = useRef<{
+    canvasKey: string;
+    format: ExportImageFormat;
+    quality: number;
+    dpi: number;
+    blob: Blob;
+  } | null>(null);
+
+  const exportCanvasKey = result
+    ? `${result.width}x${result.height}|${touchUpVersion}|${isMirrored ? 1 : 0}|${params.paperHex}|${params.toothStrength}|${params.impastoRelief}`
+    : '';
+
   const renderCompositeCanvas = useCallback((): HTMLCanvasElement | null => {
     if (!result || result.width === 0 || result.height === 0) return null;
+    if (exportCanvasCacheRef.current?.key === exportCanvasKey) {
+      return exportCanvasCacheRef.current.canvas;
+    }
     const c = document.createElement('canvas');
     c.width = result.width;
     c.height = result.height;
@@ -1488,32 +1522,121 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
       0,
       0
     );
-    if (!isMirrored) return c;
-    const m = document.createElement('canvas');
-    m.width = c.width;
-    m.height = c.height;
-    const mCtx = m.getContext('2d');
-    if (!mCtx) return c;
-    mCtx.translate(c.width, 0);
-    mCtx.scale(-1, 1);
-    mCtx.drawImage(c, 0, 0);
-    return m;
-  }, [result, isMirrored, params.paperHex, params.toothStrength, params.impastoRelief]);
+    let finalCanvas = c;
+    if (isMirrored) {
+      const m = document.createElement('canvas');
+      m.width = c.width;
+      m.height = c.height;
+      const mCtx = m.getContext('2d');
+      if (mCtx) {
+        mCtx.translate(c.width, 0);
+        mCtx.scale(-1, 1);
+        mCtx.drawImage(c, 0, 0);
+        finalCanvas = m;
+      }
+    }
+    exportCanvasCacheRef.current = { key: exportCanvasKey, canvas: finalCanvas };
+    return finalCanvas;
+  }, [result, exportCanvasKey, isMirrored, params.paperHex, params.toothStrength, params.impastoRelief]);
+
+  const encodeActiveOutputBlob = useCallback(
+    async (includePngDpi: boolean): Promise<Blob | null> => {
+      const cached = exportEncodedCacheRef.current;
+      if (
+        cached &&
+        cached.canvasKey === exportCanvasKey &&
+        cached.format === exportFormat &&
+        Math.abs(cached.quality - exportQuality) < 0.001 &&
+        (!includePngDpi || cached.dpi === exportDpi)
+      ) {
+        return cached.blob;
+      }
+      const canvas = renderCompositeCanvas();
+      if (!canvas) return null;
+
+      let blob: Blob;
+      if (exportFormat === 'png' && includePngDpi) {
+        const rawBytes = await canvasToPngBytes(canvas);
+        const dpiBytes = injectPngDpi(rawBytes, exportDpi);
+        const copy = new Uint8Array(dpiBytes.byteLength);
+        copy.set(dpiBytes);
+        blob = new Blob([copy], { type: 'image/png' });
+      } else {
+        blob = await encodeCanvasToBlob(canvas, {
+          format: exportFormat,
+          quality: exportQuality,
+          jpegBackgroundHex: params.paperHex,
+        });
+      }
+
+      exportEncodedCacheRef.current = {
+        canvasKey: exportCanvasKey,
+        format: exportFormat,
+        quality: exportQuality,
+        dpi: includePngDpi ? exportDpi : 0,
+        blob,
+      };
+      return blob;
+    },
+    [exportCanvasKey, exportFormat, exportQuality, exportDpi, renderCompositeCanvas, params.paperHex]
+  );
+
+  // Measure live encoded file size whenever Export dialog is open or format/quality/image changes
+  useEffect(() => {
+    if (!ws.isExportOpen || !result || result.width === 0 || isProcessing) {
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        setIsEstimatingExportSize(true);
+        try {
+          const blob = await encodeActiveOutputBlob(true);
+          if (!cancelled) {
+            setExportPreviewBytes(blob ? blob.size : null);
+          }
+        } catch {
+          if (!cancelled) setExportPreviewBytes(null);
+        } finally {
+          if (!cancelled) setIsEstimatingExportSize(false);
+        }
+      })();
+    }, 90);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [ws.isExportOpen, result, isProcessing, encodeActiveOutputBlob]);
+
+  // Clear cached composite canvas when dialog closes to free memory
+  useEffect(() => {
+    if (!ws.isExportOpen) {
+      exportCanvasCacheRef.current = null;
+      exportEncodedCacheRef.current = null;
+      setExportPreviewBytes(null);
+    }
+  }, [ws.isExportOpen]);
 
   const handleDownloadProofPng = useCallback(async () => {
-    const canvas = renderCompositeCanvas();
-    if (!canvas) return;
-    const rawBytes = await canvasToPngBytes(canvas);
-    const dpiBytes = injectPngDpi(rawBytes, exportDpi);
-    const copy = new Uint8Array(dpiBytes.byteLength);
-    copy.set(dpiBytes);
+    const blob = await encodeActiveOutputBlob(true);
+    if (!blob) return;
+    const ext = getExtensionForFormat(exportFormat);
+    const fmtInfo = getFormatOption(exportFormat);
+    const suffix =
+      exportFormat === 'png'
+        ? `${exportDpi}dpi`
+        : `q${Math.round(exportQuality * 100)}`;
     downloadBlob(
-      new Blob([copy], { type: 'image/png' }),
-      `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}-${exportDpi}dpi${isMirrored ? '-mirrored' : ''}.png`
+      blob,
+      `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}-${suffix}${isMirrored ? '-mirrored' : ''}.${ext}`
     );
-    ws.notify(`Exported ${exportDpi} DPI pastel PNG.`);
+    ws.notify(
+      `Exported pastel ${fmtInfo.shortLabel} (${formatByteSize(blob.size)}${exportFormat === 'png' ? `, ${exportDpi} DPI` : `, ${Math.round(exportQuality * 100)}% quality`}).`
+    );
   }, [
-    renderCompositeCanvas,
+    encodeActiveOutputBlob,
+    exportFormat,
+    exportQuality,
     exportDpi,
     image.sourceFilenameStem,
     params.medium,
@@ -1726,17 +1849,18 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   }, [result, params, image.sourceFilenameStem, mirrorTransferLayers, exportReductionBundle, ws.notify]);
 
   const buildOutputPngPayload = useCallback(async () => {
-    const canvas = renderCompositeCanvas();
-    if (!canvas || !result) return null;
-    const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, 'image/png'));
+    if (!result) return null;
+    const blob = await encodeActiveOutputBlob(true);
     if (!blob) return null;
+    const ext = getExtensionForFormat(exportFormat);
     return {
       blob,
-      fileName: `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}${isMirrored ? '-mirrored' : ''}.png`,
+      fileName: `${getFilenameStem(image.sourceFilenameStem)}-${params.medium}${isMirrored ? '-mirrored' : ''}.${ext}`,
       description: `Pastel & Chalk Studio · ${params.medium} on ${params.paperType} paper`,
     };
   }, [
-    renderCompositeCanvas,
+    encodeActiveOutputBlob,
+    exportFormat,
     result,
     image.sourceFilenameStem,
     params.medium,
@@ -3700,95 +3824,218 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
               {
                 id: 'artwork',
                 label: 'Artwork & Layers',
-                content: (
-                  <>
-                    <div className="grid grid-cols-2 gap-3">
-                      <label className="space-y-1">
-                        <span className="text-paper-muted dark:text-carbon-muted font-medium">
-                          Export DPI
-                        </span>
-                        <select
-                          value={exportDpi}
-                          onChange={(e) => setExportDpi(Number(e.target.value))}
-                          className={STUDIO_SELECT_CLS}
+                content: (() => {
+                  const fmtInfo = getFormatOption(exportFormat);
+                  const budget =
+                    typeof exportPreviewBytes === 'number' && exportPreviewBytes > 0
+                      ? evaluateUploadBudget(exportPreviewBytes, GOOGLE_PHOTOS_MAX_UPLOAD_BYTES)
+                      : null;
+                  const overCap = Boolean(budget?.exceedsLimit);
+                  return (
+                    <>
+                      {/* Unified Format, Compression Quality & Live File Size Card */}
+                      <div className="p-3 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/10 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-xs">Image Format &amp; Size</span>
+                          <span
+                            className={`font-mono text-[11px] ${
+                              overCap
+                                ? 'text-red-600 dark:text-red-400 font-semibold'
+                                : budget?.nearLimit
+                                  ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                                  : 'text-paper-muted dark:text-carbon-muted'
+                            }`}
+                          >
+                            {isEstimatingExportSize
+                              ? 'Measuring size…'
+                              : budget
+                                ? `${budget.formattedSize} / ${budget.formattedMax} Google Photos cap`
+                                : result
+                                  ? `${result.width}×${result.height} px`
+                                  : 'No image'}
+                          </span>
+                        </div>
+
+                        <div
+                          className="grid grid-cols-3 gap-1 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg"
+                          role="group"
+                          aria-label="Export image format"
                         >
-                          <option value={150}>150 DPI</option>
-                          <option value={300}>300 DPI (Fine Print)</option>
-                          <option value={600}>600 DPI (Archival)</option>
-                        </select>
-                      </label>
-                      <div className="pt-5 text-[11px] font-mono text-paper-muted dark:text-carbon-muted">
-                        {mediumShortLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot;
-                      </div>
-                    </div>
+                          {EXPORT_IMAGE_FORMAT_OPTIONS.map((opt) => {
+                            const selected = opt.id === exportFormat;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                aria-pressed={selected}
+                                title={opt.hint}
+                                onClick={() => setExportFormat(opt.id)}
+                                className={`py-1.5 px-2 rounded-md text-[11px] font-semibold cursor-pointer transition-colors ${
+                                  selected
+                                    ? 'bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg'
+                                    : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        disabled={!result}
-                        onClick={() => void handleDownloadProofPng()}
-                        className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
-                      >
-                        <IconExport className="w-4 h-4" />
-                        <span>Pastel PNG ({exportDpi} DPI)</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!result || result.sticks.length === 0}
-                        onClick={() => void handleDownloadStickCardPng()}
-                        className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-paper-border dark:border-carbon-border font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
-                      >
-                        <IconExport className="w-4 h-4" />
-                        <span>Stick Box Card PNG</span>
-                      </button>
-                    </div>
+                        {budget && (
+                          <div className="space-y-1">
+                            <div className="w-full h-1.5 rounded-full bg-paper-border/40 dark:bg-carbon-border/40 overflow-hidden">
+                              <div
+                                className={`h-full transition-all ${
+                                  overCap
+                                    ? 'bg-red-500'
+                                    : budget.nearLimit
+                                      ? 'bg-amber-500'
+                                      : 'bg-emerald-500/80'
+                                }`}
+                                style={{ width: `${Math.min(100, Math.max(2, budget.pct))}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                              <span>
+                                {result ? `${result.width}×${result.height} px · ` : ''}
+                                {mediumShortLabel} · {params.paperType} · {params.drawingWidthIn.toFixed(1)}&quot;
+                              </span>
+                              <span>
+                                {overCap
+                                  ? 'Exceeds 25 MB upload limit'
+                                  : `${budget.pct.toFixed(0)}% of 25 MB limit`}
+                              </span>
+                            </div>
+                          </div>
+                        )}
 
-                    <div className="p-3 rounded-lg border border-paper-border dark:border-carbon-border space-y-2">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold">
-                          Light-to-Dark Reduction Layers (Block Transfer)
-                        </span>
-                        <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={mirrorTransferLayers}
-                            onChange={(e) => setMirrorTransferLayers(e.target.checked)}
-                            className="accent-paper-accent cursor-pointer"
+                        {fmtInfo.lossy ? (
+                          <SliderField
+                            label={`${fmtInfo.shortLabel} Quality`}
+                            value={Math.round(exportQuality * 100)}
+                            min={50}
+                            max={100}
+                            step={2}
+                            valueDisplay={`${Math.round(exportQuality * 100)}%`}
+                            hint="85–94% preserves pastel tooth and grain at a fraction of lossless PNG size."
+                            onChange={(v) => setExportQuality(v / 100)}
                           />
-                          <span>Mirrored</span>
-                        </label>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <button
-                          type="button"
-                          disabled={!result || isExportingLayers}
-                          onClick={() => void handleSendLayersToBlockTransfer()}
-                          className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
-                        >
-                          Send Layers to Block Transfer →
-                        </button>
-                        <button
-                          type="button"
-                          disabled={!result || isExportingLayers}
-                          onClick={() => void handleDownloadReductionLayersZip()}
-                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
-                        >
-                          Download Layers ZIP
-                        </button>
-                      </div>
-                    </div>
+                        ) : (
+                          <label className="block space-y-1">
+                            <span className="text-paper-muted dark:text-carbon-muted font-medium">
+                              PNG Print DPI Metadata
+                            </span>
+                            <select
+                              value={exportDpi}
+                              onChange={(e) => setExportDpi(Number(e.target.value))}
+                              className={STUDIO_SELECT_CLS}
+                            >
+                              <option value={150}>150 DPI</option>
+                              <option value={300}>300 DPI (Fine Print)</option>
+                              <option value={600}>600 DPI (Archival)</option>
+                            </select>
+                          </label>
+                        )}
 
-                    <GooglePhotosExportButton
-                      disabled={!result || isProcessing}
-                      label="Save Pastel Study to Google Photos"
-                      getExportPayload={buildOutputPngPayload}
-                      onSuccess={(res) =>
-                        ws.notify(`Saved ${res.fileName} to Google Photos (${res.albumTitle}).`)
-                      }
-                      onError={(msg) => ws.notify(msg, 'error')}
-                    />
-                  </>
-                ),
+                        {overCap && exportFormat === 'png' && (
+                          <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md bg-red-500/10 border border-red-500/30 text-[11px] text-red-700 dark:text-red-300">
+                            <span>
+                              Lossless PNG ({budget?.formattedSize}) is over the 25 MB Google Photos limit (still fine for local download).
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setExportFormat('webp')}
+                              className="px-2.5 py-1 rounded bg-red-600 text-white font-semibold text-[10px] shrink-0 hover:bg-red-700 cursor-pointer"
+                            >
+                              Use WebP
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <button
+                          type="button"
+                          disabled={!result}
+                          onClick={() => void handleDownloadProofPng()}
+                          className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg font-semibold hover:opacity-90 disabled:opacity-40 cursor-pointer"
+                        >
+                          <IconExport className="w-4 h-4" />
+                          <span>
+                            Pastel {fmtInfo.shortLabel}
+                            {budget
+                              ? ` (${budget.formattedSize})`
+                              : exportFormat === 'png'
+                                ? ` (${exportDpi} DPI)`
+                                : ` (${Math.round(exportQuality * 100)}%)`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!result || result.sticks.length === 0}
+                          onClick={() => void handleDownloadStickCardPng()}
+                          className="min-h-[38px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-paper-border dark:border-carbon-border font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
+                        >
+                          <IconExport className="w-4 h-4" />
+                          <span>Stick Box Card PNG</span>
+                        </button>
+                      </div>
+
+                      <div className="p-3 rounded-lg border border-paper-border dark:border-carbon-border space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold">
+                            Light-to-Dark Reduction Layers (Block Transfer)
+                          </span>
+                          <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={mirrorTransferLayers}
+                              onChange={(e) => setMirrorTransferLayers(e.target.checked)}
+                              className="accent-paper-accent cursor-pointer"
+                            />
+                            <span>Mirrored</span>
+                          </label>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={!result || isExportingLayers}
+                            onClick={() => void handleSendLayersToBlockTransfer()}
+                            className="min-h-[34px] px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 disabled:opacity-40 cursor-pointer"
+                          >
+                            Send Layers to Block Transfer →
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!result || isExportingLayers}
+                            onClick={() => void handleDownloadReductionLayersZip()}
+                            className="min-h-[34px] px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border text-xs font-semibold hover:bg-paper-border/20 disabled:opacity-40 cursor-pointer"
+                          >
+                            Download Layers ZIP
+                          </button>
+                        </div>
+                      </div>
+
+                      <GooglePhotosExportButton
+                        disabled={!result || isProcessing}
+                        label="Save Pastel Study to Google Photos"
+                        format={exportFormat}
+                        quality={exportQuality}
+                        onFormatChange={setExportFormat}
+                        onQualityChange={setExportQuality}
+                        hideCompressionControls
+                        previewSizeBytes={exportPreviewBytes}
+                        isEstimatingSize={isEstimatingExportSize}
+                        getExportPayload={buildOutputPngPayload}
+                        onSuccess={(res) =>
+                          ws.notify(`Saved ${res.fileName} to Google Photos (${res.albumTitle}).`)
+                        }
+                        onError={(msg) => ws.notify(msg, 'error')}
+                      />
+                    </>
+                  );
+                })(),
               },
               {
                 id: 'transfer',
