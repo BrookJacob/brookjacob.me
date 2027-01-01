@@ -33,6 +33,7 @@ import { encode1BitGrayscalePngFromRgbaRect } from '../lib/pngExport';
 import { decodeProjectZipBundle, type LinocutProjectManifest } from '../lib/projectExport';
 import { consumeStudioHandoff } from '../lib/studioHandoff';
 import { buildZipArchive, type ZipEntry } from '../lib/zipExport';
+import { useHiddenTabTrim } from '../hooks/useHiddenTabTrim';
 import {
   GooglePhotosExportButton,
   IconExport,
@@ -63,9 +64,11 @@ import {
   getFilenameStem,
   loadDraft,
   useDraftAutoSave,
+  useLazyWakeOnChange,
   useSnapshotHistory,
   useStudioImageSource,
   useStudioPreviewCache,
+  useStudioPreviewRestore,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -266,6 +269,32 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
   const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const previewRestore = useStudioPreviewRestore({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    disableRestore: Boolean(initialImageSrc) || handoffPending,
+    forceWake: draftHydrated && ws.compareMode !== 'output',
+  });
+  const lazyWakeKey = previewRestore.shouldDeferCompute
+    ? JSON.stringify({
+        state: history.state,
+        maxDimension,
+        imageTransforms: ws.imageTransforms,
+        viewMode,
+        compareMode: ws.compareMode,
+        isExportOpen: ws.isExportOpen,
+        isImageEditorOpen: ws.isImageEditorOpen,
+        selectedTileId,
+        activePassIndex,
+        hasBundle: Boolean(bundle),
+      })
+    : '';
+  useLazyWakeOnChange(
+    previewRestore.shouldDeferCompute,
+    draftHydrated,
+    lazyWakeKey,
+    previewRestore.wake
+  );
+
   const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
@@ -277,7 +306,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
-    deferInitialLoad: handoffPending,
+    deferInitialLoad: handoffPending || !draftHydrated || previewRestore.shouldDeferCompute,
     sourceCanvasRef,
     maxDimension,
     transforms: ws.imageTransforms,
@@ -440,6 +469,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     manifest?: LinocutProjectManifest;
   } | null>(() => {
     if (bundle) return bundle;
+    if (image.imageVersion <= 0) return null;
     const canvas = sourceCanvasRef.current;
     if (!canvas || canvas.width === 0 || canvas.height === 0) return null;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -483,6 +513,14 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     height: number;
     canvas: HTMLCanvasElement;
   } | null>(null);
+
+  useHiddenTabTrim(() => {
+    if (artCanvasCacheRef.current) {
+      artCanvasCacheRef.current.canvas.width = 0;
+      artCanvasCacheRef.current.canvas.height = 0;
+      artCanvasCacheRef.current = null;
+    }
+  });
 
   useEffect(() => {
     const canvas = outputCanvasRef.current;
@@ -629,6 +667,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     outputCanvasRef,
     hasLiveOutput: Boolean(activeArtwork && transferRgba),
     renderToken: outputRenderVersion,
+    restore: previewRestore,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -892,6 +931,8 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           imageHeight={canvasDims.height}
           hasOutput={hasOutput}
           cachedPreview={previewCache.cachedPreview}
+          isLazySuspended={previewCache.isLazySuspended}
+          onWakeLazyPreview={previewCache.wake}
           loadingLabel="Building transfer layout…"
           outputAriaLabel="Block transfer sheet preview"
           splitRightLabel={config.renderMode.toUpperCase()}

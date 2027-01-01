@@ -156,9 +156,11 @@ import {
   getFilenameStem,
   loadDraft,
   useDraftAutoSave,
+  useLazyWakeOnChange,
   useSnapshotHistory,
   useStudioImageSource,
   useStudioPreviewCache,
+  useStudioPreviewRestore,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -798,6 +800,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
 
   // Swatch calibration profiles (persisted locally in IndexedDB)
   const [calibrationProfiles, setCalibrationProfiles] = useState<NeocolorCalibrationProfile[]>([]);
+  const [calibrationsHydrated, setCalibrationsHydrated] = useState(false);
   const [activeCalibrationId, setActiveCalibrationId] = useState<string | null>(null);
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
 
@@ -1049,9 +1052,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     setDraftHydrated(true);
 
     let cancelled = false;
-    void listCalibrationProfiles().then((list) => {
-      if (!cancelled) setCalibrationProfiles(list);
-    });
+    void listCalibrationProfiles()
+      .then((list) => {
+        if (!cancelled) setCalibrationProfiles(list);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setCalibrationsHydrated(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -1092,6 +1100,33 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   );
 
   const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const isReadyForInitialLoad = draftHydrated && (!activeCalibrationId || calibrationsHydrated);
+  const previewRestore = useStudioPreviewRestore({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    disableRestore: Boolean(initialImageSrc),
+    forceWake: isReadyForInitialLoad && (ws.compareMode !== 'output' || viewMode !== 'composite'),
+  });
+  const lazyWakeKey = previewRestore.shouldDeferCompute
+    ? JSON.stringify({
+        state: history.state,
+        maxDimension,
+        imageTransforms: ws.imageTransforms,
+        viewMode,
+        compareMode: ws.compareMode,
+        activeRailTool: ws.activeRailTool,
+        isExportOpen: ws.isExportOpen,
+        isImageEditorOpen: ws.isImageEditorOpen,
+        isCalibrationOpen,
+        activeCalibrationId,
+      })
+    : '';
+  useLazyWakeOnChange(
+    previewRestore.shouldDeferCompute,
+    isReadyForInitialLoad,
+    lazyWakeKey,
+    previewRestore.wake
+  );
+
   const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
@@ -1102,6 +1137,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    deferInitialLoad: !isReadyForInitialLoad || previewRestore.shouldDeferCompute,
     sourceCanvasRef,
     maxDimension,
     transforms: ws.imageTransforms,
@@ -1388,6 +1424,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     isProcessing,
     renderToken: outputRenderVersion,
     skipEncoding: viewMode !== 'composite',
+    restore: previewRestore,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -2737,6 +2774,8 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           imageHeight={image.workingSize.height}
           hasOutput={Boolean(result && result.width > 0)}
           cachedPreview={previewCache.cachedPreview}
+          isLazySuspended={previewCache.isLazySuspended}
+          onWakeLazyPreview={previewCache.wake}
           progressivePreview={viewMode === 'composite' ? liveProgress : null}
           loadingLabel="Scumbling Neocolor II strokes…"
           outputAriaLabel={`Pastel output — ${viewLabel}`}

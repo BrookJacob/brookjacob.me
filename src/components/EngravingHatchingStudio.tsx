@@ -61,9 +61,11 @@ import {
   getFilenameStem,
   loadDraft,
   useDraftAutoSave,
+  useLazyWakeOnChange,
   useSnapshotHistory,
   useStudioImageSource,
   useStudioPreviewCache,
+  useStudioPreviewRestore,
   useStudioWorkspace,
   type BoilerplateCompareMode,
   type BoilerplateStudioMode,
@@ -316,6 +318,28 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   useDraftAutoSave(DRAFT_KEY, draftPayload, draftHydrated);
 
   const [outputRenderVersion, setOutputRenderVersion] = useState(0);
+  const previewRestore = useStudioPreviewRestore({
+    studioKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    disableRestore: Boolean(initialImageSrc),
+    forceWake: draftHydrated && (ws.compareMode !== 'output' || params.showFragilityOverlay),
+  });
+  const lazyWakeKey = previewRestore.shouldDeferCompute
+    ? JSON.stringify({
+        state: history.state,
+        maxDimension,
+        imageTransforms: ws.imageTransforms,
+        compareMode: ws.compareMode,
+        isExportOpen: ws.isExportOpen,
+        isImageEditorOpen: ws.isImageEditorOpen,
+      })
+    : '';
+  useLazyWakeOnChange(
+    previewRestore.shouldDeferCompute,
+    draftHydrated,
+    lazyWakeKey,
+    previewRestore.wake
+  );
+
   const clearPreviewRef = useRef<() => void>(() => {});
   const handleSourceReplaced = useCallback(() => {
     ws.setImageTransforms(DEFAULT_IMAGE_TRANSFORMS);
@@ -324,6 +348,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
   const image = useStudioImageSource({
     initialImageSrc,
     draftStorageKey: initialImageSrc ? undefined : PHOTO_DRAFT_KEY,
+    deferInitialLoad: !draftHydrated || previewRestore.shouldDeferCompute,
     sourceCanvasRef,
     maxDimension,
     transforms: ws.imageTransforms,
@@ -394,6 +419,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
     isProcessing,
     renderToken: outputRenderVersion,
     skipEncoding: params.showFragilityOverlay,
+    restore: previewRestore,
   });
   clearPreviewRef.current = previewCache.clearPreview;
 
@@ -617,6 +643,8 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           imageHeight={image.workingSize.height}
           hasOutput={Boolean(result && result.width > 0)}
           cachedPreview={previewCache.cachedPreview}
+          isLazySuspended={previewCache.isLazySuspended}
+          onWakeLazyPreview={previewCache.wake}
           progressivePreview={liveProgress}
           loadingLabel="Engraving strokes…"
           outputAriaLabel={`Engraving output — ${params.pattern}`}
