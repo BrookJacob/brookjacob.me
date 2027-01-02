@@ -5,6 +5,7 @@ import {
   buildNeocolorCalibrationPdf,
   generateSyntheticNeocolorScan,
   ingestNeocolorSwatchScan,
+  mergeNeocolorCalibrationEntries,
 } from '../pastelCalibration';
 
 function deltaE(a: readonly [number, number, number], b: readonly [number, number, number]): number {
@@ -69,5 +70,61 @@ describe('pastelCalibration (Dry & Wet Swatch Card + Scan Fit)', () => {
       expect(entry.wetLab).toBeDefined();
       expect(deltaE(entry.wetLab!, expWetLab)).toBeLessThan(12);
     }
+  });
+
+  it('generates multi-page Full Physics (3 pressures + over-black) PDFs and measures real opacity differences', () => {
+    const p0 = buildNeocolorCalibrationLayout({
+      paperSize: 'letter',
+      setSize: 30,
+      paperHex: '#f5f1e8',
+      cardMode: 'full-physics',
+      pageIndex: 0,
+    });
+    const p2 = buildNeocolorCalibrationLayout({
+      paperSize: 'letter',
+      setSize: 30,
+      paperHex: '#f5f1e8',
+      cardMode: 'full-physics',
+      pageIndex: 2,
+    });
+
+    expect(p0.cardMode).toBe('full-physics');
+    expect(p0.pageCount).toBe(3);
+    expect(p0.sticks.length).toBe(10);
+    expect(p2.sticks.length).toBe(10);
+    // 4 paper refs + 1 gray ref + 1 black ref + 10*7 swatch patches
+    expect(p0.cardLayout.patches.length).toBe(6 + 10 * 7);
+
+    const pdf = buildNeocolorCalibrationPdf(p0, { filledPreview: false, includeAllPages: true });
+    const header = new TextDecoder().decode(pdf.subarray(0, 8));
+    expect(header).toBe('%PDF-1.4');
+    // Verify multi-page PDF contains all 3 pages
+    const pdfText = new TextDecoder().decode(pdf);
+    expect(pdfText).toContain('/Count 3');
+
+    // Run synthetic distorted scan on page 0 (contains 001 White opaque, 035 Ochre opaque)
+    // and page 2 (contains 159 Prussian Blue semi-transparent, 171 Turquoise semi-transparent)
+    const synth0 = generateSyntheticNeocolorScan(p0, { width: 1000, paperHex: '#f5f1e8', distort: true });
+    const res0 = ingestNeocolorSwatchScan(synth0.rgba, synth0.width, synth0.height, p0);
+    expect(res0.ok).toBe(true);
+    expect(res0.swatchedCount).toBe(10);
+
+    const synth2 = generateSyntheticNeocolorScan(p2, { width: 1000, paperHex: '#f5f1e8', distort: true });
+    const res2 = ingestNeocolorSwatchScan(synth2.rgba, synth2.width, synth2.height, p2);
+    expect(res2.ok).toBe(true);
+    expect(res2.swatchedCount).toBe(10);
+
+    const merged = mergeNeocolorCalibrationEntries(res0.entries, res2.entries);
+    expect(Object.keys(merged).length).toBe(20);
+
+    // Opaque White (001) & Ochre (035) must recover significantly higher measuredOpacity than semi-transparent Prussian Blue (159)
+    expect(merged['001'].measuredOpacity).toBeGreaterThan(0.8);
+    expect(merged['035'].measuredOpacity).toBeGreaterThan(0.72);
+    expect(merged['159'].measuredOpacity).toBeDefined();
+    expect(merged['001'].measuredOpacity!).toBeGreaterThan(merged['159'].measuredOpacity! + 0.15);
+    expect(merged['035'].measuredSolubility).toBeDefined();
+    expect(merged['035'].dryLightHex).toBeDefined();
+    expect(merged['035'].dryHeavyHex).toBeDefined();
+    expect(merged['035'].overBlackHex).toBeDefined();
   });
 });

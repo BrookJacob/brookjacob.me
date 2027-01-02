@@ -16,6 +16,8 @@ import {
   buildNeocolorCalibrationPdf,
   generateSyntheticNeocolorScan,
   ingestNeocolorSwatchScan,
+  mergeNeocolorCalibrationEntries,
+  type NeocolorCalibrationCardMode,
   type NeocolorCalibrationLayout,
   type NeocolorCalibrationProfile,
   type NeocolorScanIngestionResult,
@@ -64,6 +66,8 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
 }) => {
   const [paperSize, setPaperSize] = useState<'letter' | 'a4'>('letter');
   const [setSize, setSetSize] = useState<NeocolorSetSize>(30);
+  const [cardMode, setCardMode] = useState<NeocolorCalibrationCardMode>('compact');
+  const [pageIndex, setPageIndex] = useState<number>(0);
   const [profileName, setProfileName] = useState('My Neocolor II Swatches');
   const [paperName, setPaperName] = useState('300gsm Cold-Press Rag');
   const [applyPaperTone, setApplyPaperTone] = useState(true);
@@ -81,36 +85,52 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
         paperSize,
         setSize,
         paperHex: currentPaperHex,
+        cardMode,
+        pageIndex,
       }),
-    [paperSize, setSize, currentPaperHex]
+    [paperSize, setSize, currentPaperHex, cardMode, pageIndex]
   );
 
   const handleDownloadPdf = useCallback(
     (filledPreview: boolean) => {
-      const pdfBytes = buildNeocolorCalibrationPdf(layout, { filledPreview });
+      const pdfBytes = buildNeocolorCalibrationPdf(layout, {
+        filledPreview,
+        includeAllPages: true,
+      });
+      const modeTag = cardMode === 'full-physics' ? 'full-physics' : 'swatch-card';
       downloadBlob(
         bytesToBlob(pdfBytes, 'application/pdf'),
-        `neocolor-ii-${setSize}-swatch-card-${paperSize}${filledPreview ? '-preview' : ''}.pdf`
+        `neocolor-ii-${setSize}-${modeTag}-${paperSize}${filledPreview ? '-preview' : ''}.pdf`
       );
-      onNotify(`Downloaded ${setSize}-stick Dry & Wet calibration PDF (${paperSize.toUpperCase()}).`);
+      onNotify(
+        cardMode === 'full-physics'
+          ? `Downloaded ${setSize}-stick Full Physics PDF (${layout.pageCount} page${layout.pageCount === 1 ? '' : 's'}, 3 pressures + over-black).`
+          : `Downloaded ${setSize}-stick Dry & Wet calibration PDF (${paperSize.toUpperCase()}).`
+      );
     },
-    [layout, setSize, paperSize, onNotify]
+    [layout, setSize, paperSize, cardMode, onNotify]
   );
 
   const applyIngestionResult = useCallback(
     (res: NeocolorScanIngestionResult) => {
       setScanResult(res);
       if (res.ok) {
-        setDraftEntries(res.entries);
+        setDraftEntries((prev) =>
+          cardMode === 'full-physics'
+            ? mergeNeocolorCalibrationEntries(prev, res.entries)
+            : res.entries
+        );
         setSampledPaperHex(res.sampledPaperHex);
         onNotify(
-          `Calibrated ${res.swatchedCount} dry & ${res.wetSwatchedCount} wet swatches (paper ${res.sampledPaperHex.toUpperCase()}).`
+          cardMode === 'full-physics'
+            ? `Merged page ${pageIndex + 1}/${layout.pageCount}: ${res.swatchedCount} sticks calibrated with opacity & solubility (paper ${res.sampledPaperHex.toUpperCase()}).`
+            : `Calibrated ${res.swatchedCount} dry & ${res.wetSwatchedCount} wet swatches (paper ${res.sampledPaperHex.toUpperCase()}).`
         );
       } else {
         onNotify(res.error || 'Could not calibrate scan.', 'error');
       }
     },
-    [onNotify]
+    [cardMode, pageIndex, layout.pageCount, onNotify]
   );
 
   const handleSyntheticTest = useCallback(async () => {
@@ -287,12 +307,29 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
                   {layout.cardLayout.layoutSignature}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <label className="space-y-1">
+                  <span className="text-[11px] text-paper-muted dark:text-carbon-muted">Card Layout</span>
+                  <select
+                    value={cardMode}
+                    onChange={(e) => {
+                      setCardMode(e.target.value as NeocolorCalibrationCardMode);
+                      setPageIndex(0);
+                    }}
+                    className={STUDIO_SELECT_CLS}
+                  >
+                    <option value="compact">Compact (Dry + Wet · 1 pg)</option>
+                    <option value="full-physics">Full Physics (3 Pressures + Black)</option>
+                  </select>
+                </label>
                 <label className="space-y-1">
                   <span className="text-[11px] text-paper-muted dark:text-carbon-muted">Tin Size</span>
                   <select
                     value={setSize}
-                    onChange={(e) => setSetSize(Number(e.target.value) as NeocolorSetSize)}
+                    onChange={(e) => {
+                      setSetSize(Number(e.target.value) as NeocolorSetSize);
+                      setPageIndex(0);
+                    }}
                     className={STUDIO_SELECT_CLS}
                   >
                     <option value={30}>Box of 30 (7500.330)</option>
@@ -312,6 +349,11 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
                   </select>
                 </label>
               </div>
+              {cardMode === 'full-physics' && (
+                <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+                  Full Physics prints <strong>{layout.pageCount} page{layout.pageCount === 1 ? '' : 's'}</strong> (10 sticks/page): Light, Medium &amp; Heavy dry + wetted swatches plus an Over-Black cell to measure real pigment opacity, solubility, and staining.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="button"
@@ -340,7 +382,21 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
                   </span>
                 )}
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {cardMode === 'full-physics' && layout.pageCount > 1 && (
+                  <select
+                    aria-label="Calibration scan page"
+                    value={pageIndex}
+                    onChange={(e) => setPageIndex(Number(e.target.value))}
+                    className="px-2 py-1.5 rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-mono"
+                  >
+                    {Array.from({ length: layout.pageCount }, (_, idx) => (
+                      <option key={idx} value={idx}>
+                        Page {idx + 1} of {layout.pageCount}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   type="button"
                   disabled={isScanning}
@@ -431,9 +487,18 @@ export const SwatchCalibrationDialog: FC<SwatchCalibrationDialogProps> = ({
                           key={entry.code}
                           className="flex items-center justify-between gap-1.5 px-2 py-1 rounded border border-paper-border/70 dark:border-carbon-border/70 bg-paper-border/10 dark:bg-carbon-border/10 font-mono text-[10px]"
                         >
-                          <span className="truncate font-semibold" title={def?.name}>
-                            {entry.code} {def?.name.slice(0, 9)}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-semibold" title={def?.name}>
+                              {entry.code} {def?.name.slice(0, 9)}
+                            </div>
+                            {(entry.measuredOpacity !== undefined || entry.measuredSolubility !== undefined) && (
+                              <div className="text-[9px] text-paper-muted dark:text-carbon-muted">
+                                {entry.measuredOpacity !== undefined ? `Op ${Math.round(entry.measuredOpacity * 100)}%` : ''}
+                                {entry.measuredOpacity !== undefined && entry.measuredSolubility !== undefined ? ' · ' : ''}
+                                {entry.measuredSolubility !== undefined ? `Sol ${Math.round(entry.measuredSolubility * 100)}%` : ''}
+                              </div>
+                            )}
+                          </div>
                           <div className="flex items-center gap-1 shrink-0">
                             <input
                               type="color"

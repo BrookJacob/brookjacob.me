@@ -52,19 +52,42 @@ export interface NeocolorCalibrationProfile {
   entries: Record<string, CalibratedStickSwatch>;
 }
 
+export type NeocolorCalibrationCardMode = 'compact' | 'full-physics';
+
+export type NeocolorCalibrationPatchVariant =
+  | 'dry'
+  | 'wet'
+  | 'dry-light'
+  | 'dry-medium'
+  | 'dry-heavy'
+  | 'wet-light'
+  | 'wet-medium'
+  | 'wet-heavy'
+  | 'over-black'
+  | 'black-ref';
+
+export const FULL_PHYSICS_STICKS_PER_PAGE = 10;
+
 export interface NeocolorCalibrationCardConfig {
   paperSize: Extract<CardPaperSizeId, 'letter' | 'a4'>;
   setSize: NeocolorSetSize;
   paperHex?: string;
   title?: string;
+  /** 'compact' = 1-page Dry+Wet (default); 'full-physics' = 3 pressures Dry+Wet + Over-Black opacity (10 sticks/page). */
+  cardMode?: NeocolorCalibrationCardMode;
+  /** 0-based page index for 'full-physics' multi-page sheets (default 0). */
+  pageIndex?: number;
 }
 
 export interface NeocolorCalibrationLayout {
   cardLayout: CalibrationCardLayout;
   setSize: NeocolorSetSize;
+  cardMode: NeocolorCalibrationCardMode;
+  pageIndex: number;
+  pageCount: number;
   sticks: NeocolorStickDefinition[];
-  /** Lookup from patchNumber -> { stickCode, variant: 'dry' | 'wet' } */
-  patchLookup: Record<number, { code: string; variant: 'dry' | 'wet' }>;
+  /** Lookup from patchNumber -> { stickCode, variant } */
+  patchLookup: Record<number, { code: string; variant: NeocolorCalibrationPatchVariant }>;
 }
 
 function getSticksForSetSize(setSize: NeocolorSetSize): NeocolorStickDefinition[] {
@@ -77,9 +100,32 @@ function getSticksForSetSize(setSize: NeocolorSetSize): NeocolorStickDefinition[
   return [...NEOCOLOR_II_30_SET];
 }
 
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function rgbLuma(rgb: readonly [number, number, number]): number {
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255;
+}
+
+function blendTowardPaper(
+  rgb: readonly [number, number, number],
+  paper: { r: number; g: number; b: number },
+  strength: number
+): [number, number, number] {
+  const s = clamp(strength, 0, 1);
+  return [
+    clamp(Math.round(paper.r * (1 - s) + rgb[0] * s), 0, 255),
+    clamp(Math.round(paper.g * (1 - s) + rgb[1] * s), 0, 255),
+    clamp(Math.round(paper.b * (1 - s) + rgb[2] * s), 0, 255),
+  ];
+}
+
 /**
- * Build a deterministic printable calibration sheet layout for Caran d'Ache Neocolor II
- * with paired Dry (left) and Wet (right) swatch boxes for every stick in the selected tin.
+ * Build a deterministic printable calibration sheet layout for Caran d'Ache Neocolor II.
+ * - `compact` (default): single page with paired Dry + Wet boxes per stick.
+ * - `full-physics`: 10 sticks per page with 7 boxes per stick:
+ *   Dry Light/Med/Heavy, Wet Light/Med/Heavy, and Over-Black opacity test (+ K0 black ref).
  */
 export function buildNeocolorCalibrationLayout(
   config: NeocolorCalibrationCardConfig = { paperSize: 'letter', setSize: 30 }
@@ -88,7 +134,8 @@ export function buildNeocolorCalibrationLayout(
   const widthMm = paperSpec.widthMm;
   const heightMm = paperSpec.heightMm;
   const paperHex = config.paperHex ?? '#f5f1e8';
-  const sticks = getSticksForSetSize(config.setSize);
+  const cardMode: NeocolorCalibrationCardMode = config.cardMode ?? 'compact';
+  const allSticks = getSticksForSetSize(config.setSize);
 
   const marginMm = 12;
   const markSizeMm = 11;
@@ -107,10 +154,218 @@ export function buildNeocolorCalibrationLayout(
   const contentTop = marginMm + markSizeMm + 12;
   const contentBottom = heightMm - marginMm - markSizeMm - 6;
   const availW = Math.max(80, contentRight - contentLeft);
-  const availH = Math.max(120, contentBottom - contentTop);
 
+  if (cardMode === 'full-physics') {
+    const pageCount = Math.max(1, Math.ceil(allSticks.length / FULL_PHYSICS_STICKS_PER_PAGE));
+    const pageIndex = clamp(Math.floor(config.pageIndex ?? 0), 0, pageCount - 1);
+    const pageSticks = allSticks.slice(
+      pageIndex * FULL_PHYSICS_STICKS_PER_PAGE,
+      (pageIndex + 1) * FULL_PHYSICS_STICKS_PER_PAGE
+    );
+
+    const patches: CardPatch[] = [];
+    const patchLookup: Record<number, { code: string; variant: NeocolorCalibrationPatchVariant }> = {};
+    let patchNumber = 1;
+
+    const refH = 10;
+    const refW = 13;
+    const refY = contentTop;
+    const k0Num = patchNumber + 2;
+    patches.push(
+      {
+        patchNumber: patchNumber++,
+        code: 'P1',
+        label: 'Paper L',
+        kind: 'paper',
+        xMm: Math.round(contentLeft * 100) / 100,
+        yMm: refY,
+        wMm: refW,
+        hMm: refH,
+        inkRatio: 0,
+        previewHex: paperHex,
+      },
+      {
+        patchNumber: patchNumber++,
+        code: 'G0',
+        label: '50% Gray',
+        kind: 'gray-ref',
+        xMm: Math.round((contentLeft + availW * 0.34 - refW / 2) * 100) / 100,
+        yMm: refY,
+        wMm: refW,
+        hMm: refH,
+        inkRatio: 0,
+        previewHex: '#808080',
+      },
+      {
+        patchNumber: patchNumber++,
+        code: 'K0',
+        label: 'Black Ref',
+        kind: 'solid',
+        xMm: Math.round((contentLeft + availW * 0.66 - refW / 2) * 100) / 100,
+        yMm: refY,
+        wMm: refW,
+        hMm: refH,
+        inkRatio: 1,
+        previewHex: '#141414',
+      },
+      {
+        patchNumber: patchNumber++,
+        code: 'P2',
+        label: 'Paper R',
+        kind: 'paper',
+        xMm: Math.round((contentRight - refW) * 100) / 100,
+        yMm: refY,
+        wMm: refW,
+        hMm: refH,
+        inkRatio: 0,
+        previewHex: paperHex,
+      }
+    );
+    patchLookup[k0Num] = { code: '__K0__', variant: 'black-ref' };
+
+    const bottomRefH = 9;
+    const bottomRefW = 12;
+    const bottomRefY = Math.round((contentBottom - bottomRefH) * 100) / 100;
+
+    // 10 rows × 7 swatch columns (DL, DM, DH, WL, WM, WH, OB) with left label column
+    const gridTop = refY + refH + 10;
+    const gridBottom = bottomRefY - 5;
+    const gridAvailH = Math.max(90, gridBottom - gridTop);
+    const labelColW = 24;
+    const cols = 7;
+    const colGap = 2.4;
+    const rowGap = 3.2;
+    const boxW = Math.max(10, Math.floor(((availW - labelColW - colGap * (cols - 1)) / cols) * 10) / 10);
+    const rowH = (gridAvailH - rowGap * (FULL_PHYSICS_STICKS_PER_PAGE - 1)) / FULL_PHYSICS_STICKS_PER_PAGE;
+    const boxH = Math.max(8, Math.min(14.5, Math.floor((rowH - 1.5) * 10) / 10));
+
+    const paperRgbObj = hexToRgb(paperHex);
+    const variants: ReadonlyArray<{
+      key: NeocolorCalibrationPatchVariant;
+      short: string;
+      kind: 'solid' | 'tint';
+      ratio: number;
+    }> = [
+      { key: 'dry-light', short: 'DL', kind: 'tint', ratio: 0.3 },
+      { key: 'dry-medium', short: 'DM', kind: 'solid', ratio: 0.65 },
+      { key: 'dry-heavy', short: 'DH', kind: 'solid', ratio: 1.0 },
+      { key: 'wet-light', short: 'WL', kind: 'tint', ratio: 0.3 },
+      { key: 'wet-medium', short: 'WM', kind: 'tint', ratio: 0.65 },
+      { key: 'wet-heavy', short: 'WH', kind: 'solid', ratio: 1.0 },
+      { key: 'over-black', short: 'OB', kind: 'solid', ratio: 1.0 },
+    ];
+
+    pageSticks.forEach((st, rIdx) => {
+      const yMm = Math.round((gridTop + rIdx * (rowH + rowGap)) * 100) / 100;
+      const [wr, wg, wb] = deriveWetActivatedRgb(st.r, st.g, st.b);
+      variants.forEach((v, cIdx) => {
+        const xMm = Math.round((contentLeft + labelColW + cIdx * (boxW + colGap)) * 100) / 100;
+        let previewHex = st.hex;
+        if (v.key === 'dry-light') {
+          const [r, g, b] = blendTowardPaper([st.r, st.g, st.b], paperRgbObj, 0.42);
+          previewHex = rgbToHex(r, g, b);
+        } else if (v.key === 'dry-medium') {
+          const [r, g, b] = blendTowardPaper([st.r, st.g, st.b], paperRgbObj, 0.78);
+          previewHex = rgbToHex(r, g, b);
+        } else if (v.key === 'wet-light') {
+          const [r, g, b] = blendTowardPaper([wr, wg, wb], paperRgbObj, 0.38);
+          previewHex = rgbToHex(r, g, b);
+        } else if (v.key === 'wet-medium') {
+          const [r, g, b] = blendTowardPaper([wr, wg, wb], paperRgbObj, 0.76);
+          previewHex = rgbToHex(r, g, b);
+        } else if (v.key === 'wet-heavy') {
+          previewHex = rgbToHex(wr, wg, wb);
+        } else if (v.key === 'over-black') {
+          const op = clamp(st.opacityFactor, 0.25, 0.96);
+          previewHex = rgbToHex(
+            Math.round(20 * (1 - op) + st.r * op),
+            Math.round(20 * (1 - op) + st.g * op),
+            Math.round(20 * (1 - op) + st.b * op)
+          );
+        }
+
+        const num = patchNumber++;
+        patches.push({
+          patchNumber: num,
+          code: `${st.code}-${v.short}`,
+          label: `${st.code} ${v.short}`,
+          kind: v.kind,
+          xMm,
+          yMm,
+          wMm: boxW,
+          hMm: boxH,
+          primaryInkId: st.code,
+          inkRatio: v.ratio,
+          previewHex,
+        });
+        patchLookup[num] = { code: st.code, variant: v.key };
+      });
+    });
+
+    patches.push(
+      {
+        patchNumber: patchNumber++,
+        code: 'P3',
+        label: 'Paper BL',
+        kind: 'paper',
+        xMm: Math.round(contentLeft * 100) / 100,
+        yMm: bottomRefY,
+        wMm: bottomRefW,
+        hMm: bottomRefH,
+        inkRatio: 0,
+        previewHex: paperHex,
+      },
+      {
+        patchNumber: patchNumber++,
+        code: 'P4',
+        label: 'Paper BR',
+        kind: 'paper',
+        xMm: Math.round((contentRight - bottomRefW) * 100) / 100,
+        yMm: bottomRefY,
+        wMm: bottomRefW,
+        hMm: bottomRefH,
+        inkRatio: 0,
+        previewHex: paperHex,
+      }
+    );
+
+    const cardLayout: CalibrationCardLayout = {
+      version: 1,
+      title:
+        config.title?.trim() ||
+        `Neocolor II (${config.setSize}) Full Physics Calibration — Page ${pageIndex + 1}/${pageCount}`,
+      widthMm,
+      heightMm,
+      marginMm,
+      mirrored: false,
+      carveFriendly: true,
+      paperHex,
+      tintSteps: 3,
+      includeGrayRef: true,
+      inkIds: pageSticks.map((s) => s.code),
+      inkNames: pageSticks.map((s) => s.name),
+      marks,
+      patches,
+      autoScaled: false,
+      effectivePatchMm: Math.min(boxW, boxH),
+      maxFitPatchMm: Math.min(boxW, boxH),
+      layoutSignature: `NC2-PHYS-${config.setSize}-P${pageIndex + 1}OF${pageCount}-${config.paperSize.toUpperCase()}`,
+    };
+
+    return {
+      cardLayout,
+      setSize: config.setSize,
+      cardMode,
+      pageIndex,
+      pageCount,
+      sticks: pageSticks,
+      patchLookup,
+    };
+  }
+
+  const sticks = allSticks;
   const patches: CardPatch[] = [];
-  const patchLookup: Record<number, { code: string; variant: 'dry' | 'wet' }> = {};
+  const patchLookup: Record<number, { code: string; variant: NeocolorCalibrationPatchVariant }> = {};
   let patchNumber = 1;
 
   // Top reference row: P1 (Paper Left), G0 (50% Gray), P2 (Paper Right)
@@ -274,18 +529,23 @@ export function buildNeocolorCalibrationLayout(
   return {
     cardLayout,
     setSize: config.setSize,
+    cardMode: 'compact',
+    pageIndex: 0,
+    pageCount: 1,
     sticks,
     patchLookup,
   };
 }
 
-/** Build a printable physical-mm PDF 1.4 swatch calibration sheet for Neocolor II (Dry & Wet). */
-export function buildNeocolorCalibrationPdf(
+function buildSingleNeocolorPageCommands(
   layout: NeocolorCalibrationLayout,
-  options: { filledPreview?: boolean } = {}
-): Uint8Array {
-  const { cardLayout, patchLookup } = layout;
-  const filled = Boolean(options.filledPreview);
+  filled: boolean
+): PdfCommand[] {
+  const { cardLayout, patchLookup, cardMode } = layout;
+  const subtitle =
+    cardMode === 'full-physics'
+      ? `${cardLayout.layoutSignature} | Swatch Light/Med/Heavy DRY & WET + heavy over BLACK (OB) | Leave P1-P4 & K0 bare`
+      : `${cardLayout.layoutSignature} | Swatch DRY (left) & WET with clean brush (right) on your paper | Leave P1-P4 bare`;
 
   const cmds: PdfCommand[] = [
     { type: 'rect', xMm: 0, yMm: 0, wMm: cardLayout.widthMm, hMm: cardLayout.heightMm, fill: '#ffffff' },
@@ -303,8 +563,8 @@ export function buildNeocolorCalibrationPdf(
       type: 'text',
       xMm: cardLayout.widthMm / 2,
       yMm: cardLayout.marginMm + 8.5,
-      text: `${cardLayout.layoutSignature} | Swatch DRY (left) & WET with clean brush (right) on your paper | Leave P1-P4 bare`,
-      fontSizePt: 6.2,
+      text: subtitle,
+      fontSizePt: 6.0,
       align: 'center',
       color: '#555555',
     },
@@ -345,14 +605,40 @@ export function buildNeocolorCalibrationPdf(
     }
   }
 
-  // Render reference & dry/wet swatch boxes
+  // Column headers for full-physics table
+  if (cardMode === 'full-physics') {
+    const firstRowPatches = cardLayout.patches.filter((p) => {
+      const meta = patchLookup[p.patchNumber];
+      return meta && meta.code === layout.sticks[0]?.code;
+    });
+    const headerLabels = ['DRY L', 'DRY M', 'DRY H', 'WET L', 'WET M', 'WET H', 'OVER BLK'];
+    firstRowPatches.forEach((p, idx) => {
+      cmds.push({
+        type: 'text',
+        xMm: p.xMm + p.wMm / 2,
+        yMm: p.yMm - 2.2,
+        text: headerLabels[idx] ?? '',
+        fontSizePt: 5.5,
+        bold: true,
+        align: 'center',
+        color: '#222222',
+      });
+    });
+  }
+
+  const labeledRows = new Set<string>();
+
   for (const p of cardLayout.patches) {
     const meta = patchLookup[p.patchNumber];
-    const fillHex = filled
-      ? p.previewHex
-      : p.kind === 'gray-ref'
-        ? '#e5e5e5'
-        : '#ffffff';
+    let fillHex = '#ffffff';
+    if (filled) {
+      fillHex = p.previewHex;
+    } else if (p.kind === 'gray-ref') {
+      fillHex = '#e5e5e5';
+    } else if (meta?.variant === 'black-ref' || meta?.variant === 'over-black') {
+      fillHex = '#141414';
+    }
+
     cmds.push({
       type: 'rect',
       xMm: p.xMm,
@@ -364,7 +650,33 @@ export function buildNeocolorCalibrationPdf(
       strokeWidthMm: p.kind === 'paper' ? 0.2 : 0.3,
     });
 
-    if (meta) {
+    if (cardMode === 'full-physics' && meta && meta.variant !== 'black-ref') {
+      if (!labeledRows.has(meta.code)) {
+        labeledRows.add(meta.code);
+        const st = NEOCOLOR_II_BY_CODE.get(meta.code);
+        cmds.push({
+          type: 'text',
+          xMm: p.xMm - 2.0,
+          yMm: p.yMm + p.hMm * 0.45,
+          text: meta.code,
+          fontSizePt: 6.2,
+          bold: true,
+          align: 'right',
+          color: '#111111',
+        });
+        if (st) {
+          cmds.push({
+            type: 'text',
+            xMm: p.xMm - 2.0,
+            yMm: p.yMm + p.hMm * 0.82,
+            text: st.name.slice(0, 13),
+            fontSizePt: 5.0,
+            align: 'right',
+            color: '#555555',
+          });
+        }
+      }
+    } else if (meta && meta.variant !== 'black-ref') {
       cmds.push({
         type: 'text',
         xMm: p.xMm + p.wMm / 2,
@@ -395,7 +707,7 @@ export function buildNeocolorCalibrationPdf(
         xMm: p.xMm + p.wMm / 2,
         yMm: p.yMm + p.hMm + 2.6,
         text: `${p.code} ${p.label}`,
-        fontSizePt: 5.5,
+        fontSizePt: 5.3,
         align: 'center',
         color: '#444444',
       });
@@ -412,11 +724,44 @@ export function buildNeocolorCalibrationPdf(
     color: '#555555',
   });
 
+  return cmds;
+}
+
+/** Build a printable physical-mm PDF 1.4 swatch calibration sheet for Neocolor II (single or multi-page). */
+export function buildNeocolorCalibrationPdf(
+  layout: NeocolorCalibrationLayout,
+  options: { filledPreview?: boolean; includeAllPages?: boolean } = {}
+): Uint8Array {
+  const filled = Boolean(options.filledPreview);
+  const paperSize: Extract<CardPaperSizeId, 'letter' | 'a4'> =
+    Math.abs(layout.cardLayout.widthMm - CARD_PAPER_SIZES.a4.widthMm) < 2 ? 'a4' : 'letter';
+
+  if (layout.cardMode === 'full-physics' && options.includeAllPages !== false && layout.pageCount > 1) {
+    const pages = Array.from({ length: layout.pageCount }, (_, pIdx) => {
+      const pageLayout =
+        pIdx === layout.pageIndex
+          ? layout
+          : buildNeocolorCalibrationLayout({
+              paperSize,
+              setSize: layout.setSize,
+              paperHex: layout.cardLayout.paperHex,
+              cardMode: 'full-physics',
+              pageIndex: pIdx,
+            });
+      return {
+        widthMm: pageLayout.cardLayout.widthMm,
+        heightMm: pageLayout.cardLayout.heightMm,
+        commands: buildSingleNeocolorPageCommands(pageLayout, filled),
+      };
+    });
+    return buildPdfDocument(pages);
+  }
+
   return buildPdfDocument([
     {
-      widthMm: cardLayout.widthMm,
-      heightMm: cardLayout.heightMm,
-      commands: cmds,
+      widthMm: layout.cardLayout.widthMm,
+      heightMm: layout.cardLayout.heightMm,
+      commands: buildSingleNeocolorPageCommands(layout, filled),
     },
   ]);
 }
@@ -551,7 +896,17 @@ export function generateSyntheticNeocolorScan(
     }
 
     const meta = patchLookup[p.patchNumber];
-    if (!meta || blankSet.has(meta.code)) continue;
+    if (!meta) continue;
+    if (meta.variant === 'black-ref') {
+      fillRectRgba(canonical, width, height, px, py, pw, ph, 20, 20, 20);
+      continue;
+    }
+    if (blankSet.has(meta.code)) {
+      if (meta.variant === 'over-black') {
+        fillRectRgba(canonical, width, height, px, py, pw, ph, 20, 20, 20);
+      }
+      continue;
+    }
 
     const def = NEOCOLOR_II_BY_CODE.get(meta.code);
     if (!def) continue;
@@ -567,7 +922,29 @@ export function generateSyntheticNeocolorScan(
       override?.wetRgb ?? deriveWetActivatedRgb(dryRgb[0], dryRgb[1], dryRgb[2]);
 
     expectedEntries[meta.code] = { dryRgb, wetRgb };
-    const col = meta.variant === 'dry' ? dryRgb : wetRgb;
+
+    let col: [number, number, number];
+    if (meta.variant === 'dry' || meta.variant === 'dry-medium') {
+      col = dryRgb;
+    } else if (meta.variant === 'dry-light') {
+      col = blendTowardPaper(dryRgb, paperRgb, 0.45);
+    } else if (meta.variant === 'dry-heavy') {
+      col = [def.r, def.g, def.b];
+    } else if (meta.variant === 'wet' || meta.variant === 'wet-medium') {
+      col = wetRgb;
+    } else if (meta.variant === 'wet-light') {
+      col = blendTowardPaper(wetRgb, paperRgb, 0.4);
+    } else if (meta.variant === 'wet-heavy') {
+      col = deriveWetActivatedRgb(def.r, def.g, def.b);
+    } else {
+      // over-black opacity patch: opaque sticks cover #141414 strongly, transparent sticks stay dark
+      const op = clamp(def.opacityFactor, 0.25, 0.96);
+      col = [
+        Math.round(20 * (1 - op) + def.r * op),
+        Math.round(20 * (1 - op) + def.g * op),
+        Math.round(20 * (1 - op) + def.b * op),
+      ];
+    }
     fillRectRgba(canonical, width, height, px + 1, py + 1, pw - 2, ph - 2, col[0], col[1], col[2]);
   }
 
@@ -723,61 +1100,140 @@ export function ingestNeocolorSwatchScan(
       : rgbToLab(pr, pg, pb);
 
   const blankThresh = options.blankDeltaEThreshold ?? 4.0;
+  type SampleBucketItem = {
+    rgb: [number, number, number];
+    hex: string;
+    lab: [number, number, number];
+    stdDev: number;
+  };
+  let blackRefRgb: [number, number, number] = [20, 20, 20];
+  let blackRefLab: [number, number, number] = rgbToLab(20, 20, 20);
+  for (const sample of ingested.samples) {
+    const meta = layout.patchLookup[sample.patch.patchNumber];
+    if (meta?.variant === 'black-ref') {
+      blackRefRgb = sample.correctedRgb;
+      blackRefLab = sample.lab;
+    }
+  }
+
   const byCode = new Map<
     string,
-    {
-      dry?: { rgb: [number, number, number]; hex: string; lab: [number, number, number]; stdDev: number };
-      wet?: { rgb: [number, number, number]; hex: string; lab: [number, number, number]; stdDev: number };
-    }
+    Partial<Record<NeocolorCalibrationPatchVariant, SampleBucketItem>>
   >();
 
   for (const sample of ingested.samples) {
     const meta = layout.patchLookup[sample.patch.patchNumber];
-    if (!meta) continue;
-    const diffFromPaper = deltaE76(sample.lab, paperCorrectedLab);
-    // White stick (001) on white paper can have small ΔE — accept it if bright (L* > 90)
-    const isWhiteOnLight = meta.code === '001' && sample.lab[0] > 90;
-    if (!isWhiteOnLight && diffFromPaper < blankThresh) {
-      continue;
+    if (!meta || meta.variant === 'black-ref') continue;
+
+    if (meta.variant === 'over-black') {
+      const diffFromBlack = deltaE76(sample.lab, blackRefLab);
+      const isBlackStick = meta.code === '009';
+      if (!isBlackStick && diffFromBlack < 3.0) continue;
+    } else {
+      const diffFromPaper = deltaE76(sample.lab, paperCorrectedLab);
+      // White stick (001) on white paper can have small ΔE — accept it if bright (L* > 90)
+      const isWhiteOnLight = meta.code === '001' && sample.lab[0] > 90;
+      if (!isWhiteOnLight && diffFromPaper < blankThresh) {
+        continue;
+      }
     }
 
     const bucket = byCode.get(meta.code) ?? {};
-    const payload = {
+    bucket[meta.variant] = {
       rgb: sample.correctedRgb,
       hex: sample.correctedHex,
       lab: sample.lab,
       stdDev: sample.stdDev,
     };
-    if (meta.variant === 'dry') bucket.dry = payload;
-    else bucket.wet = payload;
     byCode.set(meta.code, bucket);
   }
 
   const entries: Record<string, CalibratedStickSwatch> = {};
   const skippedBlankCodes: string[] = [];
   let wetSwatchedCount = 0;
+  const blackRefLum = rgbLuma(blackRefRgb);
 
   for (const st of layout.sticks) {
     const bucket = byCode.get(st.code);
-    if (!bucket?.dry) {
+    const primaryDry = bucket?.dry ?? bucket?.['dry-medium'] ?? bucket?.['dry-heavy'] ?? bucket?.['dry-light'];
+    if (!primaryDry) {
       skippedBlankCodes.push(st.code);
       continue;
     }
-    if (bucket.wet) wetSwatchedCount++;
+    const primaryWet = bucket?.wet ?? bucket?.['wet-medium'] ?? bucket?.['wet-heavy'] ?? bucket?.['wet-light'];
+    if (primaryWet) wetSwatchedCount++;
+
+    // Derive physical opacity from Over-Black (OB) recovery relative to bare black (K0) & dry-heavy
+    let measuredOpacity: number | undefined;
+    const ob = bucket?.['over-black'];
+    const dh = bucket?.['dry-heavy'] ?? primaryDry;
+    if (ob && dh) {
+      const obDist = Math.hypot(
+        ob.rgb[0] - blackRefRgb[0],
+        ob.rgb[1] - blackRefRgb[1],
+        ob.rgb[2] - blackRefRgb[2]
+      );
+      const dhDist = Math.hypot(
+        dh.rgb[0] - blackRefRgb[0],
+        dh.rgb[1] - blackRefRgb[1],
+        dh.rgb[2] - blackRefRgb[2]
+      );
+      if (dhDist > 18) {
+        measuredOpacity = Math.round(clamp(obDist / dhDist, 0.25, 0.98) * 100) / 100;
+      } else {
+        // Very dark pigment (e.g. Black 009) — fall back to luminance contrast ratio
+        const lumDiff = Math.abs(rgbLuma(dh.rgb) - blackRefLum);
+        measuredOpacity = lumDiff < 0.08 ? st.opacityFactor : Math.round(clamp(Math.abs(rgbLuma(ob.rgb) - blackRefLum) / lumDiff, 0.25, 0.98) * 100) / 100;
+      }
+    }
+
+    // Derive solubility from how strongly wetting shifts chroma/value between Dry and Wet pressures
+    let measuredSolubility: number | undefined;
+    if (primaryWet) {
+      const dl = bucket?.['dry-light'] ?? primaryDry;
+      const wl = bucket?.['wet-light'] ?? primaryWet;
+      const shift = deltaE76(dl.lab, wl.lab) + deltaE76(primaryDry.lab, primaryWet.lab) * 0.5;
+      measuredSolubility = Math.round(clamp(0.48 + shift * 0.028, 0.45, 0.96) * 100) / 100;
+    }
+
+    // Derive staining tendency from wet-heavy darkness/chroma retention
+    let measuredStaining: number | undefined;
+    const wh = bucket?.['wet-heavy'] ?? primaryWet;
+    if (wh) {
+      const depth = clamp(1 - wh.lab[0] / 100, 0, 1);
+      measuredStaining = Math.round(clamp(0.18 + depth * 0.42, 0.15, 0.72) * 100) / 100;
+    }
+
     entries[st.code] = {
       code: st.code,
-      dryHex: bucket.dry.hex,
-      dryRgb: bucket.dry.rgb,
-      dryLab: bucket.dry.lab,
-      dryStdDev: bucket.dry.stdDev,
-      ...(bucket.wet
+      dryHex: primaryDry.hex,
+      dryRgb: primaryDry.rgb,
+      dryLab: primaryDry.lab,
+      dryStdDev: primaryDry.stdDev,
+      ...(primaryWet
         ? {
-            wetHex: bucket.wet.hex,
-            wetRgb: bucket.wet.rgb,
-            wetLab: bucket.wet.lab,
-            wetStdDev: bucket.wet.stdDev,
+            wetHex: primaryWet.hex,
+            wetRgb: primaryWet.rgb,
+            wetLab: primaryWet.lab,
+            wetStdDev: primaryWet.stdDev,
           }
         : {}),
+      ...(bucket?.['dry-light']
+        ? { dryLightHex: bucket['dry-light'].hex, dryLightRgb: bucket['dry-light'].rgb }
+        : {}),
+      ...(bucket?.['dry-heavy']
+        ? { dryHeavyHex: bucket['dry-heavy'].hex, dryHeavyRgb: bucket['dry-heavy'].rgb }
+        : {}),
+      ...(bucket?.['wet-light']
+        ? { wetLightHex: bucket['wet-light'].hex, wetLightRgb: bucket['wet-light'].rgb }
+        : {}),
+      ...(bucket?.['wet-heavy']
+        ? { wetHeavyHex: bucket['wet-heavy'].hex, wetHeavyRgb: bucket['wet-heavy'].rgb }
+        : {}),
+      ...(ob ? { overBlackHex: ob.hex, overBlackRgb: ob.rgb } : {}),
+      ...(measuredOpacity !== undefined ? { measuredOpacity } : {}),
+      ...(measuredSolubility !== undefined ? { measuredSolubility } : {}),
+      ...(measuredStaining !== undefined ? { measuredStaining } : {}),
     };
   }
 
@@ -795,5 +1251,16 @@ export function ingestNeocolorSwatchScan(
     wetSwatchedCount,
     skippedBlankCodes,
     warnings,
+  };
+}
+
+/** Merge calibrated stick entries from multiple Full Physics pages into a single dictionary. */
+export function mergeNeocolorCalibrationEntries(
+  existing: Record<string, CalibratedStickSwatch>,
+  incoming: Record<string, CalibratedStickSwatch>
+): Record<string, CalibratedStickSwatch> {
+  return {
+    ...existing,
+    ...incoming,
   };
 }
