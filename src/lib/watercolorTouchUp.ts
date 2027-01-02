@@ -12,7 +12,12 @@
  *   - 'scrape' : Dry-paper blade scrape for razor-thin sparkle highlights
  */
 import { hexToRgb } from './colorMath';
-import { mixRgbSubtractiveFast } from './pastelMixing';
+import {
+  FAST_BANDS,
+  ks8ToSrgbBytes,
+  mixRgbSubtractiveFast,
+  rgbBytesToK8,
+} from './pastelMixing';
 import { ALL_WATERCOLOR_PIGMENTS_BY_ID, type WatercolorPigmentDef } from './watercolorCatalog';
 import { glazeRgbOverSurfaceFast, resolvePigmentConsistencyRgb } from './watercolorMixing';
 import {
@@ -409,12 +414,10 @@ function applyLocalWatercolorCapillaryFlow(
   let nxtD = new Float32Array(bn);
   let curW = new Float32Array(bn);
   let nxtW = new Float32Array(bn);
-  let curR = new Float32Array(bn);
-  let curG = new Float32Array(bn);
-  let curB = new Float32Array(bn);
-  let nxtR = new Float32Array(bn);
-  let nxtG = new Float32Array(bn);
-  let nxtB = new Float32Array(bn);
+  let curK = new Float32Array(bn * FAST_BANDS);
+  let nxtK = new Float32Array(bn * FAST_BANDS);
+  const scratchK = new Float32Array(FAST_BANDS);
+  const wetS = 0.36;
 
   for (let ly = 0; ly < bh; ly++) {
     const gRow = (y0 + ly) * width;
@@ -423,12 +426,21 @@ function applyLocalWatercolorCapillaryFlow(
       const gp = gRow + x0 + lx;
       const lp = lRow + lx;
       const d = surface.washDensity[gp];
-      const gj = gp * 3;
       curD[lp] = d;
       curW[lp] = surface.waterMap[gp];
-      curR[lp] = surface.pigmentRgb[gj] * d;
-      curG[lp] = surface.pigmentRgb[gj + 1] * d;
-      curB[lp] = surface.pigmentRgb[gj + 2] * d;
+      if (d > 1e-4) {
+        const gj = gp * 3;
+        rgbBytesToK8(
+          surface.pigmentRgb[gj],
+          surface.pigmentRgb[gj + 1],
+          surface.pigmentRgb[gj + 2],
+          wetS,
+          scratchK,
+          0
+        );
+        const kOff = lp * FAST_BANDS;
+        for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] = scratchK[b] * d;
+      }
     }
   }
 
@@ -439,9 +451,7 @@ function applyLocalWatercolorCapillaryFlow(
   for (let iter = 0; iter < iters; iter++) {
     nxtD.fill(0);
     nxtW.fill(0);
-    nxtR.fill(0);
-    nxtG.fill(0);
-    nxtB.fill(0);
+    nxtK.fill(0);
 
     for (let ly = 0; ly < bh; ly++) {
       const gRow = (y0 + ly) * width;
@@ -451,12 +461,14 @@ function applyLocalWatercolorCapillaryFlow(
         const gp = gRow + x0 + lx;
         const w = curW[lp];
         const d = curD[lp];
+        const kOff = lp * FAST_BANDS;
+        const hasMass = d > 1e-6;
         if (w <= 0.015 || surface.maskingMap[gp] > 0.85) {
           nxtD[lp] += d;
           nxtW[lp] += w;
-          nxtR[lp] += curR[lp];
-          nxtG[lp] += curG[lp];
-          nxtB[lp] += curB[lp];
+          if (hasMass) {
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+          }
           continue;
         }
 
@@ -484,7 +496,11 @@ function applyLocalWatercolorCapillaryFlow(
 
         const sumW = wL + wR + wU + wD;
         if (sumW <= 1e-6) {
-          nxtD[lp] += d; nxtW[lp] += w; nxtR[lp] += curR[lp]; nxtG[lp] += curG[lp]; nxtB[lp] += curB[lp];
+          nxtD[lp] += d;
+          nxtW[lp] += w;
+          if (hasMass) {
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+          }
           continue;
         }
 
@@ -492,9 +508,9 @@ function applyLocalWatercolorCapillaryFlow(
         const keep = 1 - outFrac;
         nxtD[lp] += d * keep;
         nxtW[lp] += w * (1 - outFrac * 0.55);
-        nxtR[lp] += curR[lp] * keep;
-        nxtG[lp] += curG[lp] * keep;
-        nxtB[lp] += curB[lp] * keep;
+        if (hasMass) {
+          for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b] * keep;
+        }
 
         const invSum = 1 / sumW;
         const mScale = outFrac * invSum;
@@ -503,53 +519,69 @@ function applyLocalWatercolorCapillaryFlow(
         if (wL > 0) {
           const nb = lp - 1;
           const f = wL * mScale;
-          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtD[nb] += d * f;
           nxtW[nb] += wL * wScale;
+          if (hasMass) {
+            const nbOff = nb * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+          }
         }
         if (wR > 0) {
           const nb = lp + 1;
           const f = wR * mScale;
-          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtD[nb] += d * f;
           nxtW[nb] += wR * wScale;
+          if (hasMass) {
+            const nbOff = nb * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+          }
         }
         if (wU > 0) {
           const nb = lp - bw;
           const f = wU * mScale;
-          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtD[nb] += d * f;
           nxtW[nb] += wU * wScale;
+          if (hasMass) {
+            const nbOff = nb * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+          }
         }
         if (wD > 0) {
           const nb = lp + bw;
           const f = wD * mScale;
-          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtD[nb] += d * f;
           nxtW[nb] += wD * wScale;
+          if (hasMass) {
+            const nbOff = nb * FAST_BANDS;
+            for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+          }
         }
       }
     }
 
     const tD = curD; curD = nxtD; nxtD = tD;
     const tW = curW; curW = nxtW; nxtW = tW;
-    const tR = curR; curR = nxtR; nxtR = tR;
-    const tG = curG; curG = nxtG; nxtG = tG;
-    const tB = curB; curB = nxtB; nxtB = tB;
+    const tK = curK; curK = nxtK; nxtK = tK;
   }
 
-  // Write advected pigment & moisture back, plus subtle capillary edge backrun ring
+  // Write 8-band K-M advected pigment & moisture back, plus subtle capillary edge backrun ring
   for (let ly = 0; ly < bh; ly++) {
     const gRow = (y0 + ly) * width;
     const lRow = ly * bw;
     for (let lx = 0; lx < bw; lx++) {
       const gp = gRow + x0 + lx;
       const lp = lRow + lx;
-      const d = clamp(curD[lp], 0, 1.8);
+      const rawD = curD[lp];
+      const d = clamp(rawD, 0, 1.8);
       const w = clamp(curW[lp], 0, 1);
       surface.washDensity[gp] = d;
       surface.waterMap[gp] = w;
-      if (d > 1e-4) {
+      if (rawD > 1e-4) {
         const gj = gp * 3;
-        surface.pigmentRgb[gj] = clamp(Math.round(curR[lp] / d), 0, 255);
-        surface.pigmentRgb[gj + 1] = clamp(Math.round(curG[lp] / d), 0, 255);
-        surface.pigmentRgb[gj + 2] = clamp(Math.round(curB[lp] / d), 0, 255);
+        const [rr, gg, bb] = ks8ToSrgbBytes(curK, lp * FAST_BANDS, wetS * rawD);
+        surface.pigmentRgb[gj] = rr;
+        surface.pigmentRgb[gj + 1] = gg;
+        surface.pigmentRgb[gj + 2] = bb;
       }
       if (w > 0.08 && d > 0.04 && lx > 0 && lx + 1 < bw && ly > 0 && ly + 1 < bh) {
         const minNb = Math.min(curW[lp - 1], curW[lp + 1], curW[lp - bw], curW[lp + bw]);
