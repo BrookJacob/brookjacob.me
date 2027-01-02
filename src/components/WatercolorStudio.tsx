@@ -32,8 +32,8 @@ import {
   ALL_WATERCOLOR_PIGMENTS_BY_ID,
   describeStaining,
   describeTransparency,
-  getPaletteForMode,
   type WatercolorPaletteMode,
+  type WatercolorPigmentDef,
 } from '../lib/watercolorCatalog';
 import {
   DEFAULT_WATERCOLOR_PARAMS,
@@ -43,6 +43,7 @@ import {
   WATERCOLOR_PAPER_PRESETS,
   buildWatercolorRecipeNotes,
   getActivePigmentsForParams,
+  getAllPigmentsForParams,
   renderWatercolorViewRgba,
   type PaintConsistency,
   type PaperWetnessState,
@@ -54,6 +55,12 @@ import {
   type WatercolorUnderpaintingType,
   type WatercolorViewMode,
 } from '../lib/watercolorTypesAndComposite';
+import {
+  deleteWatercolorCalibrationProfile,
+  listWatercolorCalibrationProfiles,
+  saveWatercolorCalibrationProfile,
+} from '../lib/watercolorCalibrationDb';
+import type { WatercolorCalibrationProfile } from '../lib/watercolorCalibration';
 import {
   applyWatercolorTouchSegment,
   buildWatercolorPatchFromCow,
@@ -155,6 +162,8 @@ import {
 } from './studios/shared';
 import { WatercolorMixChartDialog } from './watercolor/WatercolorMixChartDialog';
 import { CrashCourseGuideDrawer } from './watercolor/CrashCourseGuideDrawer';
+import { WatercolorMixingWell } from './watercolor/WatercolorMixingWell';
+import { WatercolorSwatchCalibrationDialog } from './watercolor/WatercolorSwatchCalibrationDialog';
 
 const ImageEditorDialog = lazy(() =>
   import('./studios/shared/ImageEditorDialog').then((m) => ({ default: m.ImageEditorDialog }))
@@ -368,6 +377,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
   const [maskPeelPreview, setMaskPeelPreview] = useState(true);
   const [isMixChartOpen, setIsMixChartOpen] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+  const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
+  const [calibrationProfiles, setCalibrationProfiles] = useState<WatercolorCalibrationProfile[]>([]);
+  const [activeCalibrationId, setActiveCalibrationId] = useState<string | null>(null);
   const [inspectorTab, setInspectorTab] = useState<'paper' | 'wash' | 'palette' | 'plan'>('paper');
 
   // Export state
@@ -378,6 +390,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
   const [brushPigmentId, setBrushPigmentId] = useState<string>('ultramarine');
   const [brushSecondaryId, setBrushSecondaryId] = useState<string | undefined>(undefined);
   const [brushSecondaryRatio, setBrushSecondaryRatio] = useState<number>(0);
+  const [brushTertiaryId, setBrushTertiaryId] = useState<string | undefined>(undefined);
+  const [brushTertiaryRatio, setBrushTertiaryRatio] = useState<number>(0);
+  const [brushMixPreviewHex, setBrushMixPreviewHex] = useState<string | null>(null);
   const [brushConsistency, setBrushConsistency] = useState<PaintConsistency>('milk');
   const [brushProfile, setBrushProfile] = useState<WatercolorBrushProfile>('round-12');
   const [brushRadiusPx, setBrushRadiusPx] = useState<number>(18);
@@ -401,7 +416,19 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
   const outputCanvasRef = useRef<HTMLCanvasElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const allPalettePigments = useMemo(() => getAllPigmentsForParams(params), [params]);
   const activePigments = useMemo(() => getActivePigmentsForParams(params), [params]);
+
+  // Load saved IndexedDB swatch calibration profiles on mount
+  useEffect(() => {
+    let active = true;
+    void listWatercolorCalibrationProfiles().then((list) => {
+      if (active) setCalibrationProfiles(list);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Keep brushPigmentId valid when switching palette modes
   useEffect(() => {
@@ -698,6 +725,8 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
         pigmentId: brushPigmentId,
         secondaryPigmentId: brushSecondaryId,
         secondaryRatio: brushSecondaryRatio,
+        tertiaryPigmentId: brushTertiaryId,
+        tertiaryRatio: brushTertiaryRatio,
         consistency: brushConsistency,
         brushProfile,
         brushRadiusPx,
@@ -718,6 +747,8 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
       brushPigmentId,
       brushSecondaryId,
       brushSecondaryRatio,
+      brushTertiaryId,
+      brushTertiaryRatio,
       brushConsistency,
       brushProfile,
       brushRadiusPx,
@@ -917,10 +948,100 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
     [params, effectiveResult, imgSource.sourceFilenameStem]
   );
 
-  const activeBrushPigment = ALL_WATERCOLOR_PIGMENTS_BY_ID.get(brushPigmentId);
+  const activeBrushPigment =
+    allPalettePigments.find((p) => p.id === brushPigmentId) ??
+    ALL_WATERCOLOR_PIGMENTS_BY_ID.get(brushPigmentId);
   const secondaryBrushPigment = brushSecondaryId
-    ? ALL_WATERCOLOR_PIGMENTS_BY_ID.get(brushSecondaryId)
+    ? allPalettePigments.find((p) => p.id === brushSecondaryId) ??
+      ALL_WATERCOLOR_PIGMENTS_BY_ID.get(brushSecondaryId)
     : undefined;
+  const tertiaryBrushPigment = brushTertiaryId
+    ? allPalettePigments.find((p) => p.id === brushTertiaryId) ??
+      ALL_WATERCOLOR_PIGMENTS_BY_ID.get(brushTertiaryId)
+    : undefined;
+
+  const brushCursor = useMemo(() => {
+    if (
+      ws.activeRailTool !== 'wash' &&
+      ws.activeRailTool !== 'water' &&
+      ws.activeRailTool !== 'lift' &&
+      ws.activeRailTool !== 'mask' &&
+      ws.activeRailTool !== 'scrape'
+    ) {
+      return undefined;
+    }
+    const effRadius =
+      ws.activeRailTool === 'wash' && brushProfile === 'rigger'
+        ? Math.max(2, brushRadiusPx * 0.32)
+        : ws.activeRailTool === 'wash' && brushProfile === 'flat-mop'
+          ? brushRadiusPx * 1.35
+          : brushRadiusPx;
+    const colorHex =
+      ws.activeRailTool === 'wash'
+        ? brushMixPreviewHex ?? activeBrushPigment?.masstoneHex ?? '#1A349B'
+        : ws.activeRailTool === 'water'
+          ? '#38bdf8'
+          : ws.activeRailTool === 'lift'
+            ? '#a1a1aa'
+            : ws.activeRailTool === 'mask'
+              ? '#eab308'
+              : '#ffffff';
+    return {
+      diameterPx: Math.round(effRadius * 2),
+      colorHex,
+      visible: true,
+    };
+  }, [ws.activeRailTool, brushProfile, brushRadiusPx, brushMixPreviewHex, activeBrushPigment?.masstoneHex]);
+
+  const handleSelectCalibrationProfile = useCallback(
+    (id: string | null, applyPaperHex = true) => {
+      setActiveCalibrationId(id);
+      if (!id) {
+        updateParams({ calibratedPalette: undefined });
+        ws.notify('Switched back to default catalog pigment values.');
+        return;
+      }
+      const found = calibrationProfiles.find((p) => p.id === id);
+      if (!found) return;
+      updateParams({
+        calibratedPalette: found.entries,
+        ...(applyPaperHex ? { paperHex: found.paperHex } : {}),
+      });
+      ws.notify(`Activated calibration profile: ${found.name}.`);
+    },
+    [calibrationProfiles, updateParams, ws]
+  );
+
+  const handleSaveCalibrationProfile = useCallback(
+    async (profile: WatercolorCalibrationProfile, activate: boolean, applyPaperHex: boolean) => {
+      await saveWatercolorCalibrationProfile(profile);
+      const nextList = await listWatercolorCalibrationProfiles();
+      setCalibrationProfiles(nextList);
+      if (activate) {
+        setActiveCalibrationId(profile.id);
+        updateParams({
+          calibratedPalette: profile.entries,
+          ...(applyPaperHex ? { paperHex: profile.paperHex } : {}),
+        });
+        ws.notify(`Saved & activated calibration profile: ${profile.name}.`);
+      }
+    },
+    [updateParams, ws]
+  );
+
+  const handleDeleteCalibrationProfile = useCallback(
+    async (id: string) => {
+      await deleteWatercolorCalibrationProfile(id);
+      const nextList = await listWatercolorCalibrationProfiles();
+      setCalibrationProfiles(nextList);
+      if (activeCalibrationId === id) {
+        setActiveCalibrationId(null);
+        updateParams({ calibratedPalette: undefined });
+      }
+      ws.notify('Deleted calibration profile.');
+    },
+    [activeCalibrationId, updateParams, ws]
+  );
 
   const isDefaultState =
     JSON.stringify(params) === JSON.stringify(DEFAULT_WATERCOLOR_PARAMS) &&
@@ -1030,7 +1151,14 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           isToolInteractive={isTouchTool}
-          toolCursorClass={ws.activeRailTool === 'eyedropper' ? 'cursor-crosshair' : 'cursor-crosshair'}
+          toolCursorClass={
+            ws.activeRailTool === 'eyedropper'
+              ? 'cursor-crosshair'
+              : brushCursor?.visible
+                ? 'cursor-none'
+                : undefined
+          }
+          brushCursor={brushCursor}
           onToolPointerDown={handleToolPointerDown}
           onToolPointerMove={handleToolPointerMove}
           onToolPointerUp={finishManualStroke}
@@ -1073,6 +1201,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                           setBrushPigmentId(e.target.value);
                           setBrushSecondaryId(undefined);
                           setBrushSecondaryRatio(0);
+                          setBrushTertiaryId(undefined);
+                          setBrushTertiaryRatio(0);
+                          setBrushMixPreviewHex(null);
                         }}
                         className="px-1.5 py-0.5 rounded border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-semibold"
                       >
@@ -1085,6 +1216,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                       {secondaryBrushPigment && (
                         <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-700 dark:text-blue-300">
                           + {Math.round(brushSecondaryRatio * 100)}% {secondaryBrushPigment.pigmentCode}
+                          {tertiaryBrushPigment && brushTertiaryRatio > 0.02
+                            ? ` + ${Math.round(brushTertiaryRatio * 100)}% ${tertiaryBrushPigment.pigmentCode}`
+                            : ''}
                         </span>
                       )}
                       <select
@@ -1508,9 +1642,30 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
 
                 <StudioSection
                   value="glazes"
-                  title="Glazing, Edges & Granulation"
-                  badge={`${params.glazePasses} passes`}
+                  title="Detail, Glazing & Granulation"
+                  badge={`${Math.round((params.detailLevel ?? 0.55) * 100)}% detail · ${params.glazePasses} passes`}
                 >
+                  <SliderField
+                    label="Wash Detail (Loose ↔ Fine)"
+                    helpSlot={
+                      <StudioHelpTip
+                        label="Wash detail & simplification"
+                        body="Low detail dissolves busy micro-texture into loose, expressive washes; high detail preserves crisp botanical and architectural edges."
+                      />
+                    }
+                    value={params.detailLevel ?? 0.55}
+                    min={0}
+                    max={1}
+                    step={0.02}
+                    valueDisplay={
+                      (params.detailLevel ?? 0.55) < 0.3
+                        ? `Loose (${Math.round((params.detailLevel ?? 0.55) * 100)}%)`
+                        : (params.detailLevel ?? 0.55) > 0.75
+                          ? `Fine (${Math.round((params.detailLevel ?? 0.55) * 100)}%)`
+                          : `Balanced (${Math.round((params.detailLevel ?? 0.55) * 100)}%)`
+                    }
+                    onChange={(v) => updateParams({ detailLevel: v }, 'detailLevel')}
+                  />
                   <SliderField
                     label="Light-to-Dark Glaze Passes"
                     value={params.glazePasses}
@@ -1696,19 +1851,31 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                 </select>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setIsMixChartOpen(true)}
-                className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/20 hover:bg-paper-border/30 font-semibold cursor-pointer"
-              >
-                <IconPaletteGrid className="w-3.5 h-3.5" />
-                <span>Open Interactive Mixing Chart &amp; Glazing Grid</span>
-              </button>
+              <div className="grid grid-cols-1 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setIsMixChartOpen(true)}
+                  className="w-full min-h-[34px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/15 dark:bg-carbon-border/20 hover:bg-paper-border/30 font-semibold cursor-pointer"
+                >
+                  <IconPaletteGrid className="w-3.5 h-3.5" />
+                  <span>Mixing Chart &amp; Glazing Grid</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsCalibrationOpen(true)}
+                  className="w-full min-h-[32px] inline-flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/20 font-semibold text-[11px] cursor-pointer"
+                >
+                  <span>Calibrate My Tubes (Scan Card)</span>
+                  <span className="font-mono text-[10px] text-paper-muted">
+                    {activeCalibrationId ? 'Calibrated ✓' : `${calibrationProfiles.length} saved`}
+                  </span>
+                </button>
+              </div>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold">
-                    Active Pigments ({activePigments.length}/{getPaletteForMode(params.paletteMode).length})
+                    Active Pigments ({activePigments.length}/{allPalettePigments.length})
                   </span>
                   {params.disabledPigmentIds.length > 0 && (
                     <button
@@ -1721,8 +1888,8 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   )}
                 </div>
 
-                <div className="space-y-1 max-h-[260px] overflow-y-auto pr-0.5">
-                  {getPaletteForMode(params.paletteMode).map((p) => {
+                <div className="space-y-1 max-h-[240px] overflow-y-auto pr-0.5">
+                  {allPalettePigments.map((p) => {
                     const isDisabled = params.disabledPigmentIds.includes(p.id);
                     const usage = effectiveResult?.pigments.find((u) => u.id === p.id);
                     return (
@@ -1806,6 +1973,36 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   ))}
                 </div>
               )}
+              <WatercolorMixingWell
+                pigments={activePigments}
+                paperHex={params.paperHex}
+                dryingShift={params.dryingShift}
+                customPigments={params.customPigments ?? []}
+                onLoadMixToBrush={(mix) => {
+                  setBrushPigmentId(mix.primaryId);
+                  setBrushSecondaryId(mix.secondaryId);
+                  setBrushSecondaryRatio(mix.secondaryRatio);
+                  setBrushTertiaryId(mix.tertiaryId);
+                  setBrushTertiaryRatio(mix.tertiaryRatio);
+                  setBrushConsistency(mix.consistency);
+                  setBrushMixPreviewHex(mix.previewHex);
+                  ws.setActiveRailTool('wash');
+                  ws.notify('Loaded Mixing Well recipe into Wash Brush.');
+                }}
+                onAddCustomPigment={(pigment: WatercolorPigmentDef) => {
+                  updateParams({
+                    customPigments: [...(params.customPigments ?? []), pigment],
+                  });
+                  ws.notify(`Added custom tube ${pigment.pigmentCode} ${pigment.name}.`);
+                }}
+                onRemoveCustomPigment={(id: string) => {
+                  updateParams({
+                    customPigments: (params.customPigments ?? []).filter((cp) => cp.id !== id),
+                    disabledPigmentIds: params.disabledPigmentIds.filter((d) => d !== id),
+                  });
+                  ws.notify('Removed custom tube from palette.');
+                }}
+              />
             </Tabs.Content>
 
             {/* ── TAB 4: STUDIO PLAN, PREFLIGHT & CROSS-STUDIO HANDOFFS ── */}
@@ -1902,6 +2099,19 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
               ws.setActiveRailTool('wash');
               ws.notify('Loaded mix into Wash Brush.');
             }}
+            onNotify={ws.notify}
+          />
+
+          <WatercolorSwatchCalibrationDialog
+            open={isCalibrationOpen}
+            onOpenChange={setIsCalibrationOpen}
+            pigments={activePigments}
+            profiles={calibrationProfiles}
+            activeProfileId={activeCalibrationId}
+            currentPaperHex={params.paperHex}
+            onSelectProfile={handleSelectCalibrationProfile}
+            onSaveProfile={handleSaveCalibrationProfile}
+            onDeleteProfile={handleDeleteCalibrationProfile}
             onNotify={ws.notify}
           />
 
