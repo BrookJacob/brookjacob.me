@@ -41,6 +41,7 @@ import {
   UNDERPAINTING_OPTIONS,
   WATERCOLOR_PAPER_PRESETS,
   WATERCOLOR_STYLE_OPTIONS,
+  WATERCOLOR_WASH_GEOMETRY_OPTIONS,
   buildWatercolorRecipeNotes,
   getActivePigmentsForParams,
   getAllPigmentsForParams,
@@ -55,6 +56,7 @@ import {
   type WatercolorStyleMode,
   type WatercolorUnderpaintingType,
   type WatercolorViewMode,
+  type WatercolorWashGeometry,
 } from '../lib/watercolorTypesAndComposite';
 import {
   deleteWatercolorCalibrationProfile,
@@ -1757,6 +1759,29 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                       <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
                         {WATERCOLOR_STYLE_OPTIONS.find((s) => s.id === (params.styleMode ?? 'layered-glaze'))?.description}
                       </p>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold block">Wash Geometry</span>
+                        <ToggleGroup.Root
+                          type="single"
+                          value={params.washGeometry ?? 'organic'}
+                          onValueChange={(v) => {
+                            if (v === 'organic' || v === 'faceted' || v === 'hexagonal') {
+                              updateParams({ washGeometry: v as WatercolorWashGeometry });
+                            }
+                          }}
+                          aria-label="Wash shape geometry"
+                          className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-paper-border/25 dark:bg-carbon-border/30"
+                        >
+                          {WATERCOLOR_WASH_GEOMETRY_OPTIONS.map((g) => (
+                            <ToggleGroup.Item key={g.id} value={g.id} className={STUDIO_SEG_ITEM_CLS}>
+                              {g.label}
+                            </ToggleGroup.Item>
+                          ))}
+                        </ToggleGroup.Root>
+                        <p className="text-[10px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
+                          {WATERCOLOR_WASH_GEOMETRY_OPTIONS.find((g) => g.id === (params.washGeometry ?? 'organic'))?.description}
+                        </p>
+                      </div>
                       <SliderField
                         label="Brush / Wash Shape Scale"
                         value={params.brushScale ?? 1.0}

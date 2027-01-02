@@ -57,6 +57,32 @@ export type WatercolorStyleMode =
   | 'line-and-wash'
   | 'botanical-crisp';
 
+export type WatercolorWashGeometry = 'organic' | 'faceted' | 'hexagonal';
+
+export interface WatercolorWashGeometryOption {
+  id: WatercolorWashGeometry;
+  label: string;
+  description: string;
+}
+
+export const WATERCOLOR_WASH_GEOMETRY_OPTIONS: ReadonlyArray<WatercolorWashGeometryOption> = [
+  {
+    id: 'organic',
+    label: 'Organic',
+    description: 'Merged freeform tonal wash shapes with natural mop edges.',
+  },
+  {
+    id: 'faceted',
+    label: 'Faceted',
+    description: 'Crystalline Voronoi wash polygons with watercolor drying rims.',
+  },
+  {
+    id: 'hexagonal',
+    label: 'Hexagonal',
+    description: 'Honeycomb hexagonal wash cells with pigment pooling along each hex rim.',
+  },
+];
+
 export interface WatercolorStyleOption {
   id: WatercolorStyleMode;
   label: string;
@@ -341,6 +367,8 @@ export interface WatercolorTextureTricks {
 export interface WatercolorParams {
   /** Painterly watercolor synthesis style (Layered Glaze, Loose Alla Prima, Line & Wash, Botanical Crisp). */
   styleMode: WatercolorStyleMode;
+  /** Shape geometry for painted wash basins (Organic merged shapes, Faceted Voronoi, or Hexagonal cells). */
+  washGeometry?: WatercolorWashGeometry;
   /** Physical brush & wash-shape scale multiplier (0.4..2.0; higher = bolder mop washes). */
   brushScale: number;
   /** Organic watercolor overlap / bleed across shape borders (0..1). */
@@ -409,6 +437,7 @@ export interface WatercolorParams {
 
 export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
   styleMode: 'layered-glaze',
+  washGeometry: 'organic',
   brushScale: 1.0,
   washOverlap: 0.38,
   inkLineStrength: 0.72,

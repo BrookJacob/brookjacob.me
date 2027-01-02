@@ -4,6 +4,7 @@ import {
   DEFAULT_WATERCOLOR_PARAMS,
   type WatercolorStyleMode,
   type WatercolorUnderpaintingType,
+  type WatercolorWashGeometry,
 } from '../watercolorTypesAndComposite';
 
 function makeTestImage(width = 64, height = 48): Uint8ClampedArray {
@@ -249,5 +250,28 @@ describe('watercolorEngine', () => {
       }
     }
     expect(seamPixels).toBe(0);
+  });
+
+  it('produces distinct wash cell structures across organic, faceted, and hexagonal washGeometry modes', () => {
+    const src = makeTestImage(64, 48);
+    const geometries: WatercolorWashGeometry[] = ['organic', 'faceted', 'hexagonal'];
+    const signatures = new Set<string>();
+
+    for (const washGeometry of geometries) {
+      const res = generateWatercolor(src, 64, 48, {
+        ...DEFAULT_WATERCOLOR_PARAMS,
+        tapeBorderPct: 0,
+        maskingFluidEnabled: false,
+        washGeometry,
+      });
+      // Count border-shaded pixels in washShapesRgba and sample representative pixels
+      let borderHash = 0;
+      for (let i = 0; i < 64 * 48 * 4; i += 17) {
+        borderHash = (borderHash * 31 + res.washShapesRgba[i]) | 0;
+      }
+      signatures.add(String(borderHash));
+    }
+
+    expect(signatures.size).toBe(3);
   });
 });
