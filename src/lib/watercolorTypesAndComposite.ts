@@ -413,6 +413,8 @@ export interface WatercolorParams {
   edgeSoftness: number;
   /** Detail & wash simplification level (0 = loose impressionistic washes, 0.55 = balanced painterly, 1 = fine botanical detail). */
   detailLevel: number;
+  /** Pigment chroma & transparent luminosity boost (0.5..1.6; 1.18 = vibrant sunlit watercolor). */
+  vibrancy?: number;
   /** Wet-in-wet second-color charging strength inside shapes (0..1). */
   chargingAmount: number;
   /** Dry-brush peak-skimming texture on dark/accent passages (0..1). */
@@ -455,14 +457,15 @@ export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
   glazePasses: 3,
   dryBetweenPasses: true,
   underpaintingType: 'shadows-first',
-  underpaintingStrength: 0.38,
+  underpaintingStrength: 0.24,
   underpaintingPigmentId: '',
-  reserveWhiteThreshold: 0.88,
+  reserveWhiteThreshold: 0.9,
   maskingFluidEnabled: true,
   waxResistAmount: 0,
   tapeBorderPct: 2,
   edgeSoftness: 0.52,
   detailLevel: 0.55,
+  vibrancy: 1.18,
   chargingAmount: 0.42,
   dryBrushAmount: 0.25,
   granulationBoost: 1.0,
@@ -752,7 +755,8 @@ export function compositeWatercolorRect(
   },
   paperHex: string,
   dryingShift: number,
-  rect?: { x0: number; y0: number; x1: number; y1: number }
+  rect?: { x0: number; y0: number; x1: number; y1: number },
+  vibrancy = 1.18
 ): void {
   const {
     width,
@@ -767,6 +771,7 @@ export function compositeWatercolorRect(
   } = surface;
   const { r: pr, g: pg, b: pb } = hexToRgb(paperHex);
   const shift = clamp(dryingShift, 0.02, 0.32);
+  const vib = clamp(vibrancy, 0.5, 1.65);
 
   const x0 = clamp(Math.floor(rect?.x0 ?? 0), 0, width - 1);
   const y0 = clamp(Math.floor(rect?.y0 ?? 0), 0, height - 1);
@@ -778,7 +783,7 @@ export function compositeWatercolorRect(
     for (let x = x0; x <= x1; x++) {
       const p = row + x;
       const ph = paperHeight[p];
-      const grainShade = 0.965 + ph * 0.055;
+      const grainShade = 0.972 + ph * 0.045;
       const baseR = pr * grainShade;
       const baseG = pg * grainShade;
       const baseB = pb * grainShade;
@@ -803,25 +808,46 @@ export function compositeWatercolorRect(
 
       const j = p * 3;
       const backrun = backrunMap[p];
-      // Backrun darkens edge slightly by concentrating pigment along puddle boundary
-      const edgeDarken = 1 - backrun * 0.16;
+      // Subtle coffee-ring edge pigment concentration along puddle boundaries
+      const edgeDarken = 1 - backrun * 0.12;
 
-      // Wet appearance: deeper, more saturated before water evaporates
-      const wetAlpha = clamp(1 - Math.exp(-dens * 1.45), 0, 0.985);
-      const wetR = (baseR * (1 - wetAlpha) + pigmentRgb[j] * wetAlpha) * edgeDarken;
-      const wetG = (baseG * (1 - wetAlpha) + pigmentRgb[j + 1] * wetAlpha) * edgeDarken;
-      const wetB = (baseB * (1 - wetAlpha) + pigmentRgb[j + 2] * wetAlpha) * edgeDarken;
+      // pigmentRgb already carries optical glazes over paper; blend smoothly with bare paper for ultra-thin washes
+      const coverage = clamp(1 - Math.exp(-dens * 3.1), 0, 1);
+      let wr = (baseR * (1 - coverage) + pigmentRgb[j] * grainShade * coverage) * edgeDarken;
+      let wg = (baseG * (1 - coverage) + pigmentRgb[j + 1] * grainShade * coverage) * edgeDarken;
+      let wb = (baseB * (1 - coverage) + pigmentRgb[j + 2] * grainShade * coverage) * edgeDarken;
 
-      wetPreviewRgba[o] = clamp(Math.round(wetR), 0, 255);
-      wetPreviewRgba[o + 1] = clamp(Math.round(wetG), 0, 255);
-      wetPreviewRgba[o + 2] = clamp(Math.round(wetB), 0, 255);
+      // Luminance-preserving vibrancy boost so transparent pigments glow over cotton paper
+      if (Math.abs(vib - 1) > 0.01) {
+        const wLum = 0.2126 * wr + 0.7152 * wg + 0.0722 * wb;
+        wr = wLum + (wr - wLum) * vib;
+        wg = wLum + (wg - wLum) * vib;
+        wb = wLum + (wb - wLum) * vib;
+      }
+
+      // Wet sheen appears slightly deeper before water evaporates into the cotton fibers
+      const wetDip = 1 - shift * 0.42 * coverage;
+      const wetR = clamp(wr * wetDip, 0, 255);
+      const wetG = clamp(wg * wetDip, 0, 255);
+      const wetB = clamp(wb * wetDip, 0, 255);
+
+      wetPreviewRgba[o] = Math.round(wetR);
+      wetPreviewRgba[o + 1] = Math.round(wetG);
+      wetPreviewRgba[o + 2] = Math.round(wetB);
       wetPreviewRgba[o + 3] = 255;
 
-      // Dried appearance: lifts back toward paper luminance (drying shift) and softens slightly
-      const dryLift = shift * (0.45 + 0.55 * wetAlpha);
-      const dryR = wetR * (1 - dryLift) + baseR * dryLift;
-      const dryG = wetG * (1 - dryLift) + baseG * dryLift;
-      const dryB = wetB * (1 - dryLift) + baseB * dryLift;
+      // Chroma-preserving dry shift: lifts value smoothly toward paper glow without chalky desaturation
+      const dryLift = shift * (0.28 + 0.42 * coverage);
+      let dryR = wr * (1 - dryLift) + baseR * dryLift;
+      let dryG = wg * (1 - dryLift) + baseG * dryLift;
+      let dryB = wb * (1 - dryLift) + baseB * dryLift;
+
+      // Preserve transparent chroma during dry lift (counteracts linear-to-white washout)
+      const dryLum = 0.2126 * dryR + 0.7152 * dryG + 0.0722 * dryB;
+      const chromaKeep = 1 + dryLift * 0.55;
+      dryR = dryLum + (dryR - dryLum) * chromaKeep;
+      dryG = dryLum + (dryG - dryLum) * chromaKeep;
+      dryB = dryLum + (dryB - dryLum) * chromaKeep;
 
       compositeRgba[o] = clamp(Math.round(dryR), 0, 255);
       compositeRgba[o + 1] = clamp(Math.round(dryG), 0, 255);

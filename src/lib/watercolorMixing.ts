@@ -387,9 +387,9 @@ export function glazeRgbOverSurfaceFast(
   const transB = baseB * fB;
 
   if (scatter <= 0.22) {
-    // Pure transparent glaze (Beer-Lambert + subtle K-M chroma shift)
-    const [kmR, kmG, kmB] = mixRgbSubtractiveFast(baseR, baseG, baseB, glazeR, glazeG, glazeB, alpha * 0.45);
-    const wKm = 0.35;
+    // Pure transparent glaze (Beer-Lambert transmittance + gentle K-M chroma interaction)
+    const [kmR, kmG, kmB] = mixRgbSubtractiveFast(baseR, baseG, baseB, glazeR, glazeG, glazeB, alpha * 0.32);
+    const wKm = 0.22;
     return [
       clamp(Math.round(transR * (1 - wKm) + kmR * wKm), 0, 255),
       clamp(Math.round(transG * (1 - wKm) + kmG * wKm), 0, 255),
@@ -398,8 +398,8 @@ export function glazeRgbOverSurfaceFast(
   }
 
   // Semi-transparent / semi-opaque (e.g. Yellow Ochre, Cerulean, Neocolor II liquid)
-  const [kmR, kmG, kmB] = mixRgbSubtractiveFast(baseR, baseG, baseB, glazeR, glazeG, glazeB, alpha * (0.4 + scatter * 0.55));
-  const wKm = clamp(0.35 + scatter * 0.5, 0.35, 0.82);
+  const [kmR, kmG, kmB] = mixRgbSubtractiveFast(baseR, baseG, baseB, glazeR, glazeG, glazeB, alpha * (0.3 + scatter * 0.48));
+  const wKm = clamp(0.24 + scatter * 0.42, 0.24, 0.68);
   return [
     clamp(Math.round(transR * (1 - wKm) + kmR * wKm), 0, 255),
     clamp(Math.round(transG * (1 - wKm) + kmG * wKm), 0, 255),
@@ -411,8 +411,15 @@ export interface SolvedPaletteMix {
   primaryIdx: number;
   secondaryIdx: number;
   secondaryRatio: number; // 0 = pure primary
+  /** Luminous working RGB (diluted for vibrant transparent watercolor). */
   rgb: [number, number, number];
+  /** Pure high-chroma diluted Tea/Coffee undertone RGB for light washes. */
+  undertoneRgb: [number, number, number];
+  /** Concentrated masstone RGB for deep core shadows and Cream/Butter accents. */
+  masstoneRgb: [number, number, number];
   lab: readonly [number, number, number];
+  /** Diluted-on-paper CIELAB (55% tint) so light pastel/sunlit colors match high-chroma pigments cleanly. */
+  tintLab: readonly [number, number, number];
   staining: number;
   granulation: number;
   opacityFactor: number;
@@ -427,18 +434,45 @@ export function buildCandidateWatercolorMixTable(
   consistency: PaintConsistency
 ): SolvedPaletteMix[] {
   const candidates: SolvedPaletteMix[] = [];
-  const pRgb = pigments.map((p) => resolvePigmentConsistencyRgb(p, consistency));
+  const spec = getConsistencySpec(consistency);
+  // Keep working mix table luminous (leaning toward undertone so bright hues stay glowing)
+  const workingBias = clamp(spec.masstoneBias * 0.65, 0.08, 0.72);
+
+  const pUndertone: Array<[number, number, number]> = pigments.map((p) => [
+    p.undertoneRgb[0],
+    p.undertoneRgb[1],
+    p.undertoneRgb[2],
+  ]);
+  const pMasstone: Array<[number, number, number]> = pigments.map((p) => [p.r, p.g, p.b]);
+  const pWorking: Array<[number, number, number]> = pigments.map((p) => [
+    clamp(Math.round(p.undertoneRgb[0] * (1 - workingBias) + p.r * workingBias), 0, 255),
+    clamp(Math.round(p.undertoneRgb[1] * (1 - workingBias) + p.g * workingBias), 0, 255),
+    clamp(Math.round(p.undertoneRgb[2] * (1 - workingBias) + p.b * workingBias), 0, 255),
+  ]);
+
+  const toTintLab = (rgb: readonly [number, number, number]): readonly [number, number, number] => {
+    // 55% pigment undertone over bright white cotton paper (#FAF7F0)
+    const tr = Math.round(250 * 0.45 + rgb[0] * 0.55);
+    const tg = Math.round(247 * 0.45 + rgb[1] * 0.55);
+    const tb = Math.round(240 * 0.45 + rgb[2] * 0.55);
+    return rgbToLab(tr, tg, tb);
+  };
 
   // Pure single pigments
   for (let i = 0; i < pigments.length; i++) {
     const p = pigments[i];
-    const rgb = pRgb[i];
+    const rgb = pWorking[i];
+    const uRgb = pUndertone[i];
+    const mRgb = pMasstone[i];
     candidates.push({
       primaryIdx: i,
       secondaryIdx: i,
       secondaryRatio: 0,
       rgb,
-      lab: rgbToLab(rgb[0], rgb[1], rgb[2]),
+      undertoneRgb: uRgb,
+      masstoneRgb: mRgb,
+      lab: rgbToLab(uRgb[0], uRgb[1], uRgb[2]),
+      tintLab: toTintLab(uRgb),
       staining: p.staining,
       granulation: p.granulation,
       opacityFactor: p.opacityFactor,
@@ -449,23 +483,29 @@ export function buildCandidateWatercolorMixTable(
   const ratios = [0.25, 0.5, 0.75];
   for (let i = 0; i < pigments.length; i++) {
     const pA = pigments[i];
-    const [rA, gA, bA] = pRgb[i];
+    const uA = pUndertone[i];
+    const mA = pMasstone[i];
+    const wA = pWorking[i];
     for (let j = i + 1; j < pigments.length; j++) {
       const pB = pigments[j];
-      const [rB, gB, bB] = pRgb[j];
+      const uB = pUndertone[j];
+      const mB = pMasstone[j];
+      const wB = pWorking[j];
       for (const ratioB of ratios) {
+        const [ur, ug, ub] = mixRgbSubtractiveFast(
+          uA[0], uA[1], uA[2], uB[0], uB[1], uB[2],
+          ratioB, pA.tintStrength, pB.tintStrength,
+          0.35 + pA.opacityFactor, 0.35 + pB.opacityFactor
+        );
         const [mr, mg, mb] = mixRgbSubtractiveFast(
-          rA,
-          gA,
-          bA,
-          rB,
-          gB,
-          bB,
-          ratioB,
-          pA.tintStrength,
-          pB.tintStrength,
-          0.4 + pA.opacityFactor,
-          0.4 + pB.opacityFactor
+          mA[0], mA[1], mA[2], mB[0], mB[1], mB[2],
+          ratioB, pA.tintStrength, pB.tintStrength,
+          0.4 + pA.opacityFactor, 0.4 + pB.opacityFactor
+        );
+        const [wr, wg, wb] = mixRgbSubtractiveFast(
+          wA[0], wA[1], wA[2], wB[0], wB[1], wB[2],
+          ratioB, pA.tintStrength, pB.tintStrength,
+          0.38 + pA.opacityFactor, 0.38 + pB.opacityFactor
         );
         const primaryIdx = ratioB <= 0.5 ? i : j;
         const secondaryIdx = ratioB <= 0.5 ? j : i;
@@ -474,8 +514,11 @@ export function buildCandidateWatercolorMixTable(
           primaryIdx,
           secondaryIdx,
           secondaryRatio: secRatio,
-          rgb: [mr, mg, mb],
-          lab: rgbToLab(mr, mg, mb),
+          rgb: [wr, wg, wb],
+          undertoneRgb: [ur, ug, ub],
+          masstoneRgb: [mr, mg, mb],
+          lab: rgbToLab(ur, ug, ub),
+          tintLab: toTintLab([ur, ug, ub]),
           staining: pA.staining * (1 - ratioB) + pB.staining * ratioB,
           granulation: pA.granulation * (1 - ratioB) + pB.granulation * ratioB,
           opacityFactor: pA.opacityFactor * (1 - ratioB) + pB.opacityFactor * ratioB,
@@ -494,7 +537,11 @@ export function buildCandidateWatercolorMixTable(
   return candidates;
 }
 
-/** Find the closest perceptual CIELAB candidate (1- or 2-pigment mix) for a target RGB color. */
+/**
+ * Find the closest perceptual CIELAB candidate (1- or 2-pigment mix) for a target RGB color.
+ * Evaluates both full undertone and water-diluted tint so bright, sunlit colors match pure
+ * high-chroma transparent pigments (diluted with water on paper) rather than dark masstones or muted earths.
+ */
 export function matchNearestWatercolorMix(
   r: number,
   g: number,
@@ -502,16 +549,39 @@ export function matchNearestWatercolorMix(
   candidates: ReadonlyArray<SolvedPaletteMix>
 ): SolvedPaletteMix {
   const [tL, tA, tB] = rgbToLab(r, g, b);
+  const targetChroma = Math.hypot(tA, tB);
+  // Water dilution handles lightness in watercolor, so hue & chroma carry primary weight
+  const lWeight = tL > 68 ? 0.16 : 0.32;
   let best = candidates[0];
   let bestDist = Infinity;
+
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    const dL = tL - c.lab[0];
-    const dA = tA - c.lab[1];
-    const dB = tB - c.lab[2];
+    // Compare against both pure undertone and water-diluted paper tint (pick whichever fits better)
+    const dL1 = tL - c.lab[0];
+    const dA1 = tA - c.lab[1];
+    const dB1 = tB - c.lab[2];
+    const dist1 = dL1 * dL1 * lWeight + dA1 * dA1 + dB1 * dB1;
+
+    const dL2 = tL - c.tintLab[0];
+    const dA2 = tA - c.tintLab[1];
+    const dB2 = tB - c.tintLab[2];
+    const dist2 = dL2 * dL2 * lWeight + dA2 * dA2 + dB2 * dB2;
+
+    let dist = dist1 < dist2 ? dist1 : dist2;
+
+    // Protect vivid source colors from accidentally matching desaturated earth grays
+    if (targetChroma > 18) {
+      const cChroma = Math.hypot(c.lab[1], c.lab[2]);
+      if (cChroma < targetChroma * 0.5) {
+        const deficit = targetChroma * 0.5 - cChroma;
+        dist += deficit * deficit * 0.45;
+      }
+    }
+
     // Slight preference for single-pigment washes when perceptual error is nearly tied
-    const penalty = c.secondaryRatio > 0 ? 4.5 : 0;
-    const dist = dL * dL * 0.65 + dA * dA + dB * dB + penalty;
+    if (c.secondaryRatio > 0) dist += 4.0;
+
     if (dist < bestDist) {
       bestDist = dist;
       best = c;
