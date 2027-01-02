@@ -326,13 +326,13 @@ function buildWatercolorWashRegions(
     B: number;
   }
 
+  // Irregular jittered seeds (no hexagonal lattice!)
   const centers: Center[] = [];
   for (let ry = 0; ry < rows; ry++) {
-    const hexOff = (ry & 1) * stepPx * 0.45;
     for (let rx = 0; rx < cols; rx++) {
-      const jx = (hash01(rx, ry, seed + 17) - 0.5) * stepPx * 0.35;
-      const jy = (hash01(rx, ry, seed + 53) - 0.5) * stepPx * 0.35;
-      const cx = clamp(Math.round((rx + 0.5) * stepPx + hexOff + jx), 0, width - 1);
+      const jx = (hash01(rx, ry, seed + 17) - 0.5) * stepPx * 0.82;
+      const jy = (hash01(rx, ry, seed + 53) - 0.5) * stepPx * 0.82;
+      const cx = clamp(Math.round((rx + 0.5) * stepPx + jx), 0, width - 1);
       const cy = clamp(Math.round((ry + 0.5) * stepPx + jy), 0, height - 1);
       const p = cy * width + cx;
       centers.push({ x: cx, y: cy, L: labL[p], A: labA[p], B: labB[p] });
@@ -342,9 +342,24 @@ function buildWatercolorWashRegions(
   const kCount = centers.length;
   const regionMap = new Uint16Array(n);
   const distBuf = new Float32Array(n);
-  const compactness = styleMode === 'botanical-crisp' ? 14 : styleMode === 'loose-alla-prima' ? 24 : 18;
+  // Low compactness lets perceptual color/value contours dominate over geometric Voronoi tiles
+  const compactness = styleMode === 'botanical-crisp' ? 6.5 : styleMode === 'loose-alla-prima' ? 10 : 8;
   const spatialWeight = (compactness * compactness) / (stepPx * stepPx);
-  const searchR = Math.ceil(stepPx * 1.35);
+  const searchR = Math.ceil(stepPx * 1.45);
+  const warpFreq = 0.045 / Math.max(0.5, brushScale);
+  const warpAmp = stepPx * 0.28;
+
+  // Precompute gentle organic spatial warp so initial basins never form straight polygon edges
+  const warpX = new Float32Array(n);
+  const warpY = new Float32Array(n);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      warpX[p] = (periodicNoise2D(x * warpFreq, y * warpFreq, 63, seed + 211) - 0.5) * 2 * warpAmp;
+      warpY[p] = (periodicNoise2D(x * warpFreq, y * warpFreq, 63, seed + 307) - 0.5) * 2 * warpAmp;
+    }
+  }
 
   const sumX = new Float64Array(kCount);
   const sumY = new Float64Array(kCount);
@@ -353,7 +368,7 @@ function buildWatercolorWashRegions(
   const sumB = new Float64Array(kCount);
   const counts = new Uint32Array(kCount);
 
-  for (let iter = 0; iter < 3; iter++) {
+  for (let iter = 0; iter < 2; iter++) {
     distBuf.fill(Infinity);
     for (let cIdx = 0; cIdx < kCount; cIdx++) {
       const c = centers[cIdx];
@@ -362,16 +377,15 @@ function buildWatercolorWashRegions(
       const y0 = Math.max(0, Math.floor(c.y - searchR));
       const y1 = Math.min(height - 1, Math.ceil(c.y + searchR));
       for (let y = y0; y <= y1; y++) {
-        const dy = y - c.y;
-        const dy2 = dy * dy;
         const row = y * width;
         for (let x = x0; x <= x1; x++) {
           const p = row + x;
-          const dx = x - c.x;
+          const dx = x + warpX[p] - c.x;
+          const dy = y + warpY[p] - c.y;
           const dL = labL[p] - c.L;
           const dA = labA[p] - c.A;
           const dB = labB[p] - c.B;
-          const d = dL * dL + dA * dA + dB * dB + (dx * dx + dy2) * spatialWeight;
+          const d = dL * dL + dA * dA + dB * dB + (dx * dx + dy * dy) * spatialWeight;
           if (d < distBuf[p]) {
             distBuf[p] = d;
             regionMap[p] = cIdx;
@@ -406,35 +420,177 @@ function buildWatercolorWashRegions(
     }
   }
 
-  // Gather per-region RGB, luminance & K-M pigment assignment
-  const sumR = new Float64Array(kCount);
-  const sumG = new Float64Array(kCount);
-  const sumBl = new Float64Array(kCount);
-  const sumLum = new Float64Array(kCount);
-  counts.fill(0);
+  // Agglomeratively merge adjacent superpixels with similar CIELAB color/value so skies,
+  // smooth forms, and backgrounds fuse into unified organic wash shapes (never honeycombs).
+  const baseMergeDeltaE =
+    styleMode === 'loose-alla-prima'
+      ? 22
+      : styleMode === 'line-and-wash'
+        ? 19
+        : styleMode === 'botanical-crisp'
+          ? 11
+          : 16;
+  const mergeThreshold = baseMergeDeltaE * (1.28 - detailLevel * 0.62);
+  const mergeThresholdSq = mergeThreshold * mergeThreshold;
+  const maxDriftSq = (mergeThreshold * 1.45) * (mergeThreshold * 1.45);
 
-  for (let i = 0; i < n; i++) {
-    const rId = regionMap[i];
-    const o = i * 4;
-    counts[rId]++;
-    sumR[rId] += rgba[o];
-    sumG[rId] += rgba[o + 1];
-    sumBl[rId] += rgba[o + 2];
-    sumLum[rId] += lum[i];
+  const edgeSet = new Set<number>();
+  const edges: Array<{ a: number; b: number; distSq: number }> = [];
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const a = regionMap[p];
+      if (x + 1 < width) {
+        const b = regionMap[p + 1];
+        if (a !== b) {
+          const lo = a < b ? a : b;
+          const hi = a < b ? b : a;
+          const key = lo * kCount + hi;
+          if (!edgeSet.has(key)) {
+            edgeSet.add(key);
+            const ca = centers[lo];
+            const cb = centers[hi];
+            const dL = ca.L - cb.L;
+            const dA = ca.A - cb.A;
+            const dB = ca.B - cb.B;
+            const distSq = dL * dL + dA * dA + dB * dB;
+            if (distSq <= mergeThresholdSq) {
+              edges.push({ a: lo, b: hi, distSq });
+            }
+          }
+        }
+      }
+      if (y + 1 < height) {
+        const b = regionMap[p + width];
+        if (a !== b) {
+          const lo = a < b ? a : b;
+          const hi = a < b ? b : a;
+          const key = lo * kCount + hi;
+          if (!edgeSet.has(key)) {
+            edgeSet.add(key);
+            const ca = centers[lo];
+            const cb = centers[hi];
+            const dL = ca.L - cb.L;
+            const dA = ca.A - cb.A;
+            const dB = ca.B - cb.B;
+            const distSq = dL * dL + dA * dA + dB * dB;
+            if (distSq <= mergeThresholdSq) {
+              edges.push({ a: lo, b: hi, distSq });
+            }
+          }
+        }
+      }
+    }
   }
 
-  const regions: WashRegion[] = new Array(kCount);
-  for (let rId = 0; rId < kCount; rId++) {
-    const cnt = Math.max(1, counts[rId]);
+  edges.sort((u, v) => u.distSq - v.distSq);
+
+  const parent = new Int32Array(kCount);
+  const compCount = new Float64Array(kCount);
+  const compL = new Float64Array(kCount);
+  const compA = new Float64Array(kCount);
+  const compB = new Float64Array(kCount);
+  const origL = new Float64Array(kCount);
+  const origA = new Float64Array(kCount);
+  const origB = new Float64Array(kCount);
+  for (let i = 0; i < kCount; i++) {
+    parent[i] = i;
+    compCount[i] = Math.max(1, counts[i]);
+    compL[i] = origL[i] = centers[i].L;
+    compA[i] = origA[i] = centers[i].A;
+    compB[i] = origB[i] = centers[i].B;
+  }
+
+  const findRoot = (x: number): number => {
+    let r = x;
+    while (parent[r] !== r) r = parent[r];
+    let cur = x;
+    while (cur !== r) {
+      const nxt = parent[cur];
+      parent[cur] = r;
+      cur = nxt;
+    }
+    return r;
+  };
+
+  for (let eIdx = 0; eIdx < edges.length; eIdx++) {
+    const ra = findRoot(edges[eIdx].a);
+    const rb = findRoot(edges[eIdx].b);
+    if (ra === rb) continue;
+    const dL = compL[ra] - compL[rb];
+    const dA = compA[ra] - compA[rb];
+    const dB = compB[ra] - compB[rb];
+    if (dL * dL + dA * dA + dB * dB > mergeThresholdSq) continue;
+
+    // Prevent runaway gradient chaining across large smooth ramps
+    const na = compCount[ra];
+    const nb = compCount[rb];
+    const nt = na + nb;
+    const mL = (compL[ra] * na + compL[rb] * nb) / nt;
+    const mA = (compA[ra] * na + compA[rb] * nb) / nt;
+    const mB = (compB[ra] * na + compB[rb] * nb) / nt;
+    const drA = (mL - origL[ra]) ** 2 + (mA - origA[ra]) ** 2 + (mB - origB[ra]) ** 2;
+    const drB = (mL - origL[rb]) ** 2 + (mA - origA[rb]) ** 2 + (mB - origB[rb]) ** 2;
+    if (drA > maxDriftSq || drB > maxDriftSq) continue;
+
+    parent[rb] = ra;
+    compCount[ra] = nt;
+    compL[ra] = mL;
+    compA[ra] = mA;
+    compB[ra] = mB;
+  }
+
+  // Remap merged roots to compact contiguous IDs [0..mergedCount-1]
+  const rootToNewId = new Int32Array(kCount).fill(-1);
+  let mergedCount = 0;
+  for (let i = 0; i < n; i++) {
+    const r = findRoot(regionMap[i]);
+    let nid = rootToNewId[r];
+    if (nid < 0) {
+      nid = mergedCount++;
+      rootToNewId[r] = nid;
+    }
+    regionMap[i] = nid;
+  }
+
+  // Gather per-merged-shape centroid, RGB, luminance & K-M pigment assignment
+  const mSumX = new Float64Array(mergedCount);
+  const mSumY = new Float64Array(mergedCount);
+  const sumR = new Float64Array(mergedCount);
+  const sumG = new Float64Array(mergedCount);
+  const sumBl = new Float64Array(mergedCount);
+  const sumLum = new Float64Array(mergedCount);
+  const mCounts = new Uint32Array(mergedCount);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      const rId = regionMap[i];
+      const o = i * 4;
+      mCounts[rId]++;
+      mSumX[rId] += x;
+      mSumY[rId] += y;
+      sumR[rId] += rgba[o];
+      sumG[rId] += rgba[o + 1];
+      sumBl[rId] += rgba[o + 2];
+      sumLum[rId] += lum[i];
+    }
+  }
+
+  const regions: WashRegion[] = new Array(mergedCount);
+  for (let rId = 0; rId < mergedCount; rId++) {
+    const cnt = Math.max(1, mCounts[rId]);
     const mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
     const mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
     const mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
     const key = ((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4);
     regions[rId] = {
       id: rId,
-      cx: centers[rId].x,
-      cy: centers[rId].y,
-      pixelCount: counts[rId],
+      cx: mSumX[rId] / cnt,
+      cy: mSumY[rId] / cnt,
+      pixelCount: mCounts[rId],
       meanR: mr,
       meanG: mg,
       meanB: mb,
@@ -442,7 +598,7 @@ function buildWatercolorWashRegions(
       mixIdx: rgbLut[key],
       jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
       jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
-      densityJitter: 0.86 + hash01(rId, 37, seed + 163) * 0.28,
+      densityJitter: 0.94 + hash01(rId, 37, seed + 163) * 0.12,
     };
   }
 
@@ -1077,11 +1233,12 @@ export function generateWatercolor(
         const depth = clamp((upperLumCut - effLum) / Math.max(0.12, upperLumCut - lowerLumBoost), 0, 1);
         const cand = candidates[reg.mixIdx];
 
-        // Organic radial brush-pool variation inside each region
-        const dxC = x - reg.cx;
-        const dyC = y - reg.cy;
-        const rNorm = Math.hypot(dxC, dyC) / Math.max(6, stepPx * (0.85 + washOverlap * 0.45));
-        const poolFalloff = clamp(1.18 - rNorm * (0.28 + (1 - washOverlap) * 0.22), 0.55, 1.15);
+        // Continuous organic mop-brush wash pooling (smooth fBm pressure/water variation, no per-cell tiles)
+        const washFreq = 0.018 / Math.max(0.5, brushScale);
+        const washFlow =
+          0.65 * periodicNoise2D(x * washFreq, y * washFreq, 63, params.seed + pIdx * 59 + 11) +
+          0.35 * periodicNoise2D(x * washFreq * 2.3, y * washFreq * 2.3, 63, params.seed + pIdx * 83 + 29);
+        const poolVariation = clamp(0.84 + washFlow * (0.28 + washOverlap * 0.14), 0.72, 1.18);
 
         // Cellulose paper streaks along horizontal passes (Crash Course Sec. 2 & 12)
         const celluloseStreak =
@@ -1111,7 +1268,7 @@ export function generateWatercolor(
             passConsSpec.opticalDensity *
             (0.45 + consSpec.opticalDensity * 0.55) *
             reg.densityJitter *
-            poolFalloff *
+            poolVariation *
             celluloseStreak *
             (0.68 + (1 - params.waterLoad * 0.3)),
           0,
