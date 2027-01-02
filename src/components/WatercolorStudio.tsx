@@ -554,11 +554,17 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
     const base = worker.result;
     if (!base) return;
     if (lastBaseResultRef.current === base) return;
-    lastBaseResultRef.current = base;
 
-    const ops = touchUndoStack.map((e) => e.op);
+    const prevSurf = workingSurfaceRef.current;
+    const resized = Boolean(prevSurf && (prevSurf.width !== base.width || prevSurf.height !== base.height));
+    const ops = resized ? [] : touchUndoStack.map((e) => e.op);
     if (ops.length === 0) {
+      lastBaseResultRef.current = base;
       workingSurfaceRef.current = cloneWatercolorWorkingSurface(base);
+      if (resized && touchUndoStack.length > 0) {
+        setTouchUndoStack([]);
+        setTouchRedoStack([]);
+      }
       setSurfaceRevision((r) => r + 1);
       return;
     }
@@ -566,6 +572,7 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
     let cancelled = false;
     void worker.replayTouchUpOpsAsync(base, ops, params).then((replayed) => {
       if (cancelled) return;
+      lastBaseResultRef.current = base;
       workingSurfaceRef.current = replayed.surface;
       setTouchUndoStack(replayed.history);
       setTouchRedoStack([]);
@@ -579,8 +586,16 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
 
   const effectiveResult = useMemo<WatercolorResult | null>(() => {
     if (!worker.result) return null;
-    if (!workingSurfaceRef.current) return worker.result;
-    return surfaceToWatercolorResultView(worker.result, workingSurfaceRef.current);
+    const surf = workingSurfaceRef.current;
+    if (
+      !surf ||
+      lastBaseResultRef.current !== worker.result ||
+      surf.width !== worker.result.width ||
+      surf.height !== worker.result.height
+    ) {
+      return worker.result;
+    }
+    return surfaceToWatercolorResultView(worker.result, surf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [worker.result, surfaceRevision]);
 
@@ -596,6 +611,7 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
       params.dryingShift,
       maskPeelPreview
     );
+    if (rgba.length !== effectiveResult.width * effectiveResult.height * 4) return;
     putRgbaToCanvas(canvas, rgba, effectiveResult.width, effectiveResult.height);
     if (viewMode === 'composite' && maskPeelPreview) {
       setPaintToken((t) => t + 1);
