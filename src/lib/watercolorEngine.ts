@@ -45,6 +45,7 @@ import {
   type WatercolorProgressFrame,
   type WatercolorResult,
   type WatercolorStyleMode,
+  type WatercolorWashGeometry,
 } from './watercolorTypesAndComposite';
 
 function clamp(v: number, min: number, max: number): number {
@@ -280,6 +281,7 @@ function buildWatercolorWashRegions(
   detailLevel: number,
   brushScale: number,
   styleMode: WatercolorStyleMode,
+  washGeometry: WatercolorWashGeometry,
   rgbLut: Uint16Array,
   seed: number
 ): { regionMap: Uint16Array; regions: WashRegion[]; stepPx: number } {
@@ -300,6 +302,95 @@ function buildWatercolorWashRegions(
     520
   );
   const stepPx = Math.max(8, Math.round(Math.sqrt(n / targetRegions)));
+
+  // Fast exact flat-top axial hexagon wash tiling for 'hexagonal' geometry
+  if (washGeometry === 'hexagonal') {
+    const radius = Math.max(6, stepPx * 0.62);
+    const invR = 1 / radius;
+    const SQRT3 = 1.7320508075688772;
+    const inv3 = 1 / 3;
+    const twoThirds = 2 / 3;
+    const sqrt3Over3 = SQRT3 / 3;
+
+    const regionMap = new Uint16Array(n);
+    const hexIdMap = new Map<number, number>();
+    let nextId = 0;
+
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const fq = twoThirds * x * invR;
+        const fr = (-inv3 * x + sqrt3Over3 * y) * invR;
+        const fs = -fq - fr;
+        let rq = Math.round(fq);
+        let rr = Math.round(fr);
+        let rs = Math.round(fs);
+        const dq = Math.abs(rq - fq);
+        const dr = Math.abs(rr - fr);
+        const ds = Math.abs(rs - fs);
+        if (dq > dr && dq > ds) rq = -rr - rs;
+        else if (dr > ds) rr = -rq - rs;
+
+        const key = ((rq + 2048) << 12) | (rr + 2048);
+        let id = hexIdMap.get(key);
+        if (id === undefined) {
+          id = nextId++;
+          hexIdMap.set(key, id);
+        }
+        regionMap[row + x] = id;
+      }
+    }
+
+    const mSumX = new Float64Array(nextId);
+    const mSumY = new Float64Array(nextId);
+    const sumR = new Float64Array(nextId);
+    const sumG = new Float64Array(nextId);
+    const sumBl = new Float64Array(nextId);
+    const sumLum = new Float64Array(nextId);
+    const mCounts = new Uint32Array(nextId);
+
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const i = row + x;
+        const rId = regionMap[i];
+        const o = i * 4;
+        mCounts[rId]++;
+        mSumX[rId] += x;
+        mSumY[rId] += y;
+        sumR[rId] += rgba[o];
+        sumG[rId] += rgba[o + 1];
+        sumBl[rId] += rgba[o + 2];
+        sumLum[rId] += lum[i];
+      }
+    }
+
+    const regions: WashRegion[] = new Array(nextId);
+    for (let rId = 0; rId < nextId; rId++) {
+      const cnt = Math.max(1, mCounts[rId]);
+      const mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
+      const mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
+      const mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
+      const key = ((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4);
+      regions[rId] = {
+        id: rId,
+        cx: mSumX[rId] / cnt,
+        cy: mSumY[rId] / cnt,
+        pixelCount: mCounts[rId],
+        meanR: mr,
+        meanG: mg,
+        meanB: mb,
+        meanLum: sumLum[rId] / cnt,
+        mixIdx: rgbLut[key],
+        jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
+        jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
+        densityJitter: 0.88 + hash01(rId, 37, seed + 163) * 0.24,
+      };
+    }
+
+    return { regionMap, regions, stepPx };
+  }
+
   const cols = Math.max(2, Math.ceil(width / stepPx));
   const rows = Math.max(2, Math.ceil(height / stepPx));
 
@@ -342,12 +433,20 @@ function buildWatercolorWashRegions(
   const kCount = centers.length;
   const regionMap = new Uint16Array(n);
   const distBuf = new Float32Array(n);
-  // Low compactness lets perceptual color/value contours dominate over geometric Voronoi tiles
-  const compactness = styleMode === 'botanical-crisp' ? 6.5 : styleMode === 'loose-alla-prima' ? 10 : 8;
+  // Faceted mode uses higher spatial compactness & straight polygonal basins;
+  // Organic mode uses low compactness + domain-warped boundaries + CIELAB merging.
+  const isFaceted = washGeometry === 'faceted';
+  const compactness = isFaceted
+    ? 17
+    : styleMode === 'botanical-crisp'
+      ? 6.5
+      : styleMode === 'loose-alla-prima'
+        ? 10
+        : 8;
   const spatialWeight = (compactness * compactness) / (stepPx * stepPx);
   const searchR = Math.ceil(stepPx * 1.45);
   const warpFreq = 0.045 / Math.max(0.5, brushScale);
-  const warpAmp = stepPx * 0.28;
+  const warpAmp = isFaceted ? 0 : stepPx * 0.28;
 
   // Precompute gentle organic spatial warp so initial basins never form straight polygon edges
   const warpX = new Float32Array(n);
@@ -420,10 +519,12 @@ function buildWatercolorWashRegions(
     }
   }
 
-  // Agglomeratively merge adjacent superpixels with similar CIELAB color/value so skies,
-  // smooth forms, and backgrounds fuse into unified organic wash shapes (never honeycombs).
-  const baseMergeDeltaE =
-    styleMode === 'loose-alla-prima'
+  // Agglomeratively merge adjacent superpixels with similar CIELAB color/value in Organic mode
+  // so skies, smooth forms, and backgrounds fuse into unified organic wash shapes (never honeycombs).
+  // In Faceted mode, keep individual polygonal Voronoi basins intact.
+  const baseMergeDeltaE = isFaceted
+    ? 0
+    : styleMode === 'loose-alla-prima'
       ? 22
       : styleMode === 'line-and-wash'
         ? 19
@@ -598,7 +699,9 @@ function buildWatercolorWashRegions(
       mixIdx: rgbLut[key],
       jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
       jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
-      densityJitter: 0.94 + hash01(rId, 37, seed + 163) * 0.12,
+      densityJitter: isFaceted
+        ? 0.88 + hash01(rId, 37, seed + 163) * 0.24
+        : 0.94 + hash01(rId, 37, seed + 163) * 0.12,
     };
   }
 
@@ -681,6 +784,7 @@ export function generateWatercolor(
   const activePigments = getActivePigmentsForParams(params);
   const { r: pr, g: pg, b: pb } = hexToRgb(params.paperHex);
   const styleMode: WatercolorStyleMode = params.styleMode ?? 'layered-glaze';
+  const washGeometry: WatercolorWashGeometry = params.washGeometry ?? 'organic';
   const detailLevel = clamp(params.detailLevel ?? 0.55, 0, 1);
   const brushScale = clamp(params.brushScale ?? 1.0, 0.4, 2.0);
   const washOverlap = clamp(params.washOverlap ?? 0.38, 0, 1);
@@ -829,6 +933,7 @@ export function generateWatercolor(
     detailLevel,
     brushScale,
     styleMode,
+    washGeometry,
     rgbLut,
     params.seed
   );
@@ -1233,12 +1338,26 @@ export function generateWatercolor(
         const depth = clamp((upperLumCut - effLum) / Math.max(0.12, upperLumCut - lowerLumBoost), 0, 1);
         const cand = candidates[reg.mixIdx];
 
-        // Continuous organic mop-brush wash pooling (smooth fBm pressure/water variation, no per-cell tiles)
-        const washFreq = 0.018 / Math.max(0.5, brushScale);
-        const washFlow =
-          0.65 * periodicNoise2D(x * washFreq, y * washFreq, 63, params.seed + pIdx * 59 + 11) +
-          0.35 * periodicNoise2D(x * washFreq * 2.3, y * washFreq * 2.3, 63, params.seed + pIdx * 83 + 29);
-        const poolVariation = clamp(0.84 + washFlow * (0.28 + washOverlap * 0.14), 0.72, 1.18);
+        // Continuous organic mop-brush wash pooling (or crystalline cell edge rims in Faceted/Hexagonal modes)
+        let poolVariation: number;
+        if (washGeometry === 'organic') {
+          const washFreq = 0.018 / Math.max(0.5, brushScale);
+          const washFlow =
+            0.65 * periodicNoise2D(x * washFreq, y * washFreq, 63, params.seed + pIdx * 59 + 11) +
+            0.35 * periodicNoise2D(x * washFreq * 2.3, y * washFreq * 2.3, 63, params.seed + pIdx * 83 + 29);
+          poolVariation = clamp(0.84 + washFlow * (0.28 + washOverlap * 0.14), 0.72, 1.18);
+        } else {
+          // Subtle translucent center & slightly richer pigment rim along each polygonal/hexagonal wash cell
+          const dxC = x - reg.cx;
+          const dyC = y - reg.cy;
+          const rNorm = Math.hypot(dxC, dyC) / Math.max(5, stepPx * 0.65);
+          const isCellRim =
+            (x > 0 && regionMap[sp - 1] !== regionMap[sp]) ||
+            (x + 1 < width && regionMap[sp + 1] !== regionMap[sp]) ||
+            (y > 0 && regionMap[sp - width] !== regionMap[sp]) ||
+            (y + 1 < height && regionMap[sp + width] !== regionMap[sp]);
+          poolVariation = clamp(0.88 + rNorm * 0.24 + (isCellRim ? 0.18 : 0), 0.78, 1.28);
+        }
 
         // Cellulose paper streaks along horizontal passes (Crash Course Sec. 2 & 12)
         const celluloseStreak =
