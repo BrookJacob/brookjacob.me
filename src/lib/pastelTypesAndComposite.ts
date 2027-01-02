@@ -274,6 +274,23 @@ export interface CalibratedStickSwatch {
   wetLab?: readonly [number, number, number];
   dryStdDev?: number;
   wetStdDev?: number;
+  // Section 15 Full Physics calibration fields (3 pressures + over-black opacity)
+  dryLightHex?: string;
+  dryLightRgb?: readonly [number, number, number];
+  dryHeavyHex?: string;
+  dryHeavyRgb?: readonly [number, number, number];
+  wetLightHex?: string;
+  wetLightRgb?: readonly [number, number, number];
+  wetHeavyHex?: string;
+  wetHeavyRgb?: readonly [number, number, number];
+  overBlackHex?: string;
+  overBlackRgb?: readonly [number, number, number];
+  /** Measured pigment hiding power [0.25..0.98] from swatching over printed black (K0) vs paper. */
+  measuredOpacity?: number;
+  /** Measured water solubility [0.2..0.98] from dry-to-wet shift across pressures. */
+  measuredSolubility?: number;
+  /** Measured paper staining/retention [0.1..0.95] from heavy wetted chroma/value depth. */
+  measuredStaining?: number;
 }
 
 export interface PastelPaperPreset {
@@ -428,6 +445,14 @@ export interface PastelChalkParams {
   waterWash: number;
   /** Water load for wet-brush dissolution: controls capillary valley flow distance & edge darkening (0.1..1.0). */
   waterLoad: number;
+  /** Brush mechanical agitation during automatic Neocolor II wash (0.15 = damp keeps lines, 0.42 = loaded, 0.9 = scrubbing). */
+  brushAgitation?: number;
+  /** Board tilt angle in degrees (0..35) pulling wet Neocolor II washes downward with gravity. */
+  boardTiltDeg?: number;
+  /** Paper fiber absorbency (0.1..1.0) governing water absorption & capillary damp creep. */
+  paperAbsorbency?: number;
+  /** Evaporation / drying speed multiplier (0..2.5) governing coffee-ring rim darkening. */
+  dryingSpeed?: number;
   /** Which early layer receives the global wet underpainting wash before dry upper layers are added (1 = Base, 2 = Early Midtones). */
   washAfterLayer?: 1 | 2;
   /** Oil pastel / pigment vibrancy boost (0.6..1.6). */
@@ -496,6 +521,10 @@ export const DEFAULT_PASTEL_PARAMS: PastelChalkParams = {
   impastoRelief: 0.42,
   waterWash: 0.28,
   waterLoad: 0.55,
+  brushAgitation: 0.42,
+  boardTiltDeg: 0,
+  paperAbsorbency: 0.58,
+  dryingSpeed: 1.0,
   washAfterLayer: 1,
   vibrancy: 1.08,
   trueStickColor: false,
@@ -861,7 +890,10 @@ export function resolveStickCatalogEntry(
     isCalibrated: true,
     lightfastness: def.lightfastness,
     opacity: def.opacity,
-    opacityFactor: def.opacityFactor,
+    opacityFactor:
+      typeof cal.measuredOpacity === 'number' && Number.isFinite(cal.measuredOpacity)
+        ? clamp(cal.measuredOpacity, 0.25, 0.98)
+        : def.opacityFactor,
     tintStrength: def.tintStrength,
     minSetSize: def.minSetSize,
   };

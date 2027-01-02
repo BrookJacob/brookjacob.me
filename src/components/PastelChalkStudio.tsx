@@ -94,6 +94,7 @@ import {
   type TouchUpPoint,
 } from '../lib/pastelTouchUp';
 import { createZeroCopyImageData, getReusableImageData } from '../lib/canvasUtils';
+import { LIVE_AGITATION_PRESETS } from '../lib/liveWatercolorConfig';
 import { usePastelChalkWorker } from '../hooks/usePastelChalkWorker';
 import {
   DEFAULT_IMAGE_TRANSFORMS,
@@ -556,6 +557,10 @@ function snapshotsEqual(a: PastelSnapshot, b: PastelSnapshot): boolean {
     p.impastoRelief === q.impastoRelief &&
     p.waterWash === q.waterWash &&
     p.waterLoad === q.waterLoad &&
+    (p.brushAgitation ?? 0.42) === (q.brushAgitation ?? 0.42) &&
+    (p.boardTiltDeg ?? 0) === (q.boardTiltDeg ?? 0) &&
+    (p.paperAbsorbency ?? 0.58) === (q.paperAbsorbency ?? 0.58) &&
+    (p.dryingSpeed ?? 1.0) === (q.dryingSpeed ?? 1.0) &&
     (p.washAfterLayer ?? 1) === (q.washAfterLayer ?? 1) &&
     p.vibrancy === q.vibrancy &&
     p.trueStickColor === q.trueStickColor &&
@@ -3419,6 +3424,76 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                           step={5}
                           valueDisplay={`${Math.round(params.waterLoad * 100)}%`}
                           onChange={(v) => updateParams({ waterLoad: v / 100 }, 'waterLoad')}
+                        />
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-medium block text-paper-muted dark:text-carbon-muted">
+                            Wet Brush Technique (Neocolor II)
+                          </span>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['damp', 'loaded', 'scrub'] as const).map((presetKey) => {
+                              const preset = LIVE_AGITATION_PRESETS[presetKey];
+                              const active =
+                                Math.abs((params.brushAgitation ?? 0.42) - preset.brushAgitation) < 0.08 &&
+                                Math.abs(params.waterLoad - preset.waterLoad) < 0.12;
+                              return (
+                                <button
+                                  key={presetKey}
+                                  type="button"
+                                  title={preset.description}
+                                  onClick={() =>
+                                    updateParams({
+                                      waterLoad: preset.waterLoad,
+                                      brushAgitation: preset.brushAgitation,
+                                    })
+                                  }
+                                  className={`px-1.5 py-1 rounded-md border text-[10px] font-semibold cursor-pointer transition-colors ${
+                                    active
+                                      ? 'border-sky-500 bg-sky-500/15 text-sky-900 dark:text-sky-200'
+                                      : 'border-paper-border dark:border-carbon-border hover:bg-paper-border/20'
+                                  }`}
+                                >
+                                  {preset.label}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <SliderField
+                          label="Brush Agitation (Keep Line ↔ Dissolve)"
+                          value={Math.round((params.brushAgitation ?? 0.42) * 100)}
+                          min={0}
+                          max={100}
+                          step={5}
+                          valueDisplay={`${Math.round((params.brushAgitation ?? 0.42) * 100)}%`}
+                          hint="Low agitation keeps heavy Neocolor II stroke texture; scrubbing dissolves wax into smooth washes."
+                          onChange={(v) => updateParams({ brushAgitation: v / 100 }, 'brushAgitation')}
+                        />
+                        <SliderField
+                          label="Board Tilt (Gravity Flow)"
+                          value={params.boardTiltDeg ?? 0}
+                          min={0}
+                          max={35}
+                          step={1}
+                          valueDisplay={`${params.boardTiltDeg ?? 0}°`}
+                          onChange={(v) => updateParams({ boardTiltDeg: v }, 'boardTiltDeg')}
+                        />
+                        <SliderField
+                          label="Paper Absorbency"
+                          value={Math.round((params.paperAbsorbency ?? 0.58) * 100)}
+                          min={10}
+                          max={100}
+                          step={5}
+                          valueDisplay={`${Math.round((params.paperAbsorbency ?? 0.58) * 100)}%`}
+                          onChange={(v) => updateParams({ paperAbsorbency: v / 100 }, 'paperAbsorbency')}
+                        />
+                        <SliderField
+                          label="Drying Speed (Coffee-Ring Rim)"
+                          value={Math.round((params.dryingSpeed ?? 1.0) * 100)}
+                          min={0}
+                          max={250}
+                          step={10}
+                          valueDisplay={`${(params.dryingSpeed ?? 1.0).toFixed(1)}×`}
+                          onChange={(v) => updateParams({ dryingSpeed: v / 100 }, 'dryingSpeed')}
                         />
                       </>
                     )}

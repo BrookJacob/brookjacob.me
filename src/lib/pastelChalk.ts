@@ -4375,6 +4375,7 @@ interface UnderpaintingWashRunInput {
   physMetrics: PhysicalStrokeMetrics;
   paperHeight: Float32Array;
   sticks: ReadonlyArray<PastelStickSwatch>;
+  stickMap?: Uint8Array;
   hasCalibration: boolean;
   effectiveWaterWash: number;
   useSubtractive: boolean;
@@ -4541,6 +4542,33 @@ function runUnderpaintingWetWash(input: UnderpaintingWashRunInput): {
 
   const preWashDry = new Float32Array(dryDeposit);
 
+  const defaultAbsorbency =
+    params.paperType === 'cold-press'
+      ? 0.62
+      : params.paperType === 'sanded'
+        ? 0.52
+        : params.paperType === 'laid'
+          ? 0.68
+          : 0.34;
+
+  // Derive per-pixel solubility from calibrated Full Physics swatches when available
+  let perPixelSolubility: Float32Array | undefined;
+  const calPalette = params.calibratedPalette;
+  const sMap = input.stickMap;
+  if (
+    sMap &&
+    sMap.length === n &&
+    calPalette &&
+    sticks.some((st) => typeof calPalette[st.code]?.measuredSolubility === 'number')
+  ) {
+    const baseSol = getMediumSolubility(params.medium);
+    const stickSol = sticks.map((st) => calPalette[st.code]?.measuredSolubility ?? baseSol);
+    perPixelSolubility = new Float32Array(n);
+    for (let p = 0; p < n; p++) {
+      perPixelSolubility[p] = stickSol[sMap[p]] ?? baseSol;
+    }
+  }
+
   applyWetBrushSimulation({
     width: safeW,
     height: safeH,
@@ -4554,6 +4582,12 @@ function runUnderpaintingWetWash(input: UnderpaintingWashRunInput): {
     impastoHeight,
     medium: params.medium,
     waterLoad: params.waterLoad ?? 0.55,
+    brushAgitation: params.brushAgitation ?? 0.42,
+    strokePressure: params.pressure,
+    boardTiltDeg: params.boardTiltDeg ?? 0,
+    paperAbsorbency: params.paperAbsorbency ?? defaultAbsorbency,
+    dryingSpeed: params.dryingSpeed ?? 1.0,
+    perPixelSolubility,
     wetColorHintRgb,
     subtractiveMixing: useSubtractive,
     onDissolved: onDissolved
@@ -4990,6 +5024,7 @@ export function computeLayerDiminishingReturns(
       physMetrics,
       paperHeight,
       sticks: stickMatch.sticks,
+      stickMap: stickMatch.stickMap,
       hasCalibration,
       effectiveWaterWash,
       useSubtractive,
@@ -5913,6 +5948,7 @@ export function generatePastelChalk(
         physMetrics,
         paperHeight,
         sticks,
+        stickMap,
         hasCalibration,
         effectiveWaterWash,
         useSubtractive,
