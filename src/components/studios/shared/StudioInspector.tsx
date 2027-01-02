@@ -67,8 +67,9 @@ export interface StudioInspectorProps {
   /** Active complexity mode; when 'simple' and `simpleContent` is provided, renders tab-free Simple panel. */
   studioMode?: BoilerplateStudioMode;
   simpleContent?: ReactNode;
-  /** Standardized 3-4 sticky tabs for Pro mode (and mobile peek quick-jump pills). */
+  /** Standardized 3-5 sticky tabs for Pro mode (and mobile peek quick-jump pills). */
   tabs?: ReadonlyArray<StudioInspectorTab>;
+  defaultTab?: string;
   activeTab?: string;
   onActiveTabChange?: (tabId: string) => void;
   /** Active canvas tool ID — auto-collapses mobile BottomSheet to 'peek' when picking a brush/drawing tool. */
@@ -85,16 +86,20 @@ export const StudioInspector: FC<StudioInspectorProps> = ({
   studioMode = 'pro',
   simpleContent,
   tabs,
+  defaultTab,
   activeTab: controlledTab,
   onActiveTabChange,
   activeRailTool,
   children,
 }) => {
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('peek');
-  const [uncontrolledTab, setUncontrolledTab] = useState<string>(() => tabs?.[0]?.id ?? '');
+  const [uncontrolledTab, setUncontrolledTab] = useState<string>(
+    () => (defaultTab && tabs?.some((t) => t.id === defaultTab) ? defaultTab : tabs?.[0]?.id ?? '')
+  );
   const prevToolRef = useRef<string | undefined>(activeRailTool);
 
   const hasTabs = Boolean(tabs && tabs.length > 0);
+  const isDenseTabs = (tabs?.length ?? 0) >= 5;
   const resolvedTab = controlledTab ?? (tabs?.some((t) => t.id === uncontrolledTab) ? uncontrolledTab : tabs?.[0]?.id ?? '');
 
   const handleTabChange = (nextId: string) => {
@@ -127,17 +132,25 @@ export const StudioInspector: FC<StudioInspectorProps> = ({
       <Tabs.List
         aria-label={`${ariaLabel} sections`}
         style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
-        className="grid border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 shrink-0 text-xs font-semibold"
+        className={`grid border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 shrink-0 font-semibold ${
+          isDenseTabs ? 'text-[11px]' : 'text-xs'
+        }`}
       >
         {tabs.map((tab) => (
           <Tabs.Trigger
             key={tab.id}
             value={tab.id}
-            className="min-h-[36px] pointer-coarse:min-h-[42px] px-1.5 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 min-w-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            className={`min-h-[36px] pointer-coarse:min-h-[42px] ${
+              isDenseTabs ? 'px-1' : 'px-1.5'
+            } py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 min-w-0 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent`}
           >
             <span className="truncate">{tab.label}</span>
             {tab.badge !== undefined && tab.badge !== '' && (
-              <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted shrink-0">
+              <span
+                className={`text-[10px] font-mono text-paper-muted dark:text-carbon-muted shrink-0 ${
+                  isDenseTabs ? 'hidden @3xl/studio:inline' : ''
+                }`}
+              >
                 {tab.badge}
               </span>
             )}
@@ -170,7 +183,11 @@ export const StudioInspector: FC<StudioInspectorProps> = ({
   if (isCompact) {
     const quickActions =
       !isSimple && hasTabs && tabs ? (
-        <div role="group" aria-label="Quick open inspector tab" className="flex items-center gap-1">
+        <div
+          role="group"
+          aria-label="Quick open inspector tab"
+          className="flex items-center gap-1 overflow-x-auto max-w-full"
+        >
           {tabs.map((tab) => {
             const isActiveOpen = sheetSnap !== 'peek' && resolvedTab === tab.id;
             return (
@@ -185,7 +202,9 @@ export const StudioInspector: FC<StudioInspectorProps> = ({
                     setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
                   }
                 }}
-                className={`min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap ${
+                className={`min-h-[30px] ${
+                  isDenseTabs ? 'px-1.5 text-[10px]' : 'px-2 text-[11px]'
+                } py-1 rounded-lg font-semibold cursor-pointer transition-colors inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
                   isActiveOpen
                     ? 'bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg'
                     : 'bg-paper-border/25 dark:bg-carbon-border/30 text-paper-text dark:text-carbon-text hover:bg-paper-border/40'
