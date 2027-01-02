@@ -37,7 +37,7 @@ describe('Hygraph CaseStudy mapping', () => {
       description: 'Short summary',
       longDescription: 'Long summary',
       techStack: ['React 19', 'TypeScript'],
-      liveUrl: 'https://ableroadmap.com',
+      liveUrl: 'https://ablesoe.com',
       githubUrl: null,
       featured: true,
       sortOrder: 1,
@@ -58,7 +58,7 @@ describe('Hygraph CaseStudy mapping', () => {
     expect(project.slug).toBe('able-roadmap');
     expect(project.sortOrder).toBe(1);
     expect(project.githubUrl).toBeUndefined();
-    expect(project.liveUrl).toBe('https://ableroadmap.com');
+    expect(project.liveUrl).toBe('https://ablesoe.com');
     expect(project.caseStudy).toEqual({
       roleTitle: 'Lead Full-Stack & Cloud Architect',
       scope: 'Multi-Tenant K–12 Platform',
