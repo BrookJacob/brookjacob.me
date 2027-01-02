@@ -242,24 +242,31 @@ self.onmessage = (event: MessageEvent<WatercolorWorkerRequest>) => {
       },
     });
 
+    // Clone cached paperHeight before transferring so fullCache.paperHeight is never detached
+    const paperHeightCopy = new Float32Array(result.paperHeight);
+    const resultToSend: WatercolorResult = {
+      ...result,
+      paperHeight: paperHeightCopy,
+    };
+
     const transfers: Transferable[] = [
-      result.compositeRgba.buffer,
-      result.wetPreviewRgba.buffer,
-      result.threeValueRgba.buffer,
-      result.underpaintingRgba.buffer,
-      result.pigmentRgb.buffer,
-      result.washDensity.buffer,
-      result.paperHeight.buffer,
-      result.maskingMap.buffer,
-      result.stainMap.buffer,
-      result.granulationMap.buffer,
-      result.waterMap.buffer,
-      result.backrunMap.buffer,
-      result.glazeCountMap.buffer,
-      result.pigmentMap.buffer,
+      resultToSend.compositeRgba.buffer,
+      resultToSend.wetPreviewRgba.buffer,
+      resultToSend.threeValueRgba.buffer,
+      resultToSend.underpaintingRgba.buffer,
+      resultToSend.pigmentRgb.buffer,
+      resultToSend.washDensity.buffer,
+      resultToSend.paperHeight.buffer,
+      resultToSend.maskingMap.buffer,
+      resultToSend.stainMap.buffer,
+      resultToSend.granulationMap.buffer,
+      resultToSend.waterMap.buffer,
+      resultToSend.backrunMap.buffer,
+      resultToSend.glazeCountMap.buffer,
+      resultToSend.pigmentMap.buffer,
     ];
     workerSelf.postMessage(
-      { kind: 'result', requestId, result } satisfies WatercolorWorkerResponse,
+      { kind: 'result', requestId, result: resultToSend } satisfies WatercolorWorkerResponse,
       transfers
     );
   } catch (err) {
