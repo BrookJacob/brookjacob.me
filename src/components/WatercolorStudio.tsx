@@ -1487,6 +1487,16 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   onChange={(v) => updateParams({ detailLevel: v }, 'detailLevel')}
                 />
 
+                <SliderField
+                  label="Color Vibrancy"
+                  value={params.vibrancy ?? 1.18}
+                  min={0.5}
+                  max={1.6}
+                  step={0.02}
+                  valueDisplay={`${Math.round((params.vibrancy ?? 1.18) * 100)}%`}
+                  onChange={(v) => updateParams({ vibrancy: v }, 'vibrancy')}
+                />
+
                 <div>
                   <label className="text-[11px] font-semibold block mb-1">Underpainting</label>
                   <select
@@ -1799,6 +1809,16 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                         step={0.02}
                         valueDisplay={`${Math.round((params.washOverlap ?? 0.38) * 100)}%`}
                         onChange={(v) => updateParams({ washOverlap: v }, 'washOverlap')}
+                      />
+                      <SliderField
+                        label="Color Vibrancy"
+                        value={params.vibrancy ?? 1.18}
+                        min={0.5}
+                        max={1.6}
+                        step={0.02}
+                        valueDisplay={`${Math.round((params.vibrancy ?? 1.18) * 100)}%`}
+                        hint="Controls transparent pigment brilliance over sunlit cotton paper."
+                        onChange={(v) => updateParams({ vibrancy: v }, 'vibrancy')}
                       />
                       {(params.styleMode ?? 'layered-glaze') === 'line-and-wash' && (
                         <>
