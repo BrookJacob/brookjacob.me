@@ -47,3 +47,9 @@ npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
+
+# Hygraph
+.hygraph-seed-context.json
+
+# Docs
+/docs
