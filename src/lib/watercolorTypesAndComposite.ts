@@ -59,6 +59,8 @@ export type WatercolorStyleMode =
 
 export type WatercolorWashGeometry = 'organic' | 'faceted' | 'hexagonal';
 
+export type WatercolorWashColorSampling = 'dominant' | 'average';
+
 export interface WatercolorWashGeometryOption {
   id: WatercolorWashGeometry;
   label: string;
@@ -80,6 +82,25 @@ export const WATERCOLOR_WASH_GEOMETRY_OPTIONS: ReadonlyArray<WatercolorWashGeome
     id: 'hexagonal',
     label: 'Hexagonal',
     description: 'Honeycomb hexagonal wash cells with pigment pooling along each hex rim.',
+  },
+];
+
+export interface WatercolorWashColorSamplingOption {
+  id: WatercolorWashColorSampling;
+  label: string;
+  description: string;
+}
+
+export const WATERCOLOR_WASH_COLOR_SAMPLING_OPTIONS: ReadonlyArray<WatercolorWashColorSamplingOption> = [
+  {
+    id: 'dominant',
+    label: 'Dominant Hue',
+    description: 'Each cell snaps to its majority pigment so edges stay crisp without muddy cross-edge hues.',
+  },
+  {
+    id: 'average',
+    label: 'Cross-Edge Avg',
+    description: 'Averages RGB across each cell boundary for softer, optical mosaic blending.',
   },
 ];
 
@@ -369,6 +390,8 @@ export interface WatercolorParams {
   styleMode: WatercolorStyleMode;
   /** Shape geometry for painted wash basins (Organic merged shapes, Faceted Voronoi, or Hexagonal cells). */
   washGeometry?: WatercolorWashGeometry;
+  /** How each wash shape/cell chooses its pigment: Dominant Hue (crisp edges) or Cross-Edge Average (blended). */
+  washColorSampling?: WatercolorWashColorSampling;
   /** Physical brush & wash-shape scale multiplier (0.4..2.0; higher = bolder mop washes). */
   brushScale: number;
   /** Organic watercolor overlap / bleed across shape borders (0..1). */
@@ -378,6 +401,8 @@ export interface WatercolorParams {
   /** Line & Wash waterproof ink hex color (e.g. archival charcoal/sepia/indigo). */
   inkLineColor: string;
   paletteMode: WatercolorPaletteMode;
+  /** Optional automatic cap on active tubes used (0 = all enabled tubes; 2..14 = auto-pick best limited palette). */
+  maxPigments?: number;
   disabledPigmentIds: string[];
   paperFinish: WatercolorPaperFinish;
   paperFiber: WatercolorPaperFiber;
@@ -440,11 +465,13 @@ export interface WatercolorParams {
 export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
   styleMode: 'layered-glaze',
   washGeometry: 'organic',
+  washColorSampling: 'dominant',
   brushScale: 1.0,
   washOverlap: 0.38,
   inkLineStrength: 0.72,
   inkLineColor: '#242126',
   paletteMode: 'starter-8',
+  maxPigments: 0,
   disabledPigmentIds: [],
   paperFinish: 'cold-press',
   paperFiber: 'cotton-100',
