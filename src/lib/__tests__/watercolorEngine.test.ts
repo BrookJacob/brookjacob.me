@@ -209,4 +209,45 @@ describe('watercolorEngine', () => {
     expect(stages.length).toBeGreaterThanOrEqual(3);
     expect(previewCount).toBeGreaterThanOrEqual(2);
   });
+
+  it('merges uniform flat color areas into a unified wash shape without hexagonal cell borders', () => {
+    const w = 64;
+    const h = 48;
+    const flat = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const o = i * 4;
+      flat[o] = 110;
+      flat[o + 1] = 158;
+      flat[o + 2] = 198;
+      flat[o + 3] = 255;
+    }
+
+    const res = generateWatercolor(flat, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      styleMode: 'layered-glaze',
+    });
+
+    // In washShapesRgba, internal borders between unmerged superpixels darken RGB by 0.72x.
+    // A uniform sky must merge into 1 wash shape so interior pixels have identical RGB (zero internal hex seams).
+    const refO = (24 * w + 32) * 4;
+    const refR = res.washShapesRgba[refO];
+    const refG = res.washShapesRgba[refO + 1];
+    const refB = res.washShapesRgba[refO + 2];
+    let seamPixels = 0;
+    for (let y = 2; y < h - 2; y++) {
+      for (let x = 2; x < w - 2; x++) {
+        const o = (y * w + x) * 4;
+        if (
+          res.washShapesRgba[o] !== refR ||
+          res.washShapesRgba[o + 1] !== refG ||
+          res.washShapesRgba[o + 2] !== refB
+        ) {
+          seamPixels++;
+        }
+      }
+    }
+    expect(seamPixels).toBe(0);
+  });
 });
