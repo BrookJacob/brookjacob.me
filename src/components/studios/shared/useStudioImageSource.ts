@@ -20,7 +20,12 @@ import {
   renderTransformedImageToCanvas,
   type ImageTransforms,
 } from '../../../lib/imageTransforms';
-import { drawSampleImage, drawWaveImage, drawForestImage } from '../../../lib/studioPresets';
+import {
+  drawSampleImage,
+  drawWaveImage,
+  drawForestImage,
+  drawPearInSunlightImage,
+} from '../../../lib/studioPresets';
 import { getFilenameStem, PRESET_LABELS } from './downloadUtils';
 import type { RawImageSourceInfo } from './ImageEditorDialog';
 import {
@@ -46,7 +51,7 @@ export function clampWorkingResolution(
   return Math.min(STUDIO_WORKING_RES_MAX, Math.max(STUDIO_WORKING_RES_MIN, Math.round(value)));
 }
 
-export type StudioPresetId = 'sunset' | 'wave' | 'forest';
+export type StudioPresetId = 'sunset' | 'wave' | 'forest' | 'pear';
 
 export interface UseStudioImageSourceParams {
   initialImageSrc?: string;
@@ -68,10 +73,11 @@ const PRESET_DRAWERS: Record<StudioPresetId, typeof drawSampleImage> = {
   sunset: drawSampleImage,
   wave: drawWaveImage,
   forest: drawForestImage,
+  pear: drawPearInSunlightImage,
 };
 
 function isBuiltInPreset(value: string): value is StudioPresetId {
-  return value === 'sunset' || value === 'wave' || value === 'forest';
+  return value === 'sunset' || value === 'wave' || value === 'forest' || value === 'pear';
 }
 
 export const useStudioImageSource = ({

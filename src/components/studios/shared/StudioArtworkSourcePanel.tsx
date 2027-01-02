@@ -66,6 +66,7 @@ export const StudioArtworkSourcePanel: FC<StudioArtworkSourcePanelProps> = ({
           <option value="sunset">Mountain Sunset</option>
           <option value="wave">Ocean Wave</option>
           <option value="forest">Foggy Pine Forest</option>
+          <option value="pear">Pear in Sunlight (Study)</option>
           {hasInitialImage && <option value="initial">Studio Artwork</option>}
         </select>
         <button

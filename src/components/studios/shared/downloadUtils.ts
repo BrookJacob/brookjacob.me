@@ -6,6 +6,7 @@ export const PRESET_LABELS: Record<string, string> = {
   sunset: 'Sunset',
   wave: 'Wave',
   forest: 'Forest',
+  pear: 'Pear in Sunlight',
   initial: 'Artwork',
   custom: 'Custom',
 };

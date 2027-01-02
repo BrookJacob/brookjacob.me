@@ -125,3 +125,152 @@ export const drawForestImage = (ctx: CanvasRenderingContext2D, width: number, he
   ctx.closePath();
   ctx.fill();
 };
+
+// Preset 4: Practice Project — A Pear in Sunlight (Watercolor Crash Course Section 11)
+export const drawPearInSunlightImage = (
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+) => {
+  // Warm sunlit cotton backdrop + cool tabletop plane
+  const wallGrad = ctx.createLinearGradient(0, 0, width, height * 0.72);
+  wallGrad.addColorStop(0, '#fcf8ee');
+  wallGrad.addColorStop(0.55, '#f2e8d4');
+  wallGrad.addColorStop(1, '#dce3ec');
+  ctx.fillStyle = wallGrad;
+  ctx.fillRect(0, 0, width, height * 0.72);
+
+  const tableGrad = ctx.createLinearGradient(0, height * 0.68, width, height);
+  tableGrad.addColorStop(0, '#e9dfc9');
+  tableGrad.addColorStop(0.5, '#d5cab4');
+  tableGrad.addColorStop(1, '#b8b2a9');
+  ctx.fillStyle = tableGrad;
+  ctx.fillRect(0, height * 0.68, width, height * 0.32);
+
+  const cx = width * 0.45;
+  const baseY = height * 0.76;
+
+  // Connected cool violet-blue cast shadow extending to the right (light from upper-left)
+  const castGrad = ctx.createRadialGradient(
+    cx + width * 0.14,
+    baseY + height * 0.02,
+    width * 0.04,
+    cx + width * 0.18,
+    baseY + height * 0.03,
+    width * 0.34
+  );
+  castGrad.addColorStop(0, 'rgba(54, 52, 92, 0.78)');
+  castGrad.addColorStop(0.55, 'rgba(79, 86, 128, 0.48)');
+  castGrad.addColorStop(1, 'rgba(79, 86, 128, 0)');
+  ctx.fillStyle = castGrad;
+  ctx.beginPath();
+  ctx.ellipse(cx + width * 0.15, baseY + height * 0.02, width * 0.31, height * 0.095, 0.08, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Pear silhouette path
+  const drawPearPath = () => {
+    ctx.beginPath();
+    ctx.moveTo(cx, height * 0.21);
+    ctx.bezierCurveTo(
+      cx + width * 0.09,
+      height * 0.21,
+      cx + width * 0.11,
+      height * 0.37,
+      cx + width * 0.18,
+      height * 0.48
+    );
+    ctx.bezierCurveTo(
+      cx + width * 0.25,
+      height * 0.60,
+      cx + width * 0.22,
+      height * 0.79,
+      cx + width * 0.01,
+      height * 0.79
+    );
+    ctx.bezierCurveTo(
+      cx - width * 0.21,
+      height * 0.79,
+      cx - width * 0.24,
+      height * 0.60,
+      cx - width * 0.16,
+      height * 0.47
+    );
+    ctx.bezierCurveTo(
+      cx - width * 0.09,
+      height * 0.36,
+      cx - width * 0.08,
+      height * 0.21,
+      cx,
+      height * 0.21
+    );
+    ctx.closePath();
+  };
+
+  ctx.save();
+  drawPearPath();
+  ctx.clip();
+
+  // Sunlit yellow-green base wash
+  const bodyGrad = ctx.createRadialGradient(
+    cx - width * 0.09,
+    height * 0.46,
+    width * 0.02,
+    cx + width * 0.04,
+    height * 0.56,
+    width * 0.32
+  );
+  bodyGrad.addColorStop(0, '#fff9d6');
+  bodyGrad.addColorStop(0.24, '#e6dc52');
+  bodyGrad.addColorStop(0.58, '#9ab53b');
+  bodyGrad.addColorStop(0.84, '#4e632b');
+  bodyGrad.addColorStop(1, '#6f7c4a'); // subtle reflected light on far right rim!
+  ctx.fillStyle = bodyGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Warm rose/sienna blush charged into the sunlit cheek
+  const cheekGrad = ctx.createRadialGradient(
+    cx - width * 0.05,
+    height * 0.61,
+    width * 0.01,
+    cx - width * 0.04,
+    height * 0.61,
+    width * 0.14
+  );
+  cheekGrad.addColorStop(0, 'rgba(208, 78, 42, 0.78)');
+  cheekGrad.addColorStop(0.55, 'rgba(218, 124, 52, 0.42)');
+  cheekGrad.addColorStop(1, 'rgba(218, 124, 52, 0)');
+  ctx.fillStyle = cheekGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Cool violet-indigo core shadow along right curve
+  const coreGrad = ctx.createRadialGradient(
+    cx + width * 0.11,
+    height * 0.60,
+    width * 0.02,
+    cx + width * 0.09,
+    height * 0.59,
+    width * 0.18
+  );
+  coreGrad.addColorStop(0, 'rgba(46, 38, 86, 0.62)');
+  coreGrad.addColorStop(0.65, 'rgba(58, 62, 102, 0.28)');
+  coreGrad.addColorStop(1, 'rgba(58, 62, 102, 0)');
+  ctx.fillStyle = coreGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  // Crisp reserved paper highlight on upper-left shoulder
+  ctx.fillStyle = '#fffef8';
+  ctx.beginPath();
+  ctx.ellipse(cx - width * 0.075, height * 0.49, width * 0.032, height * 0.055, -0.35, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.restore();
+
+  // Dark woody stem (Cream/Butter Burnt Sienna + Ultramarine accent)
+  ctx.strokeStyle = '#3b2618';
+  ctx.lineWidth = Math.max(3, width * 0.014);
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(cx, height * 0.22);
+  ctx.quadraticCurveTo(cx + width * 0.015, height * 0.14, cx + width * 0.045, height * 0.11);
+  ctx.stroke();
+};
