@@ -13,10 +13,11 @@
  */
 import { hexToRgb } from './colorMath';
 import { mixRgbSubtractiveFast } from './pastelMixing';
-import { ALL_WATERCOLOR_PIGMENTS_BY_ID } from './watercolorCatalog';
+import { ALL_WATERCOLOR_PIGMENTS_BY_ID, type WatercolorPigmentDef } from './watercolorCatalog';
 import { glazeRgbOverSurfaceFast, resolvePigmentConsistencyRgb } from './watercolorMixing';
 import {
   compositeWatercolorRect,
+  getAllPigmentsForParams,
   getConsistencySpec,
   type PaintConsistency,
   type WatercolorBrushProfile,
@@ -42,6 +43,8 @@ export interface WatercolorTouchUpOp {
   pigmentId?: string;
   secondaryPigmentId?: string;
   secondaryRatio?: number;
+  tertiaryPigmentId?: string;
+  tertiaryRatio?: number;
   consistency: PaintConsistency;
   brushProfile: WatercolorBrushProfile;
   brushRadiusPx: number;
@@ -329,35 +332,234 @@ interface ResolvedBrushPigment {
   opacityFactor: number;
 }
 
-function resolveBrushPigment(op: WatercolorTouchUpOp): ResolvedBrushPigment {
-  const p1 = op.pigmentId ? ALL_WATERCOLOR_PIGMENTS_BY_ID.get(op.pigmentId) : undefined;
+function findBrushPigmentDef(
+  id: string | undefined,
+  paletteMap: Map<string, WatercolorPigmentDef>
+): WatercolorPigmentDef | undefined {
+  if (!id) return undefined;
+  return paletteMap.get(id) ?? ALL_WATERCOLOR_PIGMENTS_BY_ID.get(id);
+}
+
+function resolveBrushPigment(
+  op: WatercolorTouchUpOp,
+  paletteMap: Map<string, WatercolorPigmentDef>
+): ResolvedBrushPigment {
+  const p1 = findBrushPigmentDef(op.pigmentId, paletteMap);
   if (!p1) {
     return { r: 28, g: 58, b: 145, staining: 0.35, granulation: 0.7, opacityFactor: 0.26 };
   }
   const [r1, g1, b1] = resolvePigmentConsistencyRgb(p1, op.consistency);
-  const p2 = op.secondaryPigmentId ? ALL_WATERCOLOR_PIGMENTS_BY_ID.get(op.secondaryPigmentId) : undefined;
+  const p2 = findBrushPigmentDef(op.secondaryPigmentId, paletteMap);
   const secRatio = clamp(op.secondaryRatio ?? 0, 0, 1);
 
-  if (!p2 || secRatio <= 0.02 || p2.id === p1.id) {
-    return {
-      r: r1,
-      g: g1,
-      b: b1,
-      staining: p1.staining,
-      granulation: p1.granulation,
-      opacityFactor: p1.opacityFactor,
-    };
+  let r = r1;
+  let g = g1;
+  let b = b1;
+  let staining = p1.staining;
+  let granulation = p1.granulation;
+  let opacityFactor = p1.opacityFactor;
+
+  if (p2 && secRatio > 0.02 && p2.id !== p1.id) {
+    const [r2, g2, b2] = resolvePigmentConsistencyRgb(p2, op.consistency);
+    const [mr, mg, mb] = mixRgbSubtractiveFast(r1, g1, b1, r2, g2, b2, secRatio, p1.tintStrength, p2.tintStrength);
+    r = mr; g = mg; b = mb;
+    staining = p1.staining * (1 - secRatio) + p2.staining * secRatio;
+    granulation = p1.granulation * (1 - secRatio) + p2.granulation * secRatio;
+    opacityFactor = p1.opacityFactor * (1 - secRatio) + p2.opacityFactor * secRatio;
   }
-  const [r2, g2, b2] = resolvePigmentConsistencyRgb(p2, op.consistency);
-  const [mr, mg, mb] = mixRgbSubtractiveFast(r1, g1, b1, r2, g2, b2, secRatio, p1.tintStrength, p2.tintStrength);
-  return {
-    r: mr,
-    g: mg,
-    b: mb,
-    staining: p1.staining * (1 - secRatio) + p2.staining * secRatio,
-    granulation: p1.granulation * (1 - secRatio) + p2.granulation * secRatio,
-    opacityFactor: p1.opacityFactor * (1 - secRatio) + p2.opacityFactor * secRatio,
-  };
+
+  const p3 = findBrushPigmentDef(op.tertiaryPigmentId, paletteMap);
+  const tertRatio = clamp(op.tertiaryRatio ?? 0, 0, 0.75);
+  if (p3 && tertRatio > 0.02 && p3.id !== p1.id && p3.id !== p2?.id) {
+    const [r3, g3, b3] = resolvePigmentConsistencyRgb(p3, op.consistency);
+    const [mr, mg, mb] = mixRgbSubtractiveFast(r, g, b, r3, g3, b3, tertRatio, 1.0, p3.tintStrength);
+    r = mr; g = mg; b = mb;
+    staining = staining * (1 - tertRatio) + p3.staining * tertRatio;
+    granulation = granulation * (1 - tertRatio) + p3.granulation * tertRatio;
+    opacityFactor = opacityFactor * (1 - tertRatio) + p3.opacityFactor * tertRatio;
+  }
+
+  return { r, g, b, staining, granulation, opacityFactor };
+}
+
+/**
+ * Local valley-seeking capillary advection inside `rect` for realistic wet-in-wet
+ * brush bleeding, board-tilt gravity drift, mineral granulation settling, and
+ * drying cauliflower backrun rings along wet-to-dry boundaries.
+ */
+function applyLocalWatercolorCapillaryFlow(
+  surface: WatercolorWorkingSurface,
+  rect: WatercolorDirtyRect,
+  waterLoad: number,
+  boardTiltDeg: number,
+  granulationBoost: number,
+  iters: number
+): void {
+  const { width, height } = surface;
+  const x0 = clamp(rect.x0, 0, width - 1);
+  const y0 = clamp(rect.y0, 0, height - 1);
+  const x1 = clamp(rect.x1, x0, width - 1);
+  const y1 = clamp(rect.y1, y0, height - 1);
+  const bw = x1 - x0 + 1;
+  const bh = y1 - y0 + 1;
+  const bn = bw * bh;
+  if (bn <= 1 || iters <= 0) return;
+
+  let curD = new Float32Array(bn);
+  let nxtD = new Float32Array(bn);
+  let curW = new Float32Array(bn);
+  let nxtW = new Float32Array(bn);
+  let curR = new Float32Array(bn);
+  let curG = new Float32Array(bn);
+  let curB = new Float32Array(bn);
+  let nxtR = new Float32Array(bn);
+  let nxtG = new Float32Array(bn);
+  let nxtB = new Float32Array(bn);
+
+  for (let ly = 0; ly < bh; ly++) {
+    const gRow = (y0 + ly) * width;
+    const lRow = ly * bw;
+    for (let lx = 0; lx < bw; lx++) {
+      const gp = gRow + x0 + lx;
+      const lp = lRow + lx;
+      const d = surface.washDensity[gp];
+      const gj = gp * 3;
+      curD[lp] = d;
+      curW[lp] = surface.waterMap[gp];
+      curR[lp] = surface.pigmentRgb[gj] * d;
+      curG[lp] = surface.pigmentRgb[gj + 1] * d;
+      curB[lp] = surface.pigmentRgb[gj + 2] * d;
+    }
+  }
+
+  const gravityBias = Math.sin((clamp(boardTiltDeg, 0, 35) * Math.PI) / 180) * 0.45;
+  const flowRate = 0.16 + clamp(waterLoad, 0.1, 1) * 0.24;
+  const valleyGain = 1.8 + clamp(granulationBoost, 0.2, 1.8) * 1.1;
+
+  for (let iter = 0; iter < iters; iter++) {
+    nxtD.fill(0);
+    nxtW.fill(0);
+    nxtR.fill(0);
+    nxtG.fill(0);
+    nxtB.fill(0);
+
+    for (let ly = 0; ly < bh; ly++) {
+      const gRow = (y0 + ly) * width;
+      const lRow = ly * bw;
+      for (let lx = 0; lx < bw; lx++) {
+        const lp = lRow + lx;
+        const gp = gRow + x0 + lx;
+        const w = curW[lp];
+        const d = curD[lp];
+        if (w <= 0.015 || surface.maskingMap[gp] > 0.85) {
+          nxtD[lp] += d;
+          nxtW[lp] += w;
+          nxtR[lp] += curR[lp];
+          nxtG[lp] += curG[lp];
+          nxtB[lp] += curB[lp];
+          continue;
+        }
+
+        const ph = surface.paperHeight[gp];
+        // Staining pigments lock into fibers and advect less freely than granulating/non-staining ones
+        const mobility = 1 - clamp(surface.stainMap[gp], 0, 0.92) * 0.55;
+        let wL = 0, wR = 0, wU = 0, wD = 0;
+
+        if (lx > 0 && surface.maskingMap[gp - 1] < 0.85) {
+          const dh = ph - surface.paperHeight[gp - 1];
+          wL = (curW[lp - 1] > 0.015 ? 1 : 0.34) * Math.max(0.05, 0.25 + dh * valleyGain);
+        }
+        if (lx + 1 < bw && surface.maskingMap[gp + 1] < 0.85) {
+          const dh = ph - surface.paperHeight[gp + 1];
+          wR = (curW[lp + 1] > 0.015 ? 1 : 0.34) * Math.max(0.05, 0.25 + dh * valleyGain);
+        }
+        if (ly > 0 && surface.maskingMap[gp - width] < 0.85) {
+          const dh = ph - surface.paperHeight[gp - width];
+          wU = (curW[lp - bw] > 0.015 ? 1 : 0.34) * Math.max(0.03, 0.25 + dh * valleyGain - gravityBias);
+        }
+        if (ly + 1 < bh && surface.maskingMap[gp + width] < 0.85) {
+          const dh = ph - surface.paperHeight[gp + width];
+          wD = (curW[lp + bw] > 0.015 ? 1 : 0.34) * Math.max(0.05, 0.25 + dh * valleyGain + gravityBias);
+        }
+
+        const sumW = wL + wR + wU + wD;
+        if (sumW <= 1e-6) {
+          nxtD[lp] += d; nxtW[lp] += w; nxtR[lp] += curR[lp]; nxtG[lp] += curG[lp]; nxtB[lp] += curB[lp];
+          continue;
+        }
+
+        const outFrac = clamp(flowRate * (0.45 + 0.55 * w) * mobility * (0.65 + 0.35 * ph), 0, 0.52);
+        const keep = 1 - outFrac;
+        nxtD[lp] += d * keep;
+        nxtW[lp] += w * (1 - outFrac * 0.55);
+        nxtR[lp] += curR[lp] * keep;
+        nxtG[lp] += curG[lp] * keep;
+        nxtB[lp] += curB[lp] * keep;
+
+        const invSum = 1 / sumW;
+        const mScale = outFrac * invSum;
+        const wScale = w * outFrac * 0.55 * invSum;
+
+        if (wL > 0) {
+          const nb = lp - 1;
+          const f = wL * mScale;
+          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtW[nb] += wL * wScale;
+        }
+        if (wR > 0) {
+          const nb = lp + 1;
+          const f = wR * mScale;
+          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtW[nb] += wR * wScale;
+        }
+        if (wU > 0) {
+          const nb = lp - bw;
+          const f = wU * mScale;
+          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtW[nb] += wU * wScale;
+        }
+        if (wD > 0) {
+          const nb = lp + bw;
+          const f = wD * mScale;
+          nxtD[nb] += d * f; nxtR[nb] += curR[lp] * f; nxtG[nb] += curG[lp] * f; nxtB[nb] += curB[lp] * f;
+          nxtW[nb] += wD * wScale;
+        }
+      }
+    }
+
+    const tD = curD; curD = nxtD; nxtD = tD;
+    const tW = curW; curW = nxtW; nxtW = tW;
+    const tR = curR; curR = nxtR; nxtR = tR;
+    const tG = curG; curG = nxtG; nxtG = tG;
+    const tB = curB; curB = nxtB; nxtB = tB;
+  }
+
+  // Write advected pigment & moisture back, plus subtle capillary edge backrun ring
+  for (let ly = 0; ly < bh; ly++) {
+    const gRow = (y0 + ly) * width;
+    const lRow = ly * bw;
+    for (let lx = 0; lx < bw; lx++) {
+      const gp = gRow + x0 + lx;
+      const lp = lRow + lx;
+      const d = clamp(curD[lp], 0, 1.8);
+      const w = clamp(curW[lp], 0, 1);
+      surface.washDensity[gp] = d;
+      surface.waterMap[gp] = w;
+      if (d > 1e-4) {
+        const gj = gp * 3;
+        surface.pigmentRgb[gj] = clamp(Math.round(curR[lp] / d), 0, 255);
+        surface.pigmentRgb[gj + 1] = clamp(Math.round(curG[lp] / d), 0, 255);
+        surface.pigmentRgb[gj + 2] = clamp(Math.round(curB[lp] / d), 0, 255);
+      }
+      if (w > 0.08 && d > 0.04 && lx > 0 && lx + 1 < bw && ly > 0 && ly + 1 < bh) {
+        const minNb = Math.min(curW[lp - 1], curW[lp + 1], curW[lp - bw], curW[lp + bw]);
+        const drop = Math.max(0, w - minNb);
+        if (drop > 0.08) {
+          surface.backrunMap[gp] = Math.max(surface.backrunMap[gp], clamp(drop * 1.45 * waterLoad, 0, 0.85));
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -369,7 +571,19 @@ export function applyWatercolorTouchSegment(
   p0: WatercolorTouchPoint,
   p1: WatercolorTouchPoint,
   op: WatercolorTouchUpOp,
-  params: Pick<WatercolorParams, 'paperHex' | 'paperFiber' | 'paperFinish' | 'dryingShift' | 'granulationBoost'>,
+  params: Pick<
+    WatercolorParams,
+    | 'paperHex'
+    | 'paperFiber'
+    | 'paperFinish'
+    | 'dryingShift'
+    | 'granulationBoost'
+    | 'boardTiltDeg'
+    | 'waterLoad'
+    | 'paletteMode'
+    | 'customPigments'
+    | 'calibratedPalette'
+  >,
   cow?: WatercolorCowSnapshot
 ): WatercolorDirtyRect {
   const { width, height } = surface;
@@ -381,7 +595,10 @@ export function applyWatercolorTouchSegment(
         ? rawRad * 1.35
         : rawRad;
 
-  const pad = Math.ceil(rad) + 3;
+  const isCapillaryTool =
+    (op.tool === 'wash' && op.brushProfile !== 'dry-brush') || op.tool === 'water';
+  const flowPad = isCapillaryTool ? 5 : 2;
+  const pad = Math.ceil(rad) + flowPad;
   const dirty: WatercolorDirtyRect = {
     x0: clamp(Math.floor(Math.min(p0.x, p1.x) - pad), 0, width - 1),
     y0: clamp(Math.floor(Math.min(p0.y, p1.y) - pad), 0, height - 1),
@@ -401,7 +618,8 @@ export function applyWatercolorTouchSegment(
   const strength = clamp(op.strength, 0.08, 1.0);
   const consSpec = getConsistencySpec(op.consistency);
   const cottonLiftMult = params.paperFiber === 'cotton-100' ? 1.0 : 0.48;
-  const pigment = op.tool === 'wash' ? resolveBrushPigment(op) : null;
+  const paletteMap = new Map(getAllPigmentsForParams(params).map((p) => [p.id, p]));
+  const pigment = op.tool === 'wash' ? resolveBrushPigment(op, paletteMap) : null;
 
   for (let s = 0; s <= steps; s++) {
     const t = steps === 0 ? 1 : s / steps;
@@ -527,6 +745,19 @@ export function applyWatercolorTouchSegment(
         }
       }
     }
+  }
+
+  // Physical capillary advection on wet Wash / Water strokes so pigment bleeds into valleys & blooms
+  if (isCapillaryTool) {
+    const wetIters = op.tool === 'water' ? 5 : op.consistency === 'tea' || op.consistency === 'coffee' ? 4 : 2;
+    applyLocalWatercolorCapillaryFlow(
+      surface,
+      dirty,
+      clamp(params.waterLoad * (consSpec.waterPct / 100) + (op.tool === 'water' ? 0.35 : 0.15), 0.15, 1),
+      params.boardTiltDeg,
+      params.granulationBoost,
+      wetIters
+    );
   }
 
   compositeWatercolorRect(surface, params.paperHex, params.dryingShift, dirty);

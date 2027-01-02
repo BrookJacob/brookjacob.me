@@ -103,4 +103,48 @@ describe('watercolorTouchUp', () => {
     restoreWatercolorPatch(surface, afterPatch, DEFAULT_WATERCOLOR_PARAMS.paperHex, DEFAULT_WATERCOLOR_PARAMS.dryingShift);
     expect(surface.compositeRgba).toEqual(snapshotAfter);
   });
+
+  it('capillary fluid advection bleeds wet wash beyond the rigid brush radius and creates soft edge backruns', () => {
+    const base = generateWatercolor(makeFlatMidImage(), 64, 64, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      underpaintingType: 'none',
+    });
+    const surface = cloneWatercolorWorkingSurface(base);
+    surface.washDensity.fill(0);
+    surface.waterMap.fill(0);
+    surface.backrunMap.fill(0);
+
+    const op: WatercolorTouchUpOp = {
+      id: 'capillary-bleed',
+      tool: 'wash',
+      pigmentId: 'ultramarine',
+      secondaryPigmentId: 'new-gamboge',
+      secondaryRatio: 0.4,
+      tertiaryPigmentId: 'burnt-sienna',
+      tertiaryRatio: 0.15,
+      consistency: 'tea',
+      brushProfile: 'round-12',
+      brushRadiusPx: 6,
+      strength: 0.9,
+      points: [{ x: 32, y: 32 }],
+    };
+
+    applyWatercolorTouchSegment(
+      surface,
+      { x: 32, y: 32 },
+      { x: 32, y: 32 },
+      op,
+      { ...DEFAULT_WATERCOLOR_PARAMS, boardTiltDeg: 25, waterLoad: 0.95 }
+    );
+
+    // Capillary flow + gravity should advect wash density strictly outside the r=6px brush footprint
+    // (brush loop skips rNorm >= 1, so y=38 and y=26 receive 0 direct brush deposit)
+    const bottomBleed = surface.washDensity[38 * 64 + 32];
+    const topBleed = surface.washDensity[26 * 64 + 32];
+    expect(bottomBleed).toBeGreaterThan(0.0005);
+    // Board tilt (25°) should bias capillary bleed downward more than upward
+    expect(bottomBleed).toBeGreaterThan(topBleed);
+  });
 });

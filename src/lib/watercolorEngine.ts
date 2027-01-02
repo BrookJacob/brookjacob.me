@@ -302,19 +302,60 @@ export function generateWatercolor(
   const cache = options.cache;
   const activePigments = getActivePigmentsForParams(params);
   const { r: pr, g: pg, b: pb } = hexToRgb(params.paperHex);
+  const detailLevel = clamp(params.detailLevel ?? 0.55, 0, 1);
+  const simplification = 1 - detailLevel;
 
-  // 1. Luminance, edges & paper heightmap (cached across parameter tweaks)
+  // 1. Detail-aware source pre-filtering (low detail dissolves micro-clutter into broad painterly washes)
+  let workSourceRgba = sourceRgba;
+  const simplifyRad =
+    simplification > 0.08
+      ? Math.max(1, Math.round(Math.min(width, height) * (simplification * simplification) * 0.022))
+      : 0;
+
+  if (simplifyRad > 0) {
+    const chR = new Float32Array(n);
+    const chG = new Float32Array(n);
+    const chB = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      chR[i] = sourceRgba[o];
+      chG[i] = sourceRgba[o + 1];
+      chB[i] = sourceRgba[o + 2];
+    }
+    // Two-pass separable box blur approximates smooth Gaussian wash massing
+    const bR = boxBlurFloat(boxBlurFloat(chR, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
+    const bG = boxBlurFloat(boxBlurFloat(chG, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
+    const bB = boxBlurFloat(boxBlurFloat(chB, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
+
+    // Preserve strong structural silhouettes while simplifying flat interior noise
+    const filtered = new Uint8ClampedArray(n * 4);
+    const edgePreserve = 0.25 + detailLevel * 0.55;
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      const diff =
+        (Math.abs(chR[i] - bR[i]) + Math.abs(chG[i] - bG[i]) + Math.abs(chB[i] - bB[i])) / 765;
+      const keepOrig = clamp(diff * edgePreserve * 2.4, 0, detailLevel * 0.75);
+      filtered[o] = clamp(Math.round(bR[i] * (1 - keepOrig) + chR[i] * keepOrig), 0, 255);
+      filtered[o + 1] = clamp(Math.round(bG[i] * (1 - keepOrig) + chG[i] * keepOrig), 0, 255);
+      filtered[o + 2] = clamp(Math.round(bB[i] * (1 - keepOrig) + chB[i] * keepOrig), 0, 255);
+      filtered[o + 3] = 255;
+    }
+    workSourceRgba = filtered;
+  }
+
+  // Luminance, edges & paper heightmap (cached across parameter tweaks)
+  const detailImageKey = options.imageKey ? `${options.imageKey}|d:${Math.round(detailLevel * 100)}` : undefined;
   let lum: Float32Array;
   let edgeStrength: Float32Array;
-  if (cache && options.imageKey && cache.imageKey === options.imageKey && cache.lum && cache.edgeStrength) {
+  if (cache && detailImageKey && cache.imageKey === detailImageKey && cache.lum && cache.edgeStrength) {
     lum = cache.lum;
     edgeStrength = cache.edgeStrength;
   } else {
-    const computed = computeLuminanceAndEdges(sourceRgba, width, height);
+    const computed = computeLuminanceAndEdges(workSourceRgba, width, height);
     lum = computed.lum;
     edgeStrength = computed.edgeStrength;
-    if (cache && options.imageKey) {
-      cache.imageKey = options.imageKey;
+    if (cache && detailImageKey) {
+      cache.imageKey = detailImageKey;
       cache.lum = lum;
       cache.edgeStrength = edgeStrength;
     }
@@ -356,7 +397,8 @@ export function generateWatercolor(
         rawMask[i] = clamp((lum[i] - thr) / Math.max(0.03, 1 - thr) * 1.4, 0, 1);
       }
     }
-    const cleanMask = boxBlurFloat(rawMask, width, height, 1);
+    const maskBlurRad = Math.max(1, Math.round(1 + simplification * 3));
+    const cleanMask = boxBlurFloat(rawMask, width, height, maskBlurRad);
     for (let i = 0; i < n; i++) {
       maskingMap[i] = cleanMask[i] > 0.35 ? clamp((cleanMask[i] - 0.35) * 2.2, 0, 1) : 0;
     }
@@ -499,9 +541,9 @@ export function generateWatercolor(
         dens = clamp(underStrength * 0.48 * (0.9 + (1 - ph) * 0.2), 0.08, 0.42);
       } else if (params.underpaintingType === 'complementary') {
         // Subtle opposite hue beneath key areas so flecks make top color vibrate (Section 6 Type 4)
-        const sr = sourceRgba[o];
-        const sg = sourceRgba[o + 1];
-        const sb = sourceRgba[o + 2];
+        const sr = workSourceRgba[o];
+        const sg = workSourceRgba[o + 1];
+        const sb = workSourceRgba[o + 2];
         const greenness = sg - Math.max(sr, sb);
         const redness = sr - Math.max(sg, sb);
         if (greenness > 8) {
@@ -627,7 +669,7 @@ export function generateWatercolor(
   for (let i = 0; i < n; i++) {
     if (maskingMap[i] > 0.85) continue;
     const o = i * 4;
-    const key = ((sourceRgba[o] >> 4) << 8) | ((sourceRgba[o + 1] >> 4) << 4) | (sourceRgba[o + 2] >> 4);
+    const key = ((workSourceRgba[o] >> 4) << 8) | ((workSourceRgba[o + 1] >> 4) << 4) | (workSourceRgba[o + 2] >> 4);
     const cIdx = rgbLut[key];
     pixelMixIdx[i] = cIdx;
     mixCounts[cIdx]++;
@@ -641,8 +683,9 @@ export function generateWatercolor(
     1,
     Math.round(
       Math.min(width, height) *
-        (0.004 + wetSpec.spreadFactor * params.waterLoad * 0.016) *
-        (0.45 + params.edgeSoftness * 0.75)
+        (0.003 + wetSpec.spreadFactor * params.waterLoad * 0.015 + simplification * 0.012) *
+        (0.45 + params.edgeSoftness * 0.75) *
+        (1.25 - detailLevel * 0.55)
     )
   );
   const srcR = new Float32Array(n);
@@ -717,7 +760,12 @@ export function generateWatercolor(
         if (m >= 0.98) continue;
 
         // Blend sharp wet-on-dry shape at focal edges with soft wet-on-wet shape elsewhere (Section 5)
-        const focalCrisp = clamp(edgeStrength[p] * (1.25 - params.edgeSoftness * 0.7) + (1 - params.edgeSoftness) * 0.35, 0, 1);
+        const focalCrisp = clamp(
+          edgeStrength[p] * (0.95 + detailLevel * 0.65 - params.edgeSoftness * 0.65) +
+            (1 - params.edgeSoftness) * (0.2 + detailLevel * 0.35),
+          0,
+          1
+        );
         const maskVal =
           passMaskScratch[p] * focalCrisp + diffusedMask[tiltRow + x] * (1 - focalCrisp);
 

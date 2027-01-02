@@ -103,4 +103,48 @@ describe('watercolorEngine', () => {
     expect(res.preflight.warnings.some((w) => w.includes('texture tricks active'))).toBe(true);
     expect(res.preflight.warnings.some((w) => w.includes('Streaky wash risk'))).toBe(true);
   });
+
+  it('detailLevel controls wash simplification (low detail smooths high-frequency texture more than fine detail)', () => {
+    // High-frequency checkerboard noise image
+    const w = 64;
+    const h = 48;
+    const noisy = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        const hi = ((x + y) & 1) === 0;
+        noisy[o] = hi ? 210 : 45;
+        noisy[o + 1] = hi ? 180 : 60;
+        noisy[o + 2] = hi ? 70 : 155;
+        noisy[o + 3] = 255;
+      }
+    }
+
+    const loose = generateWatercolor(noisy, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      detailLevel: 0.05,
+    });
+    const fine = generateWatercolor(noisy, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      detailLevel: 0.98,
+    });
+
+    const meanAdjDiff = (rgba: Uint8ClampedArray) => {
+      let sum = 0;
+      let cnt = 0;
+      for (let y = 4; y < h - 4; y++) {
+        for (let x = 4; x < w - 5; x++) {
+          const a = (y * w + x) * 4;
+          const b = a + 4;
+          sum += Math.abs(rgba[a] - rgba[b]) + Math.abs(rgba[a + 1] - rgba[b + 1]) + Math.abs(rgba[a + 2] - rgba[b + 2]);
+          cnt++;
+        }
+      }
+      return sum / cnt;
+    };
+
+    expect(meanAdjDiff(loose.compositeRgba)).toBeLessThan(meanAdjDiff(fine.compositeRgba));
+  });
 });

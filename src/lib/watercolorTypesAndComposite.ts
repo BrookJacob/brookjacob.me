@@ -10,7 +10,7 @@
  *   - Wet-to-Dry drying shift preview & 3-Value Thumbnail view
  *   - Common Problems preflight & 7-step studio workflow notes
  */
-import { hexToRgb } from './colorMath';
+import { hexToRgb, rgbToLab } from './colorMath';
 import {
   getPaletteForMode,
   type PigmentStainingClass,
@@ -19,6 +19,17 @@ import {
   type WatercolorPaletteMode,
   type WatercolorPigmentDef,
 } from './watercolorCatalog';
+
+/** Scanned/measured calibration override for a single watercolor pigment on user's paper. */
+export interface CalibratedWatercolorSwatch {
+  id: string;
+  masstoneHex: string;
+  masstoneRgb: readonly [number, number, number];
+  undertoneHex: string;
+  undertoneRgb: readonly [number, number, number];
+  /** Measured fiber staining (0 = lifts completely clean, 1 = stains heavily) from the Lifted test stripe. */
+  measuredStaining?: number;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -312,6 +323,8 @@ export interface WatercolorParams {
   tapeBorderPct: number;
   /** Edge softness balance (0 = hard wet-on-dry everywhere, 1 = soft atmospheric edges with focal sharpness). */
   edgeSoftness: number;
+  /** Detail & wash simplification level (0 = loose impressionistic washes, 0.55 = balanced painterly, 1 = fine botanical detail). */
+  detailLevel: number;
   /** Wet-in-wet second-color charging strength inside shapes (0..1). */
   chargingAmount: number;
   /** Dry-brush peak-skimming texture on dark/accent passages (0..1). */
@@ -324,6 +337,10 @@ export interface WatercolorParams {
   whiteGouacheHighlights: number;
   /** Texture tricks (Section 9 — preflight nudges when >2 are active). */
   textures: WatercolorTextureTricks;
+  /** Optional user-defined custom tubes/pans appended to the active palette. */
+  customPigments?: WatercolorPigmentDef[];
+  /** Optional active scanned swatch calibration profile keyed by pigment id. */
+  calibratedPalette?: Record<string, CalibratedWatercolorSwatch>;
   /** Physical painting width in inches (4..24; postcard ~6 in for Crash Course studies). */
   paintingWidthIn: number;
   /** Deterministic seed for paper grain, granulation, blooms, and texture tricks. */
@@ -351,6 +368,7 @@ export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
   waxResistAmount: 0,
   tapeBorderPct: 2,
   edgeSoftness: 0.52,
+  detailLevel: 0.55,
   chargingAmount: 0.42,
   dryBrushAmount: 0.25,
   granulationBoost: 1.0,
@@ -363,6 +381,7 @@ export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
     spatter: 0,
     deliberateBlooms: 0,
   },
+  customPigments: [],
   paintingWidthIn: 9,
   seed: 108,
 };
@@ -715,13 +734,53 @@ export function compositeWatercolorRect(
   }
 }
 
-export function getActivePigmentsForParams(
-  params: Pick<WatercolorParams, 'paletteMode' | 'disabledPigmentIds'>
+export function getAllPigmentsForParams(
+  params: Pick<WatercolorParams, 'paletteMode' | 'customPigments' | 'calibratedPalette'>
 ): WatercolorPigmentDef[] {
   const base = getPaletteForMode(params.paletteMode);
+  const combined = [...base, ...(params.customPigments ?? [])];
+  const cal = params.calibratedPalette;
+  if (!cal) return combined;
+
+  return combined.map((p) => {
+    const entry = cal[p.id];
+    if (!entry) return p;
+    const [mr, mg, mb] = entry.masstoneRgb;
+    const [ur, ug, ub] = entry.undertoneRgb;
+    const nextStaining =
+      typeof entry.measuredStaining === 'number' && Number.isFinite(entry.measuredStaining)
+        ? clamp(entry.measuredStaining, 0.05, 0.98)
+        : p.staining;
+    const stainingClass: PigmentStainingClass =
+      nextStaining >= 0.8
+        ? 'heavy-staining'
+        : nextStaining >= 0.55
+          ? 'staining'
+          : nextStaining >= 0.25
+            ? 'low-staining'
+            : 'non-staining';
+    return {
+      ...p,
+      masstoneHex: entry.masstoneHex,
+      undertoneHex: entry.undertoneHex,
+      r: mr,
+      g: mg,
+      b: mb,
+      undertoneRgb: [ur, ug, ub] as const,
+      lab: rgbToLab(mr, mg, mb),
+      staining: nextStaining,
+      stainingClass,
+    };
+  });
+}
+
+export function getActivePigmentsForParams(
+  params: Pick<WatercolorParams, 'paletteMode' | 'disabledPigmentIds' | 'customPigments' | 'calibratedPalette'>
+): WatercolorPigmentDef[] {
+  const all = getAllPigmentsForParams(params);
   const disabled = new Set(params.disabledPigmentIds);
-  const active = base.filter((p) => !disabled.has(p.id));
-  return active.length >= 2 ? active : [...base.slice(0, Math.min(4, base.length))];
+  const active = all.filter((p) => !disabled.has(p.id));
+  return active.length >= 2 ? active : [...all.slice(0, Math.min(4, all.length))];
 }
 
 /**
