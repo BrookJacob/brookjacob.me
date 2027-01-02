@@ -51,12 +51,62 @@ export type WatercolorUnderpaintingType =
 
 export type WatercolorBrushProfile = 'round-12' | 'flat-mop' | 'rigger' | 'dry-brush';
 
+export type WatercolorStyleMode =
+  | 'layered-glaze'
+  | 'loose-alla-prima'
+  | 'line-and-wash'
+  | 'botanical-crisp';
+
+export interface WatercolorStyleOption {
+  id: WatercolorStyleMode;
+  label: string;
+  shortLabel: string;
+  badge: string;
+  description: string;
+}
+
+export const WATERCOLOR_STYLE_OPTIONS: ReadonlyArray<WatercolorStyleOption> = [
+  {
+    id: 'layered-glaze',
+    label: 'Layered Glaze Shapes',
+    shortLabel: 'Glaze Shapes',
+    badge: 'Classic',
+    description:
+      'Organic segmented wash shapes painted light-to-dark with clean overlapping transparent glazes and coffee-ring edges.',
+  },
+  {
+    id: 'loose-alla-prima',
+    label: 'Loose Alla Prima',
+    shortLabel: 'Alla Prima',
+    badge: 'Expressive',
+    description:
+      'Bold wet-on-wet mop sweeps, generous shape overlap, active color charging, and soft atmospheric edges.',
+  },
+  {
+    id: 'line-and-wash',
+    label: 'Line & Wash (Ink + Watercolor)',
+    shortLabel: 'Line & Wash',
+    badge: 'Urban Sketch',
+    description:
+      'Waterproof fountain-pen contour and crease ink lines paired with loose, slightly offset transparent watercolor washes.',
+  },
+  {
+    id: 'botanical-crisp',
+    label: 'Botanical Crisp',
+    shortLabel: 'Botanical',
+    badge: 'Precision',
+    description:
+      'Tight wet-on-dry shape locking, smooth wet transitions, delicate highlights, and crisp focal contrast.',
+  },
+];
+
 export type WatercolorViewMode =
   | 'composite'
   | 'wet-preview'
   | 'three-value'
   | 'masking-whites'
   | 'underpainting'
+  | 'wash-shapes'
   | 'paper-wetness'
   | 'granulation-stain'
   | 'glaze-count'
@@ -289,6 +339,16 @@ export interface WatercolorTextureTricks {
 }
 
 export interface WatercolorParams {
+  /** Painterly watercolor synthesis style (Layered Glaze, Loose Alla Prima, Line & Wash, Botanical Crisp). */
+  styleMode: WatercolorStyleMode;
+  /** Physical brush & wash-shape scale multiplier (0.4..2.0; higher = bolder mop washes). */
+  brushScale: number;
+  /** Organic watercolor overlap / bleed across shape borders (0..1). */
+  washOverlap: number;
+  /** Line & Wash waterproof fountain-pen contour & shadow-hatch strength (0..1). */
+  inkLineStrength: number;
+  /** Line & Wash waterproof ink hex color (e.g. archival charcoal/sepia/indigo). */
+  inkLineColor: string;
   paletteMode: WatercolorPaletteMode;
   disabledPigmentIds: string[];
   paperFinish: WatercolorPaperFinish;
@@ -348,6 +408,11 @@ export interface WatercolorParams {
 }
 
 export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
+  styleMode: 'layered-glaze',
+  brushScale: 1.0,
+  washOverlap: 0.38,
+  inkLineStrength: 0.72,
+  inkLineColor: '#242126',
   paletteMode: 'starter-8',
   disabledPigmentIds: [],
   paperFinish: 'cold-press',
@@ -456,6 +521,8 @@ export interface WatercolorResult {
   threeValueRgba: Uint8ClampedArray;
   /** Isolated Layer 1 underpainting RGBA over bare paper. */
   underpaintingRgba: Uint8ClampedArray;
+  /** Segmented organic wash-shape diagnostic RGBA preview. */
+  washShapesRgba: Uint8ClampedArray;
   /** Working pigment RGB buffer (dried optical reflectance over paper, length = w*h*3). */
   pigmentRgb: Uint8ClampedArray;
   /** Accumulated optical wash density (0..1.8). */
@@ -507,6 +574,7 @@ export function renderWatercolorViewRgba(
   if (viewMode === 'wet-preview') return result.wetPreviewRgba;
   if (viewMode === 'three-value') return result.threeValueRgba;
   if (viewMode === 'underpainting') return result.underpaintingRgba;
+  if (viewMode === 'wash-shapes') return result.washShapesRgba;
 
   const out = new Uint8ClampedArray(n * 4);
   const { r: pr, g: pg, b: pb } = hexToRgb(paperHex);

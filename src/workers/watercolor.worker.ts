@@ -254,6 +254,7 @@ self.onmessage = (event: MessageEvent<WatercolorWorkerRequest>) => {
       resultToSend.wetPreviewRgba.buffer,
       resultToSend.threeValueRgba.buffer,
       resultToSend.underpaintingRgba.buffer,
+      resultToSend.washShapesRgba.buffer,
       resultToSend.pigmentRgb.buffer,
       resultToSend.washDensity.buffer,
       resultToSend.paperHeight.buffer,

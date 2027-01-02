@@ -1,22 +1,26 @@
 /**
- * Watercolor Studio DSP Synthesis Engine
+ * Watercolor Studio — Painterly Brush-and-Wash & Shallow-Water Fluid DSP Engine
  *
- * Pure TypeScript worker-safe module (zero DOM dependencies) simulating
+ * Pure TypeScript worker-safe module (zero DOM dependencies) emulating true
  * transparent watercolor painting grounded in `docs/Watercolor Crash Course.md`:
- *   - Procedural 300gsm Cold Press, Hot Press & Rough paper heightmaps (100% Cotton vs Cellulose)
- *   - 3-Value Thumbnail analysis & automatic Reserved Whites / Masking Fluid + Wax Resist + Tape
- *   - All 5 Underpainting types (Value, Temperature, Toned Ground, Complementary, Shadows First)
- *   - Ordered Light-to-Dark transparent Kubelka-Munk glazes (Tea -> Coffee -> Milk -> Cream -> Butter)
- *   - Board-tilt gravity pooling, Glossy/Satin/Damp/Dry paper states, granulation settling,
- *     staining underlayer resistance, wet-in-wet charging, dry-brush peaks & texture tricks
- *   - Wet-to-Dry drying shift comparison & Section 12 Common Problems preflight
+ *   1. Structure-tensor contour flow field + edge-preserving simplification (`detailLevel`).
+ *   2. Organic superpixel wash-shape segmentation (`buildWatercolorWashRegions`) turning
+ *      photographs into painted wash silhouettes instead of pixel-level tonal filters.
+ *   3. Four Watercolor Styles:
+ *        - 'layered-glaze'    : Classic overlapping transparent glaze shapes + coffee-ring rims
+ *        - 'loose-alla-prima' : Expressive wet-on-wet mop sweeps, color charging & soft blooms
+ *        - 'line-and-wash'    : Waterproof fountain-pen contours/hatching + offset loose washes
+ *        - 'botanical-crisp'  : Precision wet-on-dry shape locking & smooth glazing gradients
+ *   4. Iterative 8-band Kubelka–Munk Curtis shallow-water fluid advection per pass
+ *      (`watercolorFluidSim.ts`): outward coffee-ring pigment migration, board-tilt gravity
+ *      pooling, mineral granulation valley settling, and subtractive wet-on-wet mixing.
+ *   5. Directional split-bristle dry-brush accents, Section 9 texture tricks, Wet-to-Dry
+ *      drying shift, 3-Value Thumbnail, and Section 12 Common Problems preflight.
  */
-import { hexToRgb, rgbToHex } from './colorMath';
+import { hexToRgb, rgbToHex, rgbToLab } from './colorMath';
 import { boxBlurFloat } from './dspUtils';
-import {
-  classifyPigmentPair,
-  type WatercolorPigmentDef,
-} from './watercolorCatalog';
+import { classifyPigmentPair, type WatercolorPigmentDef } from './watercolorCatalog';
+import { simulateWatercolorFluidPass } from './watercolorFluidSim';
 import {
   buildCandidateWatercolorMixTable,
   glazeRgbOverSurfaceFast,
@@ -40,6 +44,7 @@ import {
   type WatercolorPreflight,
   type WatercolorProgressFrame,
   type WatercolorResult,
+  type WatercolorStyleMode,
 } from './watercolorTypesAndComposite';
 
 function clamp(v: number, min: number, max: number): number {
@@ -99,11 +104,9 @@ function buildPaperHeightTile(
         const coarse = periodicNoise2D(x * 0.0625, y * 0.0625, 31, seed + 7);
         const dimple = periodicNoise2D(x * 0.125, y * 0.125, 63, seed + 19);
         const grit = periodicNoise2D(x * 0.5, y * 0.5, 255, seed + 41);
-        // Deep valleys and bold peaks for heavy granulation and dry-brush catching
         const combined = coarse * 0.48 + dimple * 0.36 + grit * 0.16;
         h = clamp(Math.pow(combined, 1.15) * 1.08 - 0.04, 0, 1);
       } else {
-        // Cold press: classic 300gsm medium organic dimples
         const broad = periodicNoise2D(x * 0.0625, y * 0.0625, 31, seed + 3);
         const mid = periodicNoise2D(x * 0.1875, y * 0.1875, 63, seed + 17);
         const fine = periodicNoise2D(x * 0.5, y * 0.5, 255, seed + 37);
@@ -148,6 +151,8 @@ export interface WatercolorEngineCache {
   imageKey?: string;
   lum?: Float32Array;
   edgeStrength?: Float32Array;
+  flowAngle?: Float32Array;
+  coherence?: Float32Array;
   paperKey?: string;
   paperHeight?: Float32Array;
 }
@@ -159,7 +164,7 @@ export interface GenerateWatercolorOptions {
   onProgress?: (frame: WatercolorProgressFrame) => void;
 }
 
-/** Build a fast 16×16×16 RGB lookup table -> index into `candidates` for O(1) pixel matching. */
+/** Build a fast 16×16×16 RGB lookup table -> index into `candidates` for O(1) pixel/region matching. */
 function buildRgbMixLut(candidates: ReadonlyArray<SolvedPaletteMix>): Uint16Array {
   const lut = new Uint16Array(16 * 16 * 16);
   for (let ri = 0; ri < 16; ri++) {
@@ -177,11 +182,17 @@ function buildRgbMixLut(candidates: ReadonlyArray<SolvedPaletteMix>): Uint16Arra
   return lut;
 }
 
-function computeLuminanceAndEdges(
+/** Compute luminance, Sobel edges, and smoothed structure-tensor contour tangent & coherence. */
+function computeStructureTensorAndEdges(
   rgba: Uint8ClampedArray,
   width: number,
   height: number
-): { lum: Float32Array; edgeStrength: Float32Array } {
+): {
+  lum: Float32Array;
+  edgeStrength: Float32Array;
+  flowAngle: Float32Array;
+  coherence: Float32Array;
+} {
   const n = width * height;
   const lum = new Float32Array(n);
   for (let i = 0; i < n; i++) {
@@ -190,28 +201,252 @@ function computeLuminanceAndEdges(
   }
 
   const edgeStrength = new Float32Array(n);
+  const jxx = new Float32Array(n);
+  const jyy = new Float32Array(n);
+  const jxy = new Float32Array(n);
+
   for (let y = 1; y < height - 1; y++) {
     const row = y * width;
     for (let x = 1; x < width - 1; x++) {
       const p = row + x;
       const gx =
-        -lum[p - width - 1] +
-        lum[p - width + 1] -
-        2 * lum[p - 1] +
-        2 * lum[p + 1] -
-        lum[p + width - 1] +
-        lum[p + width + 1];
+        -lum[p - width - 1] + lum[p - width + 1] -
+        2 * lum[p - 1] + 2 * lum[p + 1] -
+        lum[p + width - 1] + lum[p + width + 1];
       const gy =
-        -lum[p - width - 1] -
-        2 * lum[p - width] -
-        lum[p - width + 1] +
-        lum[p + width - 1] +
-        2 * lum[p + width] +
-        lum[p + width + 1];
+        -lum[p - width - 1] - 2 * lum[p - width] - lum[p - width + 1] +
+        lum[p + width - 1] + 2 * lum[p + width] + lum[p + width + 1];
       edgeStrength[p] = clamp(Math.sqrt(gx * gx + gy * gy) * 1.15, 0, 1);
+      jxx[p] = gx * gx;
+      jyy[p] = gy * gy;
+      jxy[p] = gx * gy;
     }
   }
-  return { lum, edgeStrength };
+
+  const blurR = Math.max(2, Math.round(Math.min(width, height) * 0.008));
+  const sxx = boxBlurFloat(jxx, width, height, blurR);
+  const syy = boxBlurFloat(jyy, width, height, blurR);
+  const sxy = boxBlurFloat(jxy, width, height, blurR);
+
+  const flowAngle = new Float32Array(n);
+  const coherence = new Float32Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const xx = sxx[i];
+    const yy = syy[i];
+    const xy = sxy[i];
+    const diff = xx - yy;
+    const root = Math.sqrt(diff * diff + 4 * xy * xy);
+    const l1 = 0.5 * (xx + yy + root);
+    const l2 = 0.5 * (xx + yy - root);
+    // Contour tangent is perpendicular to gradient eigenvector
+    const gradAng = 0.5 * Math.atan2(2 * xy, diff);
+    let tang = gradAng + Math.PI * 0.5;
+    if (tang < 0) tang += Math.PI;
+    if (tang >= Math.PI) tang -= Math.PI;
+    flowAngle[i] = tang;
+    coherence[i] = l1 + l2 > 1e-6 ? clamp((l1 - l2) / (l1 + l2), 0, 1) : 0;
+  }
+
+  return { lum, edgeStrength, flowAngle, coherence };
+}
+
+interface WashRegion {
+  id: number;
+  cx: number;
+  cy: number;
+  pixelCount: number;
+  meanR: number;
+  meanG: number;
+  meanB: number;
+  meanLum: number;
+  mixIdx: number;
+  /** Subtle deterministic variation in consistency/offset per hand-painted wash shape. */
+  jitterX: number;
+  jitterY: number;
+  densityJitter: number;
+}
+
+/**
+ * Segment the artwork into coherent organic painted wash shapes (fast SLIC-style
+ * superpixels in CIELAB + spatial coordinates) so each glaze pass paints authentic
+ * shapes rather than pixel-thresholded masks.
+ */
+function buildWatercolorWashRegions(
+  rgba: Uint8ClampedArray,
+  lum: Float32Array,
+  width: number,
+  height: number,
+  detailLevel: number,
+  brushScale: number,
+  styleMode: WatercolorStyleMode,
+  rgbLut: Uint16Array,
+  seed: number
+): { regionMap: Uint16Array; regions: WashRegion[]; stepPx: number } {
+  const n = width * height;
+  const styleFactor =
+    styleMode === 'loose-alla-prima'
+      ? 1.45
+      : styleMode === 'line-and-wash'
+        ? 1.28
+        : styleMode === 'botanical-crisp'
+          ? 0.72
+          : 1.0;
+
+  // Target shape size scales smoothly with Wash Detail slider & Brush Scale
+  const targetRegions = clamp(
+    Math.round((42 + detailLevel * detailLevel * 380) / (clamp(brushScale, 0.4, 2.0) * styleFactor)),
+    24,
+    520
+  );
+  const stepPx = Math.max(8, Math.round(Math.sqrt(n / targetRegions)));
+  const cols = Math.max(2, Math.ceil(width / stepPx));
+  const rows = Math.max(2, Math.ceil(height / stepPx));
+
+  // Precompute approximate perceptual Lab-like coords (fast scaled RGB-opponent space)
+  const labL = new Float32Array(n);
+  const labA = new Float32Array(n);
+  const labB = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const o = i * 4;
+    const r = rgba[o];
+    const g = rgba[o + 1];
+    const b = rgba[o + 2];
+    const [L, A, B] = rgbToLab(r, g, b);
+    labL[i] = L;
+    labA[i] = A;
+    labB[i] = B;
+  }
+
+  interface Center {
+    x: number;
+    y: number;
+    L: number;
+    A: number;
+    B: number;
+  }
+
+  const centers: Center[] = [];
+  for (let ry = 0; ry < rows; ry++) {
+    const hexOff = (ry & 1) * stepPx * 0.45;
+    for (let rx = 0; rx < cols; rx++) {
+      const jx = (hash01(rx, ry, seed + 17) - 0.5) * stepPx * 0.35;
+      const jy = (hash01(rx, ry, seed + 53) - 0.5) * stepPx * 0.35;
+      const cx = clamp(Math.round((rx + 0.5) * stepPx + hexOff + jx), 0, width - 1);
+      const cy = clamp(Math.round((ry + 0.5) * stepPx + jy), 0, height - 1);
+      const p = cy * width + cx;
+      centers.push({ x: cx, y: cy, L: labL[p], A: labA[p], B: labB[p] });
+    }
+  }
+
+  const kCount = centers.length;
+  const regionMap = new Uint16Array(n);
+  const distBuf = new Float32Array(n);
+  const compactness = styleMode === 'botanical-crisp' ? 14 : styleMode === 'loose-alla-prima' ? 24 : 18;
+  const spatialWeight = (compactness * compactness) / (stepPx * stepPx);
+  const searchR = Math.ceil(stepPx * 1.35);
+
+  const sumX = new Float64Array(kCount);
+  const sumY = new Float64Array(kCount);
+  const sumL = new Float64Array(kCount);
+  const sumA = new Float64Array(kCount);
+  const sumB = new Float64Array(kCount);
+  const counts = new Uint32Array(kCount);
+
+  for (let iter = 0; iter < 3; iter++) {
+    distBuf.fill(Infinity);
+    for (let cIdx = 0; cIdx < kCount; cIdx++) {
+      const c = centers[cIdx];
+      const x0 = Math.max(0, Math.floor(c.x - searchR));
+      const x1 = Math.min(width - 1, Math.ceil(c.x + searchR));
+      const y0 = Math.max(0, Math.floor(c.y - searchR));
+      const y1 = Math.min(height - 1, Math.ceil(c.y + searchR));
+      for (let y = y0; y <= y1; y++) {
+        const dy = y - c.y;
+        const dy2 = dy * dy;
+        const row = y * width;
+        for (let x = x0; x <= x1; x++) {
+          const p = row + x;
+          const dx = x - c.x;
+          const dL = labL[p] - c.L;
+          const dA = labA[p] - c.A;
+          const dB = labB[p] - c.B;
+          const d = dL * dL + dA * dA + dB * dB + (dx * dx + dy2) * spatialWeight;
+          if (d < distBuf[p]) {
+            distBuf[p] = d;
+            regionMap[p] = cIdx;
+          }
+        }
+      }
+    }
+
+    sumX.fill(0); sumY.fill(0); sumL.fill(0); sumA.fill(0); sumB.fill(0); counts.fill(0);
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        const rId = regionMap[p];
+        counts[rId]++;
+        sumX[rId] += x;
+        sumY[rId] += y;
+        sumL[rId] += labL[p];
+        sumA[rId] += labA[p];
+        sumB[rId] += labB[p];
+      }
+    }
+    for (let cIdx = 0; cIdx < kCount; cIdx++) {
+      const cnt = counts[cIdx];
+      if (cnt > 0) {
+        centers[cIdx].x = sumX[cIdx] / cnt;
+        centers[cIdx].y = sumY[cIdx] / cnt;
+        centers[cIdx].L = sumL[cIdx] / cnt;
+        centers[cIdx].A = sumA[cIdx] / cnt;
+        centers[cIdx].B = sumB[cIdx] / cnt;
+      }
+    }
+  }
+
+  // Gather per-region RGB, luminance & K-M pigment assignment
+  const sumR = new Float64Array(kCount);
+  const sumG = new Float64Array(kCount);
+  const sumBl = new Float64Array(kCount);
+  const sumLum = new Float64Array(kCount);
+  counts.fill(0);
+
+  for (let i = 0; i < n; i++) {
+    const rId = regionMap[i];
+    const o = i * 4;
+    counts[rId]++;
+    sumR[rId] += rgba[o];
+    sumG[rId] += rgba[o + 1];
+    sumBl[rId] += rgba[o + 2];
+    sumLum[rId] += lum[i];
+  }
+
+  const regions: WashRegion[] = new Array(kCount);
+  for (let rId = 0; rId < kCount; rId++) {
+    const cnt = Math.max(1, counts[rId]);
+    const mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
+    const mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
+    const mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
+    const key = ((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4);
+    regions[rId] = {
+      id: rId,
+      cx: centers[rId].x,
+      cy: centers[rId].y,
+      pixelCount: counts[rId],
+      meanR: mr,
+      meanG: mg,
+      meanB: mb,
+      meanLum: sumLum[rId] / cnt,
+      mixIdx: rgbLut[key],
+      jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
+      jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
+      densityJitter: 0.86 + hash01(rId, 37, seed + 163) * 0.28,
+    };
+  }
+
+  return { regionMap, regions, stepPx };
 }
 
 function buildThreeValueThumbnail(
@@ -223,16 +458,9 @@ function buildThreeValueThumbnail(
   const n = width * height;
   const smoothed = boxBlurFloat(lum, width, height, Math.max(1, Math.round(Math.min(width, height) * 0.008)));
   const hist = new Uint32Array(256);
-  for (let i = 0; i < n; i++) {
-    hist[clamp(Math.round(smoothed[i] * 255), 0, 255)]++;
-  }
+  for (let i = 0; i < n; i++) hist[clamp(Math.round(smoothed[i] * 255), 0, 255)]++;
 
-  // Find 10th and 90th percentile luminance to evaluate value spread (Section 12: flat lifeless check)
-  let acc = 0;
-  let p10 = 0;
-  let p90 = 255;
-  let p33 = 85;
-  let p68 = 175;
+  let acc = 0, p10 = 0, p90 = 255, p33 = 85, p68 = 175;
   for (let i = 0; i < 256; i++) {
     acc += hist[i];
     const frac = acc / n;
@@ -252,17 +480,11 @@ function buildThreeValueThumbnail(
     const v = smoothed[i];
     const o = i * 4;
     if (v >= lightCut) {
-      rgba[o] = pr;
-      rgba[o + 1] = pg;
-      rgba[o + 2] = pb;
+      rgba[o] = pr; rgba[o + 1] = pg; rgba[o + 2] = pb;
     } else if (v >= darkCut) {
-      rgba[o] = 140;
-      rgba[o + 1] = 146;
-      rgba[o + 2] = 158;
+      rgba[o] = 140; rgba[o + 1] = 146; rgba[o + 2] = 158;
     } else {
-      rgba[o] = 36;
-      rgba[o + 1] = 43;
-      rgba[o + 2] = 56;
+      rgba[o] = 36; rgba[o + 1] = 43; rgba[o + 2] = 56;
     }
     rgba[o + 3] = 255;
   }
@@ -289,7 +511,7 @@ const PASS_CONSISTENCY_LADDER: ReadonlyArray<PaintConsistency> = [
 ];
 
 /**
- * Main watercolor synthesis entry point.
+ * Main painterly watercolor synthesis entry point.
  */
 export function generateWatercolor(
   sourceRgba: Uint8ClampedArray,
@@ -302,14 +524,17 @@ export function generateWatercolor(
   const cache = options.cache;
   const activePigments = getActivePigmentsForParams(params);
   const { r: pr, g: pg, b: pb } = hexToRgb(params.paperHex);
+  const styleMode: WatercolorStyleMode = params.styleMode ?? 'layered-glaze';
   const detailLevel = clamp(params.detailLevel ?? 0.55, 0, 1);
+  const brushScale = clamp(params.brushScale ?? 1.0, 0.4, 2.0);
+  const washOverlap = clamp(params.washOverlap ?? 0.38, 0, 1);
   const simplification = 1 - detailLevel;
 
-  // 1. Detail-aware source pre-filtering (low detail dissolves micro-clutter into broad painterly washes)
+  // 1. Edge-preserving guide simplification (dissolves micro-clutter into painterly wash shapes)
   let workSourceRgba = sourceRgba;
   const simplifyRad =
-    simplification > 0.08
-      ? Math.max(1, Math.round(Math.min(width, height) * (simplification * simplification) * 0.022))
+    simplification > 0.06
+      ? Math.max(1, Math.round(Math.min(width, height) * (simplification * simplification) * 0.02))
       : 0;
 
   if (simplifyRad > 0) {
@@ -318,23 +543,19 @@ export function generateWatercolor(
     const chB = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const o = i * 4;
-      chR[i] = sourceRgba[o];
-      chG[i] = sourceRgba[o + 1];
-      chB[i] = sourceRgba[o + 2];
+      chR[i] = sourceRgba[o]; chG[i] = sourceRgba[o + 1]; chB[i] = sourceRgba[o + 2];
     }
-    // Two-pass separable box blur approximates smooth Gaussian wash massing
-    const bR = boxBlurFloat(boxBlurFloat(chR, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
-    const bG = boxBlurFloat(boxBlurFloat(chG, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
-    const bB = boxBlurFloat(boxBlurFloat(chB, width, height, simplifyRad), width, height, Math.max(1, Math.round(simplifyRad * 0.6)));
+    const r2 = Math.max(1, Math.round(simplifyRad * 0.6));
+    const bR = boxBlurFloat(boxBlurFloat(chR, width, height, simplifyRad), width, height, r2);
+    const bG = boxBlurFloat(boxBlurFloat(chG, width, height, simplifyRad), width, height, r2);
+    const bB = boxBlurFloat(boxBlurFloat(chB, width, height, simplifyRad), width, height, r2);
 
-    // Preserve strong structural silhouettes while simplifying flat interior noise
     const filtered = new Uint8ClampedArray(n * 4);
     const edgePreserve = 0.25 + detailLevel * 0.55;
     for (let i = 0; i < n; i++) {
       const o = i * 4;
-      const diff =
-        (Math.abs(chR[i] - bR[i]) + Math.abs(chG[i] - bG[i]) + Math.abs(chB[i] - bB[i])) / 765;
-      const keepOrig = clamp(diff * edgePreserve * 2.4, 0, detailLevel * 0.75);
+      const diff = (Math.abs(chR[i] - bR[i]) + Math.abs(chG[i] - bG[i]) + Math.abs(chB[i] - bB[i])) / 765;
+      const keepOrig = clamp(diff * edgePreserve * 2.4, 0, detailLevel * 0.72);
       filtered[o] = clamp(Math.round(bR[i] * (1 - keepOrig) + chR[i] * keepOrig), 0, 255);
       filtered[o + 1] = clamp(Math.round(bG[i] * (1 - keepOrig) + chG[i] * keepOrig), 0, 255);
       filtered[o + 2] = clamp(Math.round(bB[i] * (1 - keepOrig) + chB[i] * keepOrig), 0, 255);
@@ -343,21 +564,37 @@ export function generateWatercolor(
     workSourceRgba = filtered;
   }
 
-  // Luminance, edges & paper heightmap (cached across parameter tweaks)
+  // Structure tensor, contour flow, edges & paper heightmap (cached across tweaks)
   const detailImageKey = options.imageKey ? `${options.imageKey}|d:${Math.round(detailLevel * 100)}` : undefined;
   let lum: Float32Array;
   let edgeStrength: Float32Array;
-  if (cache && detailImageKey && cache.imageKey === detailImageKey && cache.lum && cache.edgeStrength) {
+  let flowAngle: Float32Array;
+  let coherence: Float32Array;
+  if (
+    cache &&
+    detailImageKey &&
+    cache.imageKey === detailImageKey &&
+    cache.lum &&
+    cache.edgeStrength &&
+    cache.flowAngle &&
+    cache.coherence
+  ) {
     lum = cache.lum;
     edgeStrength = cache.edgeStrength;
+    flowAngle = cache.flowAngle;
+    coherence = cache.coherence;
   } else {
-    const computed = computeLuminanceAndEdges(workSourceRgba, width, height);
+    const computed = computeStructureTensorAndEdges(workSourceRgba, width, height);
     lum = computed.lum;
     edgeStrength = computed.edgeStrength;
+    flowAngle = computed.flowAngle;
+    coherence = computed.coherence;
     if (cache && detailImageKey) {
       cache.imageKey = detailImageKey;
       cache.lum = lum;
       cache.edgeStrength = edgeStrength;
+      cache.flowAngle = flowAngle;
+      cache.coherence = coherence;
     }
   }
 
@@ -380,7 +617,7 @@ export function generateWatercolor(
     }
   }
 
-  // 2. 3-Value Thumbnail & Reserved Whites / Masking Fluid + Wax Resist + Tape Border
+  // 2. 3-Value Thumbnail & Reserved Whites / Masking Fluid + Wax Resist + Artist's Tape
   const { rgba: threeValueRgba, valueSpreadScore } = buildThreeValueThumbnail(
     lum,
     width,
@@ -389,33 +626,30 @@ export function generateWatercolor(
   );
 
   const maskingMap = new Float32Array(n);
-  const rawMask = new Float32Array(n);
   if (params.maskingFluidEnabled) {
+    const rawMask = new Float32Array(n);
     const thr = clamp(params.reserveWhiteThreshold, 0.72, 0.99);
     for (let i = 0; i < n; i++) {
       if (lum[i] >= thr) {
-        rawMask[i] = clamp((lum[i] - thr) / Math.max(0.03, 1 - thr) * 1.4, 0, 1);
+        rawMask[i] = clamp(((lum[i] - thr) / Math.max(0.03, 1 - thr)) * 1.45, 0, 1);
       }
     }
     const maskBlurRad = Math.max(1, Math.round(1 + simplification * 3));
     const cleanMask = boxBlurFloat(rawMask, width, height, maskBlurRad);
     for (let i = 0; i < n; i++) {
-      maskingMap[i] = cleanMask[i] > 0.35 ? clamp((cleanMask[i] - 0.35) * 2.2, 0, 1) : 0;
+      maskingMap[i] = cleanMask[i] > 0.34 ? clamp((cleanMask[i] - 0.34) * 2.2, 0, 1) : 0;
     }
   }
 
-  // Optional wax resist: resists paint on raised paper peaks in brighter areas
   if (params.waxResistAmount > 0.02) {
     const waxAmt = clamp(params.waxResistAmount, 0, 1);
     for (let i = 0; i < n; i++) {
-      if (lum[i] > 0.58 && paperHeight[i] > 0.62) {
-        const resist = clamp((paperHeight[i] - 0.62) * 3.1 * waxAmt, 0, 0.92);
-        maskingMap[i] = Math.max(maskingMap[i], resist);
+      if (lum[i] > 0.56 && paperHeight[i] > 0.6) {
+        maskingMap[i] = Math.max(maskingMap[i], clamp((paperHeight[i] - 0.6) * 3.1 * waxAmt, 0, 0.92));
       }
     }
   }
 
-  // Optional artist's tape crisp white border (Section 2 & 8)
   const borderPxX = Math.round((width * clamp(params.tapeBorderPct, 0, 6)) / 100);
   const borderPxY = Math.round((height * clamp(params.tapeBorderPct, 0, 6)) / 100);
   if (borderPxX > 0 || borderPxY > 0) {
@@ -423,20 +657,56 @@ export function generateWatercolor(
       const inY = y < borderPxY || y >= height - borderPxY;
       const row = y * width;
       for (let x = 0; x < width; x++) {
-        if (inY || x < borderPxX || x >= width - borderPxX) {
-          maskingMap[row + x] = 1;
-        }
+        if (inY || x < borderPxX || x >= width - borderPxX) maskingMap[row + x] = 1;
       }
     }
   }
 
-  // Working surface buffers
+  // 3. Pigment Candidate Table & Organic Wash-Shape Segmentation
+  const candidates = buildCandidateWatercolorMixTable(activePigments, params.consistency);
+  const rgbLut = buildRgbMixLut(candidates);
+  const { regionMap, regions, stepPx } = buildWatercolorWashRegions(
+    workSourceRgba,
+    lum,
+    width,
+    height,
+    detailLevel,
+    brushScale,
+    styleMode,
+    rgbLut,
+    params.seed
+  );
+
+  // Build Wash Shapes diagnostic preview (shows organic segmented washes + clean contour edges)
+  const washShapesRgba = new Uint8ClampedArray(n * 4);
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const p = row + x;
+      const o = p * 4;
+      if (maskingMap[p] > 0.65) {
+        washShapesRgba[o] = pr; washShapesRgba[o + 1] = pg; washShapesRgba[o + 2] = pb; washShapesRgba[o + 3] = 255;
+        continue;
+      }
+      const rId = regionMap[p];
+      const reg = regions[rId];
+      const cand = candidates[reg.mixIdx];
+      const isBorder =
+        (x + 1 < width && regionMap[p + 1] !== rId) ||
+        (y + 1 < height && regionMap[p + width] !== rId);
+      const shade = isBorder ? 0.72 : 1.0;
+      washShapesRgba[o] = Math.round(cand.rgb[0] * shade);
+      washShapesRgba[o + 1] = Math.round(cand.rgb[1] * shade);
+      washShapesRgba[o + 2] = Math.round(cand.rgb[2] * shade);
+      washShapesRgba[o + 3] = 255;
+    }
+  }
+
+  // Persistent dried surface buffers
   const pigmentRgb = new Uint8ClampedArray(n * 3);
   for (let i = 0; i < n; i++) {
     const j = i * 3;
-    pigmentRgb[j] = pr;
-    pigmentRgb[j + 1] = pg;
-    pigmentRgb[j + 2] = pb;
+    pigmentRgb[j] = pr; pigmentRgb[j + 1] = pg; pigmentRgb[j + 2] = pb;
   }
   const washDensity = new Float32Array(n);
   const stainMap = new Float32Array(n);
@@ -451,19 +721,96 @@ export function generateWatercolor(
   const wetPreviewRgba = new Uint8ClampedArray(n * 4);
   const underpaintingRgba = new Uint8ClampedArray(n * 4);
 
+  // Reusable per-pass wet buffers fed into Curtis shallow-water fluid sim
+  const passWetRgb = new Uint8ClampedArray(n * 3);
+  const passWetMass = new Float32Array(n);
+  const passWetWater = new Float32Array(n);
+  const passWetGran = new Float32Array(n);
+  const passWetStain = new Float32Array(n);
+  const passEdgeRing = new Float32Array(n);
+
   const wetSpec = getPaperWetnessSpec(params.paperWetness);
   const consSpec = getConsistencySpec(params.consistency);
   const cottonFactor = params.paperFiber === 'cotton-100' ? 1.0 : 0.68;
   const finishGranMult =
-    params.paperFinish === 'rough' ? 1.38 : params.paperFinish === 'cold-press' ? 1.0 : 0.45;
+    params.paperFinish === 'rough' ? 1.42 : params.paperFinish === 'cold-press' ? 1.0 : 0.44;
   const granScale = clamp(params.granulationBoost, 0.2, 1.8) * finishGranMult;
-  const tiltShiftPx = Math.round(
-    Math.sin((clamp(params.boardTiltDeg, 0, 35) * Math.PI) / 180) *
-      Math.max(1, Math.min(width, height) * 0.012) *
-      params.waterLoad
-  );
 
-  // 3. Stage 1 — Underpainting Pass (All 5 Crash Course Types)
+  const styleFluidMult =
+    styleMode === 'loose-alla-prima'
+      ? 1.45
+      : styleMode === 'line-and-wash'
+        ? 1.2
+        : styleMode === 'botanical-crisp'
+          ? 0.65
+          : 1.0;
+
+  const styleCoffeeRing =
+    styleMode === 'layered-glaze'
+      ? 0.85
+      : styleMode === 'line-and-wash'
+        ? 0.78
+        : styleMode === 'loose-alla-prima'
+          ? 0.52
+          : 0.36;
+
+  // Helper to commit a simulated wet wash pass optically onto the dried cotton paper surface
+  const lockWetPassOntoSurface = (
+    passOpacityFactor: number,
+    disturbUnderlayer: boolean
+  ): number => {
+    let covered = 0;
+    for (let i = 0; i < n; i++) {
+      const m = passWetMass[i];
+      if (m <= 0.008 || maskingMap[i] >= 0.96) continue;
+      const effM = m * (1 - maskingMap[i]);
+      const j = i * 3;
+      let baseR = pigmentRgb[j];
+      let baseG = pigmentRgb[j + 1];
+      let baseB = pigmentRgb[j + 2];
+
+      if (disturbUnderlayer && glazeCountMap[i] > 0) {
+        const lift = clamp((1 - stainMap[i]) * 0.24 * (1 / cottonFactor), 0, 0.3);
+        baseR = Math.round(baseR * (1 - lift) + pr * lift);
+        baseG = Math.round(baseG * (1 - lift) + pg * lift);
+        baseB = Math.round(baseB * (1 - lift) + pb * lift);
+      }
+
+      const ph = paperHeight[i];
+      // Paper valley texture modulation + granulation micro-flocculation
+      const granSpeck = 1 + (0.5 - ph) * (0.22 + passWetGran[i] * granScale * 0.95);
+      const alpha = clamp(effM * granSpeck, 0, 0.92);
+
+      const [nr, ng, nb] = glazeRgbOverSurfaceFast(
+        baseR,
+        baseG,
+        baseB,
+        passWetRgb[j],
+        passWetRgb[j + 1],
+        passWetRgb[j + 2],
+        alpha,
+        passOpacityFactor
+      );
+      pigmentRgb[j] = nr;
+      pigmentRgb[j + 1] = ng;
+      pigmentRgb[j + 2] = nb;
+
+      washDensity[i] = clamp(washDensity[i] + alpha * 0.88, 0, 1.8);
+      stainMap[i] = clamp(Math.max(stainMap[i], passWetStain[i] * alpha * 1.2), 0, 1);
+      granulationMap[i] = clamp(
+        Math.max(granulationMap[i], passWetGran[i] * Math.max(0, 0.62 - ph) * alpha * 1.9),
+        0,
+        1
+      );
+      waterMap[i] = Math.max(waterMap[i], passWetWater[i]);
+      backrunMap[i] = Math.max(backrunMap[i], passEdgeRing[i]);
+      glazeCountMap[i] = Math.min(8, glazeCountMap[i] + 1);
+      covered++;
+    }
+    return covered;
+  };
+
+  // 4. Stage 1 — Underpainting Pass (Broad Mop Sweeps + Fluid Advection)
   const passes: WatercolorPassSummary[] = [];
   const underStrength = clamp(params.underpaintingStrength, 0.12, 0.85);
   const chosenUnderPigment = params.underpaintingPigmentId
@@ -471,6 +818,12 @@ export function generateWatercolor(
     : undefined;
 
   if (params.underpaintingType !== 'none') {
+    passWetMass.fill(0);
+    passWetWater.fill(0);
+    passWetGran.fill(0);
+    passWetStain.fill(0);
+    passEdgeRing.fill(0);
+
     const warmP = findPigmentByIdOrFallback(activePigments, ['new-gamboge', 'yellow-ochre', 'quinacridone-gold', 'hansa-yellow-light', 'nc-035', 'nc-010']);
     const coolP = findPigmentByIdOrFallback(activePigments, ['ultramarine', 'phthalo-blue-gs', 'dioxazine-violet', 'nc-140', 'nc-159']);
     const earthP = findPigmentByIdOrFallback(activePigments, ['burnt-sienna', 'raw-umber', 'nc-059', 'nc-049']);
@@ -481,7 +834,6 @@ export function generateWatercolor(
     const [earthR, earthG, earthB] = resolvePigmentConsistencyRgb(earthP, 'coffee');
     const [roseR, roseG, roseB] = resolvePigmentConsistencyRgb(roseP, 'tea');
 
-    // Classic blue-gray underpainting from Ultramarine + Burnt Sienna (Section 6)
     const [bgR, bgG, bgB] = chosenUnderPigment
       ? resolvePigmentConsistencyRgb(chosenUnderPigment, 'coffee')
       : [
@@ -499,119 +851,96 @@ export function generateWatercolor(
       ? chosenUnderPigment.granulation
       : (coolP.granulation + earthP.granulation) * 0.5;
 
-    const softLum = boxBlurFloat(
-      lum,
-      width,
-      height,
-      Math.max(1, Math.round(Math.min(width, height) * (0.008 + params.edgeSoftness * 0.012)))
-    );
+    // Broad horizontal mop-sweep banding simulates loading & pulling a 1.5" flat/mop brush
+    const mopBandH = Math.max(12, Math.round(height * 0.08 * brushScale));
 
-    let coveredPx = 0;
-    for (let i = 0; i < n; i++) {
-      const m = maskingMap[i];
-      if (m >= 0.96) continue;
-      const o = i * 4;
-      const l = softLum[i];
-      const ph = paperHeight[i];
-      const valleyBoost = 1 + (1 - ph) * underGran * granScale * 0.35;
+    for (let y = 0; y < height; y++) {
+      const row = y * width;
+      const mopPhase = (y % mopBandH) / mopBandH;
+      const mopBead = 0.9 + 0.18 * Math.sin(mopPhase * Math.PI);
+      for (let x = 0; x < width; x++) {
+        const p = row + x;
+        if (maskingMap[p] >= 0.92) continue;
+        const reg = regions[regionMap[p]];
+        const l = reg.meanLum * 0.65 + lum[p] * 0.35;
+        const o = p * 4;
 
-      let ur = bgR;
-      let ug = bgG;
-      let ub = bgB;
-      let dens = 0;
-
-      if (params.underpaintingType === 'value-monochrome') {
-        // Keep lighter than final darks so glazes don't go dull (Section 6 Type 1)
-        dens = clamp((1 - l) * underStrength * 0.85 * valleyBoost, 0, 0.72);
-      } else if (params.underpaintingType === 'temperature') {
-        // Warm yellows/pinks in light, cool blues/violets in shadow (Section 6 Type 2)
-        const isWarm = clamp((l - 0.38) / 0.34, 0, 1);
-        ur = Math.round(coolR * (1 - isWarm) + (warmR * 0.75 + roseR * 0.25) * isWarm);
-        ug = Math.round(coolG * (1 - isWarm) + (warmG * 0.75 + roseG * 0.25) * isWarm);
-        ub = Math.round(coolB * (1 - isWarm) + (warmB * 0.75 + roseB * 0.25) * isWarm);
-        dens = clamp((0.22 + (1 - l) * 0.48) * underStrength * valleyBoost, 0, 0.65);
-      } else if (params.underpaintingType === 'toned-ground') {
-        // Pale unifying wash across the whole sheet reserving whites (Section 6 Type 3)
-        if (chosenUnderPigment) {
-          const [tr, tg, tb] = resolvePigmentConsistencyRgb(chosenUnderPigment, 'tea');
-          ur = tr; ug = tg; ub = tb;
-        } else {
-          ur = warmR; ug = warmG; ub = warmB;
+        let ur = bgR, ug = bgG, ub = bgB, dens = 0;
+        if (params.underpaintingType === 'value-monochrome') {
+          dens = clamp((1 - l) * underStrength * 0.85 * mopBead, 0, 0.72);
+        } else if (params.underpaintingType === 'temperature') {
+          const isWarm = clamp((l - 0.38) / 0.34, 0, 1);
+          ur = Math.round(coolR * (1 - isWarm) + (warmR * 0.75 + roseR * 0.25) * isWarm);
+          ug = Math.round(coolG * (1 - isWarm) + (warmG * 0.75 + roseG * 0.25) * isWarm);
+          ub = Math.round(coolB * (1 - isWarm) + (warmB * 0.75 + roseB * 0.25) * isWarm);
+          dens = clamp((0.2 + (1 - l) * 0.45) * underStrength * mopBead, 0, 0.62);
+        } else if (params.underpaintingType === 'toned-ground') {
+          if (chosenUnderPigment) {
+            const [tr, tg, tb] = resolvePigmentConsistencyRgb(chosenUnderPigment, 'tea');
+            ur = tr; ug = tg; ub = tb;
+          } else {
+            ur = warmR; ug = warmG; ub = warmB;
+          }
+          dens = clamp(underStrength * 0.44 * mopBead, 0.08, 0.4);
+        } else if (params.underpaintingType === 'complementary') {
+          const sr = workSourceRgba[o], sg = workSourceRgba[o + 1], sb = workSourceRgba[o + 2];
+          if (sg - Math.max(sr, sb) > 8) {
+            ur = Math.round(roseR * 0.6 + earthR * 0.4);
+            ug = Math.round(roseG * 0.6 + earthG * 0.4);
+            ub = Math.round(roseB * 0.6 + earthB * 0.4);
+          } else if (sr - Math.max(sg, sb) > 10) {
+            ur = Math.round(coolR * 0.5 + warmR * 0.35 + 35);
+            ug = Math.round(coolG * 0.55 + warmG * 0.45);
+            ub = Math.round(coolB * 0.65 + 25);
+          } else {
+            ur = clamp(255 - sr * 0.55, 60, 235);
+            ug = clamp(255 - sg * 0.55, 60, 235);
+            ub = clamp(255 - sb * 0.55, 60, 235);
+          }
+          dens = clamp((0.16 + (1 - l) * 0.32) * underStrength * 0.82 * mopBead, 0, 0.42);
+        } else if (params.underpaintingType === 'shadows-first') {
+          if (l < 0.56) {
+            const sh = clamp((0.56 - l) / 0.42, 0, 1);
+            ur = Math.round(bgR * 0.72 + roseR * 0.28);
+            ug = Math.round(bgG * 0.78 + roseG * 0.22);
+            ub = Math.round(bgB * 0.75 + coolB * 0.25);
+            dens = clamp(sh * underStrength * 0.9 * mopBead, 0, 0.7);
+          }
         }
-        dens = clamp(underStrength * 0.48 * (0.9 + (1 - ph) * 0.2), 0.08, 0.42);
-      } else if (params.underpaintingType === 'complementary') {
-        // Subtle opposite hue beneath key areas so flecks make top color vibrate (Section 6 Type 4)
-        const sr = workSourceRgba[o];
-        const sg = workSourceRgba[o + 1];
-        const sb = workSourceRgba[o + 2];
-        const greenness = sg - Math.max(sr, sb);
-        const redness = sr - Math.max(sg, sb);
-        if (greenness > 8) {
-          // Under greenery: pale pink / warm terracotta
-          ur = Math.round(roseR * 0.6 + earthR * 0.4);
-          ug = Math.round(roseG * 0.6 + earthG * 0.4);
-          ub = Math.round(roseB * 0.6 + earthB * 0.4);
-        } else if (redness > 10) {
-          // Under warm reds/skin shadows: whisper of cool blue-green
-          ur = Math.round(coolR * 0.5 + warmR * 0.35 + 35);
-          ug = Math.round(coolG * 0.55 + warmG * 0.45);
-          ub = Math.round(coolB * 0.65 + 25);
-        } else {
-          // Opposite temperature complement
-          ur = clamp(255 - sr * 0.55, 60, 235);
-          ug = clamp(255 - sg * 0.55, 60, 235);
-          ub = clamp(255 - sb * 0.55, 60, 235);
-        }
-        dens = clamp((0.18 + (1 - l) * 0.32) * underStrength * 0.8, 0, 0.42);
-      } else if (params.underpaintingType === 'shadows-first') {
-        // Connected shadow shapes in transparent violet / blue-gray (Section 6 Type 5)
-        if (l < 0.56) {
-          const sh = clamp((0.56 - l) / 0.42, 0, 1);
-          ur = Math.round(bgR * 0.72 + roseR * 0.28);
-          ug = Math.round(bgG * 0.78 + roseG * 0.22);
-          ub = Math.round(bgB * 0.75 + coolB * 0.25);
-          dens = clamp(sh * underStrength * 0.92 * valleyBoost, 0, 0.72);
-        }
-      }
 
-      if (dens > 0.015) {
-        const effDens = dens * (1 - m);
-        const j = i * 3;
-        const [nr, ng, nb] = glazeRgbOverSurfaceFast(
-          pigmentRgb[j],
-          pigmentRgb[j + 1],
-          pigmentRgb[j + 2],
-          ur,
-          ug,
-          ub,
-          clamp(effDens * 0.95, 0, 0.88),
-          0.22
-        );
-        pigmentRgb[j] = nr;
-        pigmentRgb[j + 1] = ng;
-        pigmentRgb[j + 2] = nb;
-        washDensity[i] += effDens;
-        stainMap[i] = Math.max(stainMap[i], underStain * effDens);
-        granulationMap[i] = Math.max(granulationMap[i], underGran * (1 - ph) * effDens * granScale);
-        waterMap[i] = Math.max(waterMap[i], effDens * 0.7);
-        glazeCountMap[i] = 1;
-        coveredPx++;
+        if (dens > 0.012) {
+          const j = p * 3;
+          passWetRgb[j] = ur; passWetRgb[j + 1] = ug; passWetRgb[j + 2] = ub;
+          passWetMass[p] = dens;
+          passWetWater[p] = clamp(0.45 + params.waterLoad * 0.5, 0.25, 1);
+          passWetGran[p] = underGran;
+          passWetStain[p] = underStain;
+        }
       }
     }
 
-    // Snapshot isolated underpainting preview
+    simulateWatercolorFluidPass({
+      width,
+      height,
+      paperHeight,
+      maskingMap,
+      wetRgb: passWetRgb,
+      wetMass: passWetMass,
+      wetWater: passWetWater,
+      wetGranulation: passWetGran,
+      wetStain: passWetStain,
+      outEdgeRing: passEdgeRing,
+      waterLoad: Math.max(0.45, params.waterLoad),
+      boardTiltDeg: params.boardTiltDeg,
+      coffeeRingStrength: styleCoffeeRing * 0.65,
+      granulationBoost: granScale,
+      iterations: options.previewOnly ? 2 : 4,
+    });
+
+    const coveredPx = lockWetPassOntoSurface(0.22, false);
+
     compositeWatercolorRect(
-      {
-        width,
-        height,
-        pigmentRgb,
-        washDensity,
-        paperHeight,
-        maskingMap,
-        backrunMap,
-        compositeRgba: underpaintingRgba,
-        wetPreviewRgba,
-      },
+      { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba: underpaintingRgba, wetPreviewRgba },
       params.paperHex,
       params.dryingShift
     );
@@ -631,10 +960,9 @@ export function generateWatercolor(
       wetness: params.underpaintingType === 'temperature' ? 'glossy' : 'satin',
       pigmentNames: underNames,
       coveragePct: (coveredPx / n) * 100,
-      guidance: 'Lay with your largest round or mop brush, keep it light, and let dry bone-dry before glazing.',
+      guidance: 'Pull broad mop strokes tilted ~15°, let settle naturally, and dry bone-dry before glazing.',
     });
   } else {
-    // Bare paper snapshot for underpainting view when set to None
     for (let i = 0; i < n; i++) {
       const o = i * 4;
       const g = 0.965 + paperHeight[i] * 0.055;
@@ -646,62 +974,33 @@ export function generateWatercolor(
   }
 
   if (options.onProgress && !options.previewOnly) {
-    const progFrame = new Uint8ClampedArray(underpaintingRgba);
     options.onProgress({
       width,
       height,
-      rgba: progFrame,
-      stage: 'Underpainting dry · glazing washes…',
-      percent: 28,
+      rgba: new Uint8ClampedArray(underpaintingRgba),
+      stage: 'Underpainting dry · blocking wash shapes…',
+      percent: 24,
     });
   }
 
-  // 4. Stage 2 — Ordered Light-to-Dark Transparent Glaze Passes
+  // 5. Stage 2 — Painterly Multi-Pass Light-to-Dark Washes + Curtis Fluid Advection
   const passCount = clamp(Math.round(params.glazePasses), 2, 5);
-  const candidates = buildCandidateWatercolorMixTable(activePigments, params.consistency);
-  const rgbLut = buildRgbMixLut(candidates);
-
-  // Pre-match every pixel once via O(1) 4096-entry LUT
-  const pixelMixIdx = new Uint16Array(n);
   const mixCounts = new Uint32Array(candidates.length);
   const pigmentPixelCounts = new Uint32Array(activePigments.length);
 
   for (let i = 0; i < n; i++) {
     if (maskingMap[i] > 0.85) continue;
+    const reg = regions[regionMap[i]];
+    // Blend region recipe (painterly shape) with local pixel hue at high detailLevel
     const o = i * 4;
-    const key = ((workSourceRgba[o] >> 4) << 8) | ((workSourceRgba[o + 1] >> 4) << 4) | (workSourceRgba[o + 2] >> 4);
-    const cIdx = rgbLut[key];
-    pixelMixIdx[i] = cIdx;
+    const localKey = ((workSourceRgba[o] >> 4) << 8) | ((workSourceRgba[o + 1] >> 4) << 4) | (workSourceRgba[o + 2] >> 4);
+    const cIdx = detailLevel > 0.78 && styleMode === 'botanical-crisp' ? rgbLut[localKey] : reg.mixIdx;
     mixCounts[cIdx]++;
     const cand = candidates[cIdx];
     pigmentMap[i] = cand.primaryIdx;
     pigmentPixelCounts[cand.primaryIdx]++;
   }
 
-  // Pre-compute optional wet-in-wet blurred color field for soft edge bleeding & charging
-  const spreadRadius = Math.max(
-    1,
-    Math.round(
-      Math.min(width, height) *
-        (0.003 + wetSpec.spreadFactor * params.waterLoad * 0.015 + simplification * 0.012) *
-        (0.45 + params.edgeSoftness * 0.75) *
-        (1.25 - detailLevel * 0.55)
-    )
-  );
-  const srcR = new Float32Array(n);
-  const srcG = new Float32Array(n);
-  const srcB = new Float32Array(n);
-  for (let i = 0; i < n; i++) {
-    const c = candidates[pixelMixIdx[i]];
-    srcR[i] = c.rgb[0];
-    srcG[i] = c.rgb[1];
-    srcB[i] = c.rgb[2];
-  }
-  const bleedR = spreadRadius > 1 ? boxBlurFloat(srcR, width, height, spreadRadius) : srcR;
-  const bleedG = spreadRadius > 1 ? boxBlurFloat(srcG, width, height, spreadRadius) : srcG;
-  const bleedB = spreadRadius > 1 ? boxBlurFloat(srcB, width, height, spreadRadius) : srcB;
-
-  const passMaskScratch = new Float32Array(n);
   const basePassNum = passes.length + 1;
 
   for (let pIdx = 0; pIdx < passCount; pIdx++) {
@@ -721,157 +1020,212 @@ export function generateWatercolor(
 
     const passWetSpec = getPaperWetnessSpec(passWetness);
     const passConsSpec = getConsistencySpec(passConsistency);
-
-    // Light-to-dark luminance cutoffs: Pass 0 covers almost all non-white areas, final pass covers deepest darks
-    const upperLumCut = clamp(0.95 - tPass * 0.46, 0.35, 0.96);
-    const lowerLumBoost = clamp(upperLumCut - 0.32, 0.05, 0.65);
-
-    passMaskScratch.fill(0);
-    for (let i = 0; i < n; i++) {
-      if (maskingMap[i] > 0.9) continue;
-      const l = lum[i];
-      if (l < upperLumCut) {
-        const depth = clamp((upperLumCut - l) / Math.max(0.12, upperLumCut - lowerLumBoost), 0, 1);
-        passMaskScratch[i] = depth;
-      }
-    }
-
-    // Soften wash edges according to paper wetness & edgeSoftness (focal hard edges resist blur!)
-    const blurRad =
-      passWetness === 'dry'
-        ? 0
-        : Math.max(1, Math.round(spreadRadius * (0.4 + passWetSpec.spreadFactor * 0.6)));
-    const diffusedMask = blurRad > 0 ? boxBlurFloat(passMaskScratch, width, height, blurRad) : passMaskScratch;
-
-    const passPigmentTally = new Uint32Array(activePigments.length);
-    let passCovered = 0;
     const isFinalDarkPass = pIdx === passCount - 1;
-    const dryBrushStrength = isFinalDarkPass ? clamp(params.dryBrushAmount, 0, 1) : 0;
 
+    passWetMass.fill(0);
+    passWetWater.fill(0);
+    passWetGran.fill(0);
+    passWetStain.fill(0);
+    passEdgeRing.fill(0);
+
+    const upperLumCut = clamp(0.94 - tPass * 0.45, 0.34, 0.96);
+    const lowerLumBoost = clamp(upperLumCut - 0.32, 0.06, 0.64);
+    const passPigmentTally = new Uint32Array(activePigments.length);
+
+    // Line & Wash intentionally shifts loose color washes slightly off the ink drawing!
+    const offsetScale =
+      styleMode === 'line-and-wash'
+        ? Math.max(1.5, stepPx * 0.16 * (0.5 + washOverlap))
+        : styleMode === 'loose-alla-prima'
+          ? Math.max(1, stepPx * 0.12 * washOverlap)
+          : Math.max(0, stepPx * 0.05 * washOverlap);
+
+    // Step 2a: Deposit painterly wash shapes with organic jagged wet edges & brush overlap
     for (let y = 0; y < height; y++) {
       const row = y * width;
-      // Subtle board-tilt gravity sample offset (beads flow downward along easel tilt)
-      const srcY = clamp(y - Math.round(tiltShiftPx * (1 - tPass * 0.5)), 0, height - 1);
-      const tiltRow = srcY * width;
-
       for (let x = 0; x < width; x++) {
         const p = row + x;
-        const m = maskingMap[p];
-        if (m >= 0.98) continue;
+        if (maskingMap[p] >= 0.95) continue;
 
-        // Blend sharp wet-on-dry shape at focal edges with soft wet-on-wet shape elsewhere (Section 5)
-        const focalCrisp = clamp(
-          edgeStrength[p] * (0.95 + detailLevel * 0.65 - params.edgeSoftness * 0.65) +
-            (1 - params.edgeSoftness) * (0.2 + detailLevel * 0.35),
-          0,
-          1
-        );
-        const maskVal =
-          passMaskScratch[p] * focalCrisp + diffusedMask[tiltRow + x] * (1 - focalCrisp);
+        // Subtle organic hand-painted wash wobble (breaks digital pixel boundaries!)
+        const wobbleFreq = 0.032 / brushScale;
+        const wx =
+          offsetScale > 0.1
+            ? (periodicNoise2D(x * wobbleFreq, y * wobbleFreq, 63, params.seed + pIdx * 43 + 7) - 0.5) * 2 * offsetScale
+            : 0;
+        const wy =
+          offsetScale > 0.1
+            ? (periodicNoise2D(x * wobbleFreq, y * wobbleFreq, 63, params.seed + pIdx * 71 + 19) - 0.5) * 2 * offsetScale
+            : 0;
+        const sx = clamp(Math.round(x + wx), 0, width - 1);
+        const sy = clamp(Math.round(y + wy), 0, height - 1);
+        const sp = sy * width + sx;
 
-        if (maskVal <= 0.03) continue;
+        const reg = regions[regionMap[sp]];
+        // Blend region luminance with local luminance so smooth gradients stay modeled inside shapes
+        const localBlend = styleMode === 'botanical-crisp' ? 0.68 : styleMode === 'loose-alla-prima' ? 0.25 : 0.45;
+        const effLum = reg.meanLum * (1 - localBlend) + lum[sp] * localBlend;
 
-        const ph = paperHeight[p];
-        // Dry-brush on darkest accent pass skips deep paper valleys (Section 4)
-        let dryBrushFactor = 1.0;
-        if (dryBrushStrength > 0.04 && ph < 0.52) {
-          const skip = clamp((0.52 - ph) * 2.4 * dryBrushStrength, 0, 0.88);
-          dryBrushFactor = 1 - skip;
+        if (effLum >= upperLumCut) continue;
+
+        // Line & Wash leaves intentional fresh breathing whites around shape edges (~8% skip)
+        if (styleMode === 'line-and-wash' && pIdx === 0 && reg.meanLum > 0.78) {
+          const skipN = periodicNoise2D(x * 0.04, y * 0.04, 31, params.seed + 223);
+          if (skipN > 0.72) continue;
         }
 
-        const cand = candidates[pixelMixIdx[p]];
-        const gran = cand.granulation * granScale;
-        // Granulating pigments settle deeper into valleys; smooth staining pigments spread evenly
-        const valleyMod = 1 + (0.5 - ph) * (0.28 + gran * 0.85);
+        const depth = clamp((upperLumCut - effLum) / Math.max(0.12, upperLumCut - lowerLumBoost), 0, 1);
+        const cand = candidates[reg.mixIdx];
 
-        // Cellulose paper streaks slightly more along horizontal brush passes (Section 2 & 12)
+        // Organic radial brush-pool variation inside each region
+        const dxC = x - reg.cx;
+        const dyC = y - reg.cy;
+        const rNorm = Math.hypot(dxC, dyC) / Math.max(6, stepPx * (0.85 + washOverlap * 0.45));
+        const poolFalloff = clamp(1.18 - rNorm * (0.28 + (1 - washOverlap) * 0.22), 0.55, 1.15);
+
+        // Cellulose paper streaks along horizontal passes (Crash Course Sec. 2 & 12)
         const celluloseStreak =
           params.paperFiber === 'cellulose'
-            ? 0.88 + 0.24 * hash01(x >> 3, y >> 1, params.seed + pIdx * 17)
+            ? 0.86 + 0.28 * hash01(x >> 3, y >> 1, params.seed + pIdx * 17)
             : 1.0;
 
-        // Wet-in-wet charging mixes softened neighboring hue into the wash (Section 4)
-        const chargeW = clamp(
-          params.chargingAmount * (0.2 + passWetSpec.spreadFactor * 0.55) * (1 - focalCrisp * 0.6),
-          0,
-          0.65
-        );
-        const washR = cand.rgb[0] * (1 - chargeW) + bleedR[tiltRow + x] * chargeW;
-        const washG = cand.rgb[1] * (1 - chargeW) + bleedG[tiltRow + x] * chargeW;
-        const washB = cand.rgb[2] * (1 - chargeW) + bleedB[tiltRow + x] * chargeW;
+        // Wet-in-wet charging: borrow a subtle secondary hue from a neighboring region when wet
+        let wr = cand.rgb[0];
+        let wg = cand.rgb[1];
+        let wb = cand.rgb[2];
+        if (params.chargingAmount > 0.05 && passWetness !== 'dry') {
+          const chargeN = periodicNoise2D(x * 0.025, y * 0.025, 31, params.seed + pIdx * 97 + 13);
+          if (chargeN > 0.56) {
+            const nx = clamp(x + Math.round(reg.jitterX * stepPx * 0.9), 0, width - 1);
+            const ny = clamp(y + Math.round(reg.jitterY * stepPx * 0.9), 0, height - 1);
+            const nbCand = candidates[regions[regionMap[ny * width + nx]].mixIdx];
+            const cw = clamp((chargeN - 0.56) * 2.1 * params.chargingAmount * (0.35 + passWetSpec.spreadFactor * 0.65), 0, 0.65);
+            wr = Math.round(wr * (1 - cw) + nbCand.rgb[0] * cw);
+            wg = Math.round(wg * (1 - cw) + nbCand.rgb[1] * cw);
+            wb = Math.round(wb * (1 - cw) + nbCand.rgb[2] * cw);
+          }
+        }
 
-        const layerAlpha = clamp(
-          maskVal *
+        const mass = clamp(
+          depth *
             passConsSpec.opticalDensity *
             (0.45 + consSpec.opticalDensity * 0.55) *
-            valleyMod *
-            dryBrushFactor *
+            reg.densityJitter *
+            poolFalloff *
             celluloseStreak *
-            (1 - m) *
-            (0.65 + (1 - params.waterLoad * 0.35)),
+            (0.68 + (1 - params.waterLoad * 0.3)),
           0,
-          0.92
+          0.95
         );
 
-        if (layerAlpha <= 0.01) continue;
+        if (mass <= 0.012) continue;
 
         const j = p * 3;
-        // If user didn't wait for full drying between passes, low-staining underlayers slightly muddy/lift
-        let baseR = pigmentRgb[j];
-        let baseG = pigmentRgb[j + 1];
-        let baseB = pigmentRgb[j + 2];
-        if (!params.dryBetweenPasses && glazeCountMap[p] > 0) {
-          const lift = clamp((1 - stainMap[p]) * 0.22 * (1 / cottonFactor), 0, 0.28);
-          baseR = Math.round(baseR * (1 - lift) + pr * lift);
-          baseG = Math.round(baseG * (1 - lift) + pg * lift);
-          baseB = Math.round(baseB * (1 - lift) + pb * lift);
-        }
-
-        const [nr, ng, nb] = glazeRgbOverSurfaceFast(
-          baseR,
-          baseG,
-          baseB,
-          washR,
-          washG,
-          washB,
-          layerAlpha,
-          cand.opacityFactor
-        );
-        pigmentRgb[j] = nr;
-        pigmentRgb[j + 1] = ng;
-        pigmentRgb[j + 2] = nb;
-
-        washDensity[p] = clamp(washDensity[p] + layerAlpha * 0.85, 0, 1.8);
-        stainMap[p] = clamp(Math.max(stainMap[p], cand.staining * layerAlpha * 1.15), 0, 1);
-        granulationMap[p] = clamp(
-          Math.max(granulationMap[p], gran * Math.max(0, 0.65 - ph) * layerAlpha * 1.7),
-          0,
+        passWetRgb[j] = wr; passWetRgb[j + 1] = wg; passWetRgb[j + 2] = wb;
+        passWetMass[p] = mass;
+        passWetWater[p] = clamp(
+          (0.25 + params.waterLoad * 0.65) * (0.35 + passWetSpec.spreadFactor * 0.65) * (0.65 + depth * 0.35),
+          0.08,
           1
         );
-        waterMap[p] = clamp(Math.max(waterMap[p], maskVal * params.waterLoad * (0.4 + passWetSpec.spreadFactor * 0.6)), 0, 1);
-        glazeCountMap[p] = Math.min(8, glazeCountMap[p] + 1);
-
-        // Edge darkening / bead pooling / damp danger-zone backruns
-        const nbLeft = x > 0 ? diffusedMask[p - 1] : maskVal;
-        const nbUp = y > 0 ? diffusedMask[p - width] : maskVal;
-        const nbDown = y + 1 < height ? diffusedMask[p + width] : maskVal;
-        const edgeDrop =
-          Math.max(0, maskVal - nbLeft) +
-          Math.max(0, maskVal - nbUp) +
-          Math.max(0, maskVal - nbDown) * (1 + clamp(params.boardTiltDeg / 20, 0, 1.5));
-        if (edgeDrop > 0.04) {
-          const bloomGain =
-            passWetness === 'damp' ? 1.85 : passWetness === 'hot-press' as unknown ? 1.4 : 0.75 + passWetSpec.bloomRisk * 0.9;
-          const ring = clamp(edgeDrop * bloomGain * params.waterLoad * 0.85, 0, 1);
-          backrunMap[p] = Math.max(backrunMap[p], ring);
-        }
-
+        passWetGran[p] = cand.granulation;
+        passWetStain[p] = cand.staining;
         passPigmentTally[cand.primaryIdx]++;
-        passCovered++;
       }
     }
 
-    // Top 3 pigments used in this glaze pass
+    // Step 2b: Run true Curtis shallow-water fluid advection + coffee-ring drying on this wet pass
+    const baseIters =
+      passWetness === 'dry'
+        ? 2
+        : passWetness === 'glossy'
+          ? 7
+          : passWetness === 'damp'
+            ? 5
+            : 4;
+    const fluidIters = options.previewOnly
+      ? Math.max(2, Math.round(baseIters * 0.5))
+      : clamp(Math.round(baseIters * styleFluidMult), 2, 9);
+
+    simulateWatercolorFluidPass({
+      width,
+      height,
+      paperHeight,
+      maskingMap,
+      wetRgb: passWetRgb,
+      wetMass: passWetMass,
+      wetWater: passWetWater,
+      wetGranulation: passWetGran,
+      wetStain: passWetStain,
+      outEdgeRing: passEdgeRing,
+      waterLoad: params.waterLoad * (passWetness === 'dry' ? 0.45 : 1.0),
+      boardTiltDeg: params.boardTiltDeg,
+      coffeeRingStrength:
+        passWetness === 'damp'
+          ? clamp(styleCoffeeRing * 1.45, 0.5, 1.0)
+          : styleCoffeeRing * (0.55 + params.edgeSoftness * 0.45),
+      granulationBoost: granScale,
+      iterations: fluidIters,
+    });
+
+    // Step 2c: Lock dried glaze layer optically onto the paper surface via K-M transmittance
+    const passCovered = lockWetPassOntoSurface(0.28, !params.dryBetweenPasses);
+
+    // Step 2d: On final dark pass, add directional split-bristle Dry-Brush strokes over raised paper peaks!
+    if (isFinalDarkPass && params.dryBrushAmount > 0.04) {
+      const dbStrength = clamp(params.dryBrushAmount, 0, 1);
+      const stride = Math.max(5, Math.round(9 * brushScale));
+      const strokeLen = Math.max(10, Math.round(22 * brushScale));
+      const halfW = Math.max(2, Math.round(4 * brushScale));
+
+      for (let sy = 2; sy < height - 2; sy += stride) {
+        for (let sx = 2; sx < width - 2; sx += stride) {
+          const p0 = sy * width + sx;
+          if (maskingMap[p0] > 0.5 || lum[p0] > 0.46 || coherence[p0] < 0.25) continue;
+          if (hash01(sx, sy, params.seed + 881) > 0.35 + dbStrength * 0.55) continue;
+
+          const ang = flowAngle[p0];
+          const dx = Math.cos(ang);
+          const dy = Math.sin(ang);
+          const nx = -dy;
+          const ny = dx;
+          const cand = candidates[regions[regionMap[p0]].mixIdx];
+
+          for (let t = -strokeLen * 0.5; t <= strokeLen * 0.5; t += 1.2) {
+            const taper = 1 - Math.abs(t / (strokeLen * 0.5));
+            for (let b = -halfW; b <= halfW; b += 1) {
+              // Bristle-split pattern creates authentic dry-brush streaks
+              const bristleGap = hash01(Math.round(b + 20), sy, params.seed + 919);
+              if (bristleGap < 0.32) continue;
+              const px = Math.round(sx + dx * t + nx * b);
+              const py = Math.round(sy + dy * t + ny * b);
+              if (px < 0 || px >= width || py < 0 || py >= height) continue;
+              const pp = py * width + px;
+              if (maskingMap[pp] > 0.65) continue;
+              // Dry brush ONLY catches raised paper tooth peaks!
+              const ph = paperHeight[pp];
+              if (ph < 0.48) continue;
+              const peakHit = clamp((ph - 0.48) * 2.6 * taper * dbStrength * 0.72, 0, 0.78);
+              if (peakHit <= 0.03) continue;
+              const j = pp * 3;
+              const [nr, ng, nb] = glazeRgbOverSurfaceFast(
+                pigmentRgb[j],
+                pigmentRgb[j + 1],
+                pigmentRgb[j + 2],
+                cand.rgb[0],
+                cand.rgb[1],
+                cand.rgb[2],
+                peakHit,
+                0.42
+              );
+              pigmentRgb[j] = nr; pigmentRgb[j + 1] = ng; pigmentRgb[j + 2] = nb;
+              washDensity[pp] = clamp(washDensity[pp] + peakHit * 0.55, 0, 1.8);
+            }
+          }
+        }
+      }
+    }
+
     const topPigs = activePigments
       .map((pig, idx) => ({ name: `${pig.name} (${pig.pigmentCode})`, cnt: passPigmentTally[idx] }))
       .filter((x) => x.cnt > 0)
@@ -885,7 +1239,7 @@ export function generateWatercolor(
         pIdx === 0
           ? 'First Transparent Wash'
           : isFinalDarkPass
-            ? 'Core Shadows & Focal Darks'
+            ? 'Core Shadows & Dry-Brush Accents'
             : `Midtone Glaze ${pIdx + 1}`,
       consistency: passConsistency,
       wetness: passWetness,
@@ -893,25 +1247,15 @@ export function generateWatercolor(
       coveragePct: (passCovered / n) * 100,
       guidance:
         pIdx === 0
-          ? 'Float cleanly across light shapes; tilt board ~15° and lift the bottom bead with a thirsty brush.'
+          ? 'Block in large light wash shapes with a #12 Round or Mop; let edges flow and dry completely.'
           : isFinalDarkPass
-            ? 'Switch to dry paper and thicker Cream/Butter paint for crisp focal darks and dry-brush texture.'
-            : 'Wait until previous glaze is matte and dry, then glaze in one confident pass without scrubbing.',
+            ? 'Switch to bone-dry paper and Cream/Butter paint for crisp focal darks and split-bristle dry brush.'
+            : 'Glaze transparent shapes in one confident pass without scrubbing to let earlier light glow through.',
     });
 
     if (options.onProgress && !options.previewOnly && pIdx < passCount - 1) {
       compositeWatercolorRect(
-        {
-          width,
-          height,
-          pigmentRgb,
-          washDensity,
-          paperHeight,
-          maskingMap,
-          backrunMap,
-          compositeRgba,
-          wetPreviewRgba,
-        },
+        { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba, wetPreviewRgba },
         params.paperHex,
         params.dryingShift
       );
@@ -919,13 +1263,59 @@ export function generateWatercolor(
         width,
         height,
         rgba: new Uint8ClampedArray(compositeRgba),
-        stage: `Glaze pass ${pIdx + 1}/${passCount} (${passConsistency})…`,
-        percent: Math.round(35 + ((pIdx + 1) / passCount) * 50),
+        stage: `Pass ${pIdx + 1}/${passCount} (${passConsistency}) · capillary flow & drying…`,
+        percent: Math.round(32 + ((pIdx + 1) / passCount) * 54),
       });
     }
   }
 
-  // 5. Stage 3 — Crash Course Section 9 Texture Tricks (Salt, Alcohol, Plastic Wrap, Spatter, Blooms)
+  // 6. Stage 3 — Line & Wash Waterproof Pen Contours & Hatching (when styleMode === 'line-and-wash')
+  if (styleMode === 'line-and-wash' && clamp(params.inkLineStrength ?? 0.72, 0, 1) > 0.04) {
+    const inkStr = clamp(params.inkLineStrength ?? 0.72, 0, 1);
+    const { r: ir, g: ig, b: ib } = hexToRgb(params.inkLineColor || '#242126');
+    const edgeThr = 0.28 - inkStr * 0.12;
+
+    for (let y = 1; y < height - 1; y++) {
+      const row = y * width;
+      for (let x = 1; x < width - 1; x++) {
+        const p = row + x;
+        const e = edgeStrength[p];
+        if (e > edgeThr) {
+          // Non-maximum contour crispness + organic hand-drawn pen pressure break
+          const ang = flowAngle[p];
+          const nx = Math.round(-Math.sin(ang));
+          const ny = Math.round(Math.cos(ang));
+          const ePos = edgeStrength[clamp(y + ny, 0, height - 1) * width + clamp(x + nx, 0, width - 1)];
+          const eNeg = edgeStrength[clamp(y - ny, 0, height - 1) * width + clamp(x - nx, 0, width - 1)];
+          const isRidge = e >= ePos * 0.94 && e >= eNeg * 0.94;
+          if (isRidge) {
+            const penLift = periodicNoise2D(x * 0.08, y * 0.08, 63, params.seed + 1021);
+            const inkAlpha = clamp(((e - edgeThr) * 3.8) * inkStr * (0.65 + penLift * 0.45), 0, 0.92);
+            if (inkAlpha > 0.08) {
+              const j = p * 3;
+              pigmentRgb[j] = Math.round(pigmentRgb[j] * (1 - inkAlpha) + ir * inkAlpha);
+              pigmentRgb[j + 1] = Math.round(pigmentRgb[j + 1] * (1 - inkAlpha) + ig * inkAlpha);
+              pigmentRgb[j + 2] = Math.round(pigmentRgb[j + 2] * (1 - inkAlpha) + ib * inkAlpha);
+              washDensity[p] = Math.max(washDensity[p], inkAlpha * 1.2);
+            }
+          }
+        } else if (lum[p] < 0.28 && maskingMap[p] < 0.5) {
+          // Subtle diagonal pen hatching inside deepest shadow pockets
+          const hatch = ((x + y) % 6) === 0;
+          if (hatch) {
+            const hAlpha = clamp((0.28 - lum[p]) * 2.2 * inkStr * 0.55, 0, 0.52);
+            const j = p * 3;
+            pigmentRgb[j] = Math.round(pigmentRgb[j] * (1 - hAlpha) + ir * hAlpha);
+            pigmentRgb[j + 1] = Math.round(pigmentRgb[j + 1] * (1 - hAlpha) + ig * hAlpha);
+            pigmentRgb[j + 2] = Math.round(pigmentRgb[j + 2] * (1 - hAlpha) + ib * hAlpha);
+            washDensity[p] = Math.max(washDensity[p], hAlpha);
+          }
+        }
+      }
+    }
+  }
+
+  // 7. Stage 4 — Crash Course Section 9 Texture Tricks (Salt, Alcohol, Plastic Wrap, Spatter, Blooms)
   const { salt, alcohol, plasticWrap, spatter, deliberateBlooms } = params.textures;
 
   if (salt > 0.02 || alcohol > 0.02 || plasticWrap > 0.02 || deliberateBlooms > 0.02) {
@@ -947,7 +1337,6 @@ export function generateWatercolor(
             backrunMap[p] = Math.max(backrunMap[p], lift * 0.55);
           }
         }
-
         if (alcohol > 0.02) {
           const a = periodicNoise2D(x * alcFreq, y * alcFreq, 31, params.seed + 419);
           const centerDist = Math.abs(a - 0.76);
@@ -957,9 +1346,7 @@ export function generateWatercolor(
             backrunMap[p] = Math.max(backrunMap[p], clamp((0.045 - centerDist) * 14 * alcohol, 0, 0.85));
           }
         }
-
         if (plasticWrap > 0.02) {
-          // Ridged angular creases: 1 - |2n - 1|
           const w1 = 1 - Math.abs(periodicNoise2D(x * wrapFreq, y * wrapFreq, 31, params.seed + 521) * 2 - 1);
           const w2 = 1 - Math.abs(periodicNoise2D((x + y * 0.7) * wrapFreq, (y - x * 0.5) * wrapFreq, 31, params.seed + 577) * 2 - 1);
           const ridge = Math.max(w1, w2);
@@ -969,7 +1356,6 @@ export function generateWatercolor(
             backrunMap[p] = Math.max(backrunMap[p], crease * 0.65);
           }
         }
-
         if (deliberateBlooms > 0.02) {
           const bNoise = periodicNoise2D(x * 0.035, y * 0.035, 31, params.seed + 641);
           if (bNoise > 0.68 && bNoise < 0.76) {
@@ -1000,9 +1386,7 @@ export function generateWatercolor(
           if (maskingMap[p] > 0.8) continue;
           const j = p * 3;
           const [nr, ng, nb] = glazeRgbOverSurfaceFast(pigmentRgb[j], pigmentRgb[j + 1], pigmentRgb[j + 2], sr, sg, sb, 0.72, 0.38);
-          pigmentRgb[j] = nr;
-          pigmentRgb[j + 1] = ng;
-          pigmentRgb[j + 2] = nb;
+          pigmentRgb[j] = nr; pigmentRgb[j + 1] = ng; pigmentRgb[j + 2] = nb;
           washDensity[p] = clamp(washDensity[p] + 0.45, 0, 1.8);
         }
       }
@@ -1016,32 +1400,20 @@ export function generateWatercolor(
     for (let i = 0; i < n; i++) {
       if (lum[i] >= sparkleThr && edgeStrength[i] > 0.14) {
         const j = i * 3;
-        pigmentRgb[j] = 252;
-        pigmentRgb[j + 1] = 251;
-        pigmentRgb[j + 2] = 247;
+        pigmentRgb[j] = 252; pigmentRgb[j + 1] = 251; pigmentRgb[j + 2] = 247;
         washDensity[i] = Math.min(washDensity[i], 0.04);
       }
     }
   }
 
-  // 6. Final Composite (Dried + Wet Preview)
+  // 8. Final Composite (Dried + Wet Preview)
   compositeWatercolorRect(
-    {
-      width,
-      height,
-      pigmentRgb,
-      washDensity,
-      paperHeight,
-      maskingMap,
-      backrunMap,
-      compositeRgba,
-      wetPreviewRgba,
-    },
+    { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba, wetPreviewRgba },
     params.paperHex,
     params.dryingShift
   );
 
-  // 7. Usage Stats, 2-Pigment Mix Recipes & Section 12 Common Problems Preflight
+  // 9. Usage Stats, 2-Pigment Mix Recipes & Section 12 Common Problems Preflight
   const pigments: WatercolorPigmentUsage[] = activePigments
     .map((p, idx) => ({
       index: idx,
@@ -1087,11 +1459,7 @@ export function generateWatercolor(
       };
     });
 
-  let reservedPx = 0;
-  let totalGlazes = 0;
-  let overworkedPx = 0;
-  let bloomPx = 0;
-  let granPx = 0;
+  let reservedPx = 0, totalGlazes = 0, overworkedPx = 0, bloomPx = 0, granPx = 0;
   for (let i = 0; i < n; i++) {
     if (maskingMap[i] > 0.35 || washDensity[i] < 0.02) reservedPx++;
     const gc = glazeCountMap[i];
@@ -1167,6 +1535,7 @@ export function generateWatercolor(
     wetPreviewRgba,
     threeValueRgba,
     underpaintingRgba,
+    washShapesRgba,
     pigmentRgb,
     washDensity,
     paperHeight,

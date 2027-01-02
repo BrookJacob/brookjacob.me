@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { generateWatercolor } from '../watercolorEngine';
 import {
   DEFAULT_WATERCOLOR_PARAMS,
+  type WatercolorStyleMode,
   type WatercolorUnderpaintingType,
 } from '../watercolorTypesAndComposite';
 
@@ -146,5 +147,66 @@ describe('watercolorEngine', () => {
     };
 
     expect(meanAdjDiff(loose.compositeRgba)).toBeLessThan(meanAdjDiff(fine.compositeRgba));
+  });
+
+  it('produces distinct painterly results across all 4 WatercolorStyleModes and populates washShapesRgba', () => {
+    const src = makeTestImage(64, 48);
+    const styles: WatercolorStyleMode[] = [
+      'layered-glaze',
+      'loose-alla-prima',
+      'line-and-wash',
+      'botanical-crisp',
+    ];
+    const signatures = new Set<string>();
+
+    for (const styleMode of styles) {
+      const res = generateWatercolor(src, 64, 48, {
+        ...DEFAULT_WATERCOLOR_PARAMS,
+        tapeBorderPct: 0,
+        styleMode,
+      });
+      expect(res.washShapesRgba.length).toBe(64 * 48 * 4);
+      // Sample across highlight, midtone, edge, and shadow
+      const pts = [
+        (16 * 64 + 28) * 4,
+        (24 * 64 + 34) * 4,
+        (32 * 64 + 42) * 4,
+        (38 * 64 + 52) * 4,
+      ];
+      const sig = pts
+        .map((o) => `${res.compositeRgba[o]},${res.compositeRgba[o + 1]},${res.compositeRgba[o + 2]}`)
+        .join('|');
+      signatures.add(sig);
+    }
+
+    expect(signatures.size).toBe(4);
+  });
+
+  it('streams progressive frames via onProgress across wash passes', () => {
+    const src = makeTestImage(64, 48);
+    const stages: string[] = [];
+    let previewCount = 0;
+
+    generateWatercolor(
+      src,
+      64,
+      48,
+      {
+        ...DEFAULT_WATERCOLOR_PARAMS,
+        tapeBorderPct: 0,
+        glazePasses: 3,
+      },
+      {
+        onProgress: (progress) => {
+          stages.push(progress.stage);
+          if (progress.rgba && progress.rgba.length === 64 * 48 * 4) {
+            previewCount++;
+          }
+        },
+      }
+    );
+
+    expect(stages.length).toBeGreaterThanOrEqual(3);
+    expect(previewCount).toBeGreaterThanOrEqual(2);
   });
 });
