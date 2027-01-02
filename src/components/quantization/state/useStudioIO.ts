@@ -522,13 +522,13 @@ export const useStudioIO = ({
   const handleSendToStudio = async (
     targetStudio: Extract<
       StudioId,
-      'proof-comparator' | 'block-transfer' | 'ink-calibrator' | 'engraving-hatching'
+      'proof-comparator' | 'block-transfer' | 'ink-calibrator' | 'engraving-hatching' | 'watercolor'
     >
   ) => {
     setBundleExporting(true);
     setLoadError(null);
     try {
-      if (targetStudio === 'engraving-hatching') {
+      if (targetStudio === 'engraving-hatching' || targetStudio === 'watercolor') {
         const payload = await buildOutputPngPayload();
         if (!payload) return;
         const bytes = new Uint8Array(await payload.blob.arrayBuffer());
