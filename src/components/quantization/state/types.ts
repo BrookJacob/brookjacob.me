@@ -4,7 +4,7 @@ export type QuantizationWorkerApi = ReturnType<typeof useQuantizationWorker>;
 
 export type StudioMode = 'simple' | 'pro';
 
-export type InspectorTab = 'adjust' | 'layers' | 'carve';
+export type InspectorTab = 'image' | 'adjust' | 'layers' | 'carve';
 
 export type RailTool = 'pan' | 'zoom' | 'eyedropper' | 'brush' | 'fill' | 'lasso' | 'carve' | 'restore';
 

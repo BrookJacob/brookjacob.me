@@ -1008,6 +1008,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           mobileSummaryMeta={`${displayWidth} · ${layout.cols}×${layout.rows} ${TRANSFER_SHEETS[config.sheetId].shortLabel}`}
           studioMode={ws.studioMode}
           activeRailTool={ws.activeRailTool}
+          defaultTab="tiling"
           simpleContent={
             <>
               <div className="space-y-2">
@@ -1024,11 +1025,10 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           }
           tabs={[
             {
-              id: 'tiling',
-              label: 'Tiling',
-              badge: `${layout.cols}×${layout.rows}`,
+              id: 'image',
+              label: 'Image',
               content: (
-                <Accordion.Root type="multiple" defaultValue={['source', 'tiling']}>
+                <Accordion.Root type="multiple" defaultValue={['source']}>
                   <StudioSection value="source" title="Artwork & Project" badge={bundle ? `ZIP (${bundle.manifest.passes.length}P)` : ws.imageTransformsSummary ?? image.selectedPresetLabel}>
                     {artworkSourcePanel}
                     <SliderField
@@ -1043,7 +1043,15 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                       onChange={setMaxDimension}
                     />
                   </StudioSection>
-
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'tiling',
+              label: 'Tiling',
+              badge: `${layout.cols}×${layout.rows}`,
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['tiling']}>
                   <StudioSection value="tiling" title="Physical Size & Tiling" badge={`${layout.cols}×${layout.rows} ${TRANSFER_SHEETS[config.sheetId].shortLabel}`}>
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium">Display Units</span>

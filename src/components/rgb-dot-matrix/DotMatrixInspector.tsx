@@ -350,8 +350,8 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
     </>
   );
 
-  const colorTabContent = (
-    <Accordion.Root type="multiple" defaultValue={['source', 'color']}>
+  const imageTabContent = (
+    <Accordion.Root type="multiple" defaultValue={['source']}>
       <StudioSection value="source" title="Image" badge={imageTransformsSummary ?? selectedPresetLabel}>
         {artworkPanel}
         <SliderField
@@ -370,7 +370,11 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           }
         />
       </StudioSection>
+    </Accordion.Root>
+  );
 
+  const colorTabContent = (
+    <Accordion.Root type="multiple" defaultValue={['color']}>
       <StudioSection value="color" title="Color & Ink" badge={colorBadge}>
           <ToggleGroup.Root
             type="single"
@@ -974,8 +978,10 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
       mobileSummaryMeta={`${colorBadge} · ${preflightBadge}`}
       studioMode={studioMode}
       activeRailTool={activeRailTool}
+      defaultTab="color"
       simpleContent={simpleContent}
       tabs={[
+        { id: 'image', label: 'Image', content: imageTabContent },
         { id: 'color', label: 'Color', content: colorTabContent },
         { id: 'halftone', label: 'Halftone', content: halftoneTabContent },
         {
