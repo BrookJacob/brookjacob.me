@@ -17,7 +17,7 @@ export interface WebsiteHoverCardProps {
   title: string;
   description: string;
   domain: string;
-  images: string[];
+  images?: string[];
   accentColor?: 'blue' | 'accent';
   className?: string;
 }
@@ -99,10 +99,10 @@ export const WebsiteHoverCard: React.FC<WebsiteHoverCardProps> = ({
             </a>
           </div>
 
-          {/* Rotating Image Carousel Container */}
-          <div className="relative w-full h-44 rounded-lg overflow-hidden border border-paper-border/60 dark:border-carbon-border/60 bg-paper-border/20 dark:bg-carbon-border/20 mb-3 group">
-            {images.length > 0 ? (
-              images.map((src, index) => {
+          {/* Rotating Image Carousel Container (rendered only when preview images are provided) */}
+          {images.length > 0 && (
+            <div className="relative w-full h-44 rounded-lg overflow-hidden border border-paper-border/60 dark:border-carbon-border/60 bg-paper-border/20 dark:bg-carbon-border/20 mb-3 group">
+              {images.map((src, index) => {
                 const hasError = imageErrorMap[index];
                 const isActive = index === activeIndex;
 
@@ -133,34 +133,25 @@ export const WebsiteHoverCard: React.FC<WebsiteHoverCardProps> = ({
                     )}
                   </div>
                 );
-              })
-            ) : (
-              <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-paper-border/30 to-paper-border/10 dark:from-carbon-border/30 dark:to-carbon-border/10">
-                <span className="font-serif text-sm font-bold text-paper-text dark:text-carbon-text">
-                  {title}
-                </span>
-                <span className="text-xs text-paper-muted dark:text-carbon-muted mt-1 font-mono">
-                  {domain}
-                </span>
-              </div>
-            )}
+              })}
 
-            {/* Carousel Indicator Dots */}
-            {images.length > 1 && (
-              <div className="absolute bottom-2.5 left-0 right-0 z-20 flex justify-center items-center gap-1.5 pointer-events-none">
-                {images.map((_, idx) => (
-                  <span
-                    key={idx}
-                    className={`h-1.5 rounded-full transition-all duration-300 ${
-                      idx === activeIndex
-                        ? 'w-5 bg-paper-text dark:bg-carbon-text'
-                        : 'w-1.5 bg-paper-text/40 dark:bg-carbon-text/40'
-                    }`}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
+              {/* Carousel Indicator Dots */}
+              {images.length > 1 && (
+                <div className="absolute bottom-2.5 left-0 right-0 z-20 flex justify-center items-center gap-1.5 pointer-events-none">
+                  {images.map((_, idx) => (
+                    <span
+                      key={idx}
+                      className={`h-1.5 rounded-full transition-all duration-300 ${
+                        idx === activeIndex
+                          ? 'w-5 bg-paper-text dark:bg-carbon-text'
+                          : 'w-1.5 bg-paper-text/40 dark:bg-carbon-text/40'
+                      }`}
+                    />
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Description & Link Title */}
           <div>
