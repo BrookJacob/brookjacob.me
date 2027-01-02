@@ -17,7 +17,6 @@ import type { SamplingMethod } from '../../../lib/quantization';
 import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
 import { ColorField } from '../ColorField';
-import { RecipePicker } from '../RecipePicker';
 import {
   STUDIO_WORKING_RES_DEFAULT,
   STUDIO_WORKING_RES_MAX,
@@ -160,21 +159,13 @@ const ImageSection: FC = () => {
 };
 
 const PaletteSection: FC = () => {
-  const { snapshot, history } = useStudio();
-  const { settings, dispatchSettings, setPaletteSize, handleApplyRecipe } = snapshot;
+  const { snapshot } = useStudio();
+  const { settings, dispatchSettings, setPaletteSize } = snapshot;
   const colorSpaceId = useId();
   const samplingMethodId = useId();
 
   return (
     <Section value="palette" title="Palette" badge={`${settings.paletteSize} inks`}>
-      <div className="flex items-center justify-between gap-2 pb-1">
-        <span className="text-[11px] text-paper-muted dark:text-carbon-muted">Starting recipe</span>
-        <RecipePicker
-          onApplyRecipe={handleApplyRecipe}
-          hasEditsOrOverrides={history.hasEditsOrOverrides}
-        />
-      </div>
-
       <SliderField
         label="Total Ink Colors"
         helpSlot={<HelpTip topic="paletteSize" />}

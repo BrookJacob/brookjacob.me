@@ -51,6 +51,7 @@ import {
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
+  StudioRecipeDropdown,
   StudioRecipeNotesTab,
   StudioRecipePicker,
   StudioSection,
@@ -867,6 +868,15 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
     />
   );
 
+  const handleApplyRecipe = useCallback(
+    (r: StudioRecipeItem<Partial<TransferConfigState>>) => {
+      setActiveRecipeId(r.id);
+      history.update((prev) => ({ ...prev, config: { ...prev.config, ...r.payload } }), null);
+      ws.notify(`Applied "${r.label}" setup.`);
+    },
+    [history, ws]
+  );
+
   return (
     <StudioShell
       studioTitle="Block Transfer & Tiling Studio"
@@ -890,6 +900,16 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           shortTitle="Block Transfer"
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={handleApplyRecipe}
+                title="Transfer & Tiling Recipes"
+              />
+            ) : undefined
+          }
           canUndo={history.canUndo}
           canRedo={history.canRedo}
           isDefaultState={snapshotsEqual(history.state, INITIAL_SNAPSHOT)}
@@ -986,42 +1006,45 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           ariaLabel="Block transfer and tiling controls"
           mobileSummaryTitle={ws.studioMode === 'simple' ? 'Controls' : 'Inspector'}
           mobileSummaryMeta={`${displayWidth} · ${layout.cols}×${layout.rows} ${TRANSFER_SHEETS[config.sheetId].shortLabel}`}
-        >
-          {ws.studioMode === 'simple' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
+          studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
+          simpleContent={
+            <>
               <div className="space-y-2">
                 <span className="text-xs font-medium block">Artwork / Project</span>
                 {artworkSourcePanel}
               </div>
-              <StudioRecipePicker recipes={RECIPES} activeRecipeId={activeRecipeId} onSelect={(r) => { setActiveRecipeId(r.id); history.update((prev) => ({ ...prev, config: { ...prev.config, ...r.payload } }), null); ws.notify(`Applied "${r.label}" setup.`); }} label="Transfer Setups" />
+              <StudioRecipePicker recipes={RECIPES} activeRecipeId={activeRecipeId} onSelect={handleApplyRecipe} label="Transfer Setups" />
               <SliderField label="Target Block Width" value={unit === 'in' ? Math.max(3, Math.min(36, Math.round((config.artworkWidthMm / 25.4) * 2) / 2)) : Math.max(75, Math.min(920, Math.round(config.artworkWidthMm)))} min={unit === 'in' ? 3 : 75} max={unit === 'in' ? 36 : 920} step={unit === 'in' ? 0.5 : 10} valueDisplay={displayWidth} onChange={(v) => updateConfig({ artworkWidthMm: unit === 'in' ? v * 25.4 : v }, 'width')} />
               <StudioPreflightCard metrics={preflightMetrics.slice(0, 3)} />
               <button type="button" onClick={() => ws.setIsExportOpen(true)} className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer">
                 Export Tiled PDF / Jig SVG &rarr;
               </button>
-            </div>
-          ) : (
-            <Accordion.Root type="multiple" defaultValue={['source', 'tiling', 'transfer', 'jig']} className="flex-1 min-h-0 overflow-y-auto">
-              <StudioSection value="source" title="Artwork & Project" badge={bundle ? `ZIP (${bundle.manifest.passes.length}P)` : ws.imageTransformsSummary ?? image.selectedPresetLabel}>
-                {artworkSourcePanel}
-                <SliderField
-                  label="Working Resolution"
-                  value={maxDimension}
-                  min={STUDIO_WORKING_RES_MIN}
-                  max={STUDIO_WORKING_RES_MAX}
-                  step={50}
-                  showNumberInput
-                  numberSuffix="px"
-                  hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
-                  onChange={setMaxDimension}
-                />
-              </StudioSection>
+            </>
+          }
+          tabs={[
+            {
+              id: 'tiling',
+              label: 'Tiling',
+              badge: `${layout.cols}×${layout.rows}`,
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['source', 'tiling']}>
+                  <StudioSection value="source" title="Artwork & Project" badge={bundle ? `ZIP (${bundle.manifest.passes.length}P)` : ws.imageTransformsSummary ?? image.selectedPresetLabel}>
+                    {artworkSourcePanel}
+                    <SliderField
+                      label="Working Resolution"
+                      value={maxDimension}
+                      min={STUDIO_WORKING_RES_MIN}
+                      max={STUDIO_WORKING_RES_MAX}
+                      step={50}
+                      showNumberInput
+                      numberSuffix="px"
+                      hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
+                      onChange={setMaxDimension}
+                    />
+                  </StudioSection>
 
-              <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>
-                <StudioRecipePicker recipes={RECIPES} activeRecipeId={activeRecipeId} onSelect={(r) => { setActiveRecipeId(r.id); history.update((prev) => ({ ...prev, config: { ...prev.config, ...r.payload } }), null); ws.notify(`Applied "${r.label}" setup.`); }} label="One-click imposition setups" />
-              </StudioSection>
-
-              <StudioSection value="tiling" title="Physical Size & Tiling" badge={`${layout.cols}×${layout.rows} ${TRANSFER_SHEETS[config.sheetId].shortLabel}`}>
+                  <StudioSection value="tiling" title="Physical Size & Tiling" badge={`${layout.cols}×${layout.rows} ${TRANSFER_SHEETS[config.sheetId].shortLabel}`}>
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium">Display Units</span>
                   <div className="inline-flex rounded-md border border-paper-border dark:border-carbon-border text-[11px] font-mono overflow-hidden">
@@ -1052,9 +1075,16 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                 <SliderField label="Tile Tape Overlap" value={config.overlapMm} min={0} max={30} step={2} valueDisplay={`${config.overlapMm} mm`} onChange={(v) => updateConfig({ overlapMm: v }, 'overlap')} />
                 <SliderField label="Printer Edge Margin" value={config.printerMarginMm} min={6} max={25} step={1} valueDisplay={`${config.printerMarginMm} mm`} onChange={(v) => updateConfig({ printerMarginMm: v }, 'margin')} />
                 <StudioPreflightCard metrics={preflightMetrics} />
-              </StudioSection>
-
-              <StudioSection value="transfer" title="Transfer Preprocessing" badge={config.renderMode}>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'transfer',
+              label: 'Transfer',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['transfer']}>
+                  <StudioSection value="transfer" title="Transfer Preprocessing" badge={config.renderMode}>
                 <label className="block space-y-1 text-xs">
                   <span className="inline-flex items-center gap-1 font-medium">
                     <span>Output Style</span>
@@ -1079,9 +1109,16 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                     <input type="checkbox" checked={config.hatchCarvedAreas} onChange={(e) => updateConfig({ hatchCarvedAreas: e.target.checked })} className="accent-paper-accent cursor-pointer" />
                   </label>
                 )}
-              </StudioSection>
-
-              <StudioSection value="jig" title="Registration Jig & Ruler" badge={config.jigMode}>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'jig',
+              label: 'Jig',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['jig']}>
+                  <StudioSection value="jig" title="Registration Jig & Ruler" badge={config.jigMode}>
                 <label className="block space-y-1 text-xs">
                   <span className="font-medium">Jig Template</span>
                   <select value={config.jigMode} onChange={(e) => updateConfig({ jigMode: e.target.value as RegistrationJigMode })} className={STUDIO_SELECT_CLS}>
@@ -1098,10 +1135,12 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
                   <span>Include Overview Page &amp; 100 mm Ruler</span>
                   <input type="checkbox" checked={config.includeOverviewPage} onChange={(e) => updateConfig({ includeOverviewPage: e.target.checked })} className="accent-paper-accent cursor-pointer" />
                 </label>
-              </StudioSection>
-            </Accordion.Root>
-          )}
-        </StudioInspector>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+          ]}
+        />
       }
       overlays={
         <>
