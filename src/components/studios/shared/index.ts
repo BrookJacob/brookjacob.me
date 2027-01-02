@@ -9,6 +9,7 @@ export * from './FullscreenShell';
 export * from './StudioShell';
 export * from './StudioHeader';
 export * from './StudioToolRail';
+export * from './StudioToolOptionsBar';
 export * from './StudioViewHeader';
 export * from './SplitCompareStage';
 export * from './StudioInspector';

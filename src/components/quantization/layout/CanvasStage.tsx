@@ -219,7 +219,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
       )}
 
       {/* Contextual Paint Tool Options Bar (Pro mode only) */}
-      {viewMode !== 'key-block' && <ToolOptionsBar />}
+      {viewMode !== 'key-block' && <ToolOptionsBar isCompact={isCompact} />}
 
       {/* Stage Area */}
       <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
@@ -452,7 +452,7 @@ export const CanvasStage: FC<CanvasStageProps> = ({ isCompact = false }) => {
 
         {/* Subtle bottom-left pass readout pill */}
         {hasOutput && (
-          <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+          <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-1.25rem)] truncate px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
             {viewMode === 'source'
               ? `${imageSize.width}×${imageSize.height}`
               : viewMode === 'key-block'

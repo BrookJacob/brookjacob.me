@@ -17,6 +17,7 @@ import { useStudio } from '../state/useStudio';
 import type { CarveMode, PaintTool } from '../state/types';
 import { HelpTip } from '../HelpTip';
 import { IconClose } from '../../studios/shared/StudioIcons';
+import { StudioToolOptionsBar } from '../../studios/shared/StudioToolOptionsBar';
 
 const TOOL_LABELS: Record<PaintTool, string> = {
   none: 'Edits',
@@ -28,7 +29,11 @@ const TOOL_LABELS: Record<PaintTool, string> = {
   restore: 'Restore',
 };
 
-export const ToolOptionsBar: FC = () => {
+export interface ToolOptionsBarProps {
+  isCompact?: boolean;
+}
+
+export const ToolOptionsBar: FC<ToolOptionsBarProps> = ({ isCompact = false }) => {
   const { snapshot, history, view, ui, worker, paint } = useStudio();
   const { inks } = worker;
   const activeTool = paint.paintTool;
@@ -48,12 +53,41 @@ export const ToolOptionsBar: FC = () => {
   const stackedIndices = Array.from({ length: inks.length }, (_, i) => inks.length - 1 - i);
 
   return (
-    <div
-      role="toolbar"
-      aria-label="Active tool options"
-      className="px-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0"
+    <StudioToolOptionsBar
+      isCompact={isCompact}
+      position="inline"
+      ariaLabel="Active tool options"
+      compactSummary={
+        <>
+          {showInkPicker && inks.length > 0 && (
+            <span
+              className="w-3 h-3 rounded-xs border border-black/25 shrink-0"
+              style={{ backgroundColor: paint.activeInkColor }}
+            />
+          )}
+          <span className="truncate font-semibold">
+            {TOOL_LABELS[activeTool]}
+            {isBrushLike ? ` · ${paint.brushSize}px` : ''}
+            {activeTool === 'none' && history.editedPixelCount > 0
+              ? ` (${history.editedPixelCount.toLocaleString()})`
+              : ''}
+          </span>
+        </>
+      }
+      compactTrailing={
+        activeTool !== 'none' ? (
+          <button
+            type="button"
+            onClick={() => ui.selectRailTool('pan')}
+            aria-label="Exit paint tool and return to Pan (V)"
+            title="Done (V)"
+            className="min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/30 dark:hover:bg-carbon-border/30 cursor-pointer"
+          >
+            <IconClose className="w-3.5 h-3.5" />
+          </button>
+        ) : undefined
+      }
     >
-      <div className="max-w-full flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/92 dark:bg-carbon-bg/92 backdrop-blur-sm shadow-xs text-[11px]">
         {/* Tool Label + Help */}
         <span className="inline-flex items-center gap-1 font-semibold text-paper-text dark:text-carbon-text shrink-0">
           <span>{TOOL_LABELS[activeTool]}</span>
@@ -244,7 +278,6 @@ export const ToolOptionsBar: FC = () => {
             <IconClose className="w-3.5 h-3.5" />
           </button>
         )}
-      </div>
-    </div>
+    </StudioToolOptionsBar>
   );
 };
