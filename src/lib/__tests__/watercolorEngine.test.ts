@@ -398,4 +398,106 @@ describe('watercolorEngine', () => {
     }
     expect(seamDiff).toBeGreaterThan(200);
   });
+
+  it('preserves distinct blue sky, forest green valley, and warm autumn foliage hues without collapsing into gray', () => {
+    const w = 96;
+    const h = 72;
+    const landscape = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        if (y < 24) {
+          // Bright blue sky
+          landscape[o] = 112;
+          landscape[o + 1] = 178;
+          landscape[o + 2] = 242;
+        } else if (y < 48) {
+          // Muted olive/forest green valley
+          landscape[o] = 86;
+          landscape[o + 1] = 118;
+          landscape[o + 2] = 74;
+        } else {
+          // Warm crimson/burnt-orange autumn trees
+          landscape[o] = 158;
+          landscape[o + 1] = 68;
+          landscape[o + 2] = 36;
+        }
+        landscape[o + 3] = 255;
+      }
+    }
+
+    const res = generateWatercolor(landscape, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+    });
+
+    const bandAvg = (y0: number, y1: number) => {
+      let r = 0, g = 0, b = 0, cnt = 0;
+      for (let y = y0; y < y1; y++) {
+        for (let x = 8; x < w - 8; x++) {
+          const o = (y * w + x) * 4;
+          r += res.compositeRgba[o];
+          g += res.compositeRgba[o + 1];
+          b += res.compositeRgba[o + 2];
+          cnt++;
+        }
+      }
+      return { r: r / cnt, g: g / cnt, b: b / cnt };
+    };
+
+    const sky = bandAvg(4, 20);
+    const valley = bandAvg(28, 44);
+    const trees = bandAvg(52, 68);
+
+    // Sky must stay visibly blue (not washed out to blank white)
+    expect(sky.b - sky.r).toBeGreaterThan(25);
+    // Green forest valley must retain green dominance (not collapse into purple/gray)
+    expect(valley.g).toBeGreaterThan(valley.r + 4);
+    expect(valley.g).toBeGreaterThan(valley.b + 4);
+    // Foreground autumn trees must remain distinctly warm red-orange
+    expect(trees.r - trees.b).toBeGreaterThan(35);
+
+    // Multiple pigment families should be active (not >85% collapsed to Ultramarine + Burnt Sienna)
+    const activeCount = res.pigments.filter((p) => p.coveragePct >= 5).length;
+    expect(activeCount).toBeGreaterThanOrEqual(3);
+  });
+
+  it('produces seamless cold-press paper grain across the 512px tile boundary', () => {
+    const w = 528;
+    const h = 32;
+    const flat = new Uint8ClampedArray(w * h * 4);
+    for (let i = 0; i < w * h; i++) {
+      const o = i * 4;
+      flat[o] = 140;
+      flat[o + 1] = 175;
+      flat[o + 2] = 215;
+      flat[o + 3] = 255;
+    }
+
+    const res = generateWatercolor(
+      flat,
+      w,
+      h,
+      {
+        ...DEFAULT_WATERCOLOR_PARAMS,
+        paperFinish: 'cold-press',
+        tapeBorderPct: 0,
+        maskingFluidEnabled: false,
+      },
+      { previewOnly: true }
+    );
+
+    // Compare mean step across x = 511 -> 512 against neighboring interior column steps
+    let seamStep = 0;
+    let interiorStep = 0;
+    for (let y = 2; y < h - 2; y++) {
+      const row = y * w;
+      seamStep += Math.abs(res.paperHeight[row + 512] - res.paperHeight[row + 511]);
+      interiorStep += Math.abs(res.paperHeight[row + 510] - res.paperHeight[row + 509]);
+    }
+    const avgSeam = seamStep / (h - 4);
+    const avgInterior = interiorStep / (h - 4);
+    expect(avgSeam).toBeLessThan(avgInterior * 1.45 + 0.02);
+  });
 });
