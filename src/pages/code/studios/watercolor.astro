@@ -1,0 +1,86 @@
+---
+/**
+ * Watercolor Studio Page (/code/studios/watercolor)
+ *
+ * Interactive browser studio for transparent watercolor planning & simulation
+ * grounded in `docs/Watercolor Crash Course.md`: split-primary Pigment Index
+ * tubes + Neocolor II liquid wash palette, Tea-to-Butter consistency, paper
+ * wetness states, 5 underpainting types, granulation/staining lifting physics,
+ * and printable mixing/glazing cards.
+ *
+ * @page
+ */
+import Navigation from '../../../components/Navigation.astro';
+import Footer from '../../../components/Footer.astro';
+import HeadFonts from '../../../components/HeadFonts.astro';
+import StudioSwitcher from '../../../components/studios/StudioSwitcher.astro';
+import { WatercolorStudio } from '../../../components/WatercolorStudio';
+import '../../../styles/global.css';
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" />
+    <HeadFonts />
+    <title>Watercolor Studio — Jacob Brook</title>
+    <meta
+      name="description"
+      content="Plan and simulate transparent watercolor washes using Pigment Index split-primary palettes or water-soluble Neocolor II washes, complete with 5 underpainting modes, 3-value thumbnails, granulation/staining lifting, and printable mixing & glazing grids."
+    />
+  </head>
+  <body class="min-h-screen flex flex-col justify-between overflow-x-hidden">
+    <Navigation activeDomain="code" activeSection="studios" />
+
+    <main class="flex-grow max-w-[1600px] w-full mx-auto px-4 sm:px-6 py-6 min-w-0">
+      <StudioSwitcher activeStudio="watercolor" />
+
+      <header class="mb-2">
+        <span class="text-[11px] font-mono uppercase tracking-widest font-semibold text-blue-600 dark:text-blue-400">
+          Transparent Glazing · Water Control · Mixed-Media Planning
+        </span>
+        <h1 class="font-serif text-2xl sm:text-3xl font-extrabold text-paper-text dark:text-carbon-text mt-1">
+          Watercolor Studio
+        </h1>
+        <p class="text-sm text-paper-muted dark:text-carbon-muted mt-1 max-w-2xl font-serif">
+          Reserve bare paper whites, explore all five classical underpainting strategies, test split-primary Pigment Index mixes or liquid Caran d&apos;Ache Neocolor II washes, and print 1:1 light-pencil &amp; masking transfer guides.
+        </p>
+      </header>
+
+      <WatercolorStudio client:load />
+
+      <section class="mt-8 pt-6 border-t border-paper-border dark:border-carbon-border grid grid-cols-1 md:grid-cols-3 gap-6 text-sm">
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Transparent Kubelka–Munk Glazing
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Models light passing through ordered Tea-to-Butter glazes and bouncing off 300gsm Cold Press, Hot Press, or Rough cotton paper—capturing drying shifts, granulating mineral settling, and staining resistance.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Crash-Course Water Control &amp; Underpaintings
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Switch between Glossy, Satin, Damp (bloom danger zone), and Dry paper states, preview all five underpainting methods, and inspect 3-Value Thumbnails alongside live Common Problems preflight.
+          </p>
+        </div>
+
+        <div class="p-4 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg">
+          <h2 class="font-serif text-base font-bold text-paper-text dark:text-carbon-text mb-1.5">
+            Split-Primary Tubes &amp; Neocolor II Mixed Media
+          </h2>
+          <p class="text-xs text-paper-muted dark:text-carbon-muted leading-relaxed m-0">
+            Build interactive N×N Mixing Charts and Glazing Grids for the 8-pigment starter palette, 14-tube studio set, or dissolved Neocolor II sticks—then hand off your underpainting straight to Pastel &amp; Chalk Studio.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <Footer />
+  </body>
+</html>

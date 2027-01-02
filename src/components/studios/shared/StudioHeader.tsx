@@ -2,7 +2,7 @@
  * Reusable boilerplate studio header bar.
  * Supports opt-in Simple | Pro toggle, Undo/Redo, Reset, Shortcuts (?), Full Screen, and Export.
  */
-import type { FC, RefObject } from 'react';
+import type { FC, ReactNode, RefObject } from 'react';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import * as Toggle from '@radix-ui/react-toggle';
 import { IconCollapse, IconExpand, IconExport, IconRedo, IconReset, IconUndo } from './StudioIcons';
@@ -29,6 +29,8 @@ export interface StudioHeaderProps {
   onOpenShortcuts?: () => void;
   onFullscreenChange: (pressed: boolean) => void;
   onOpenExport: () => void;
+  /** Optional studio-specific compact action buttons rendered before Export. */
+  extraActions?: ReactNode;
 }
 
 export const StudioHeader: FC<StudioHeaderProps> = ({
@@ -50,6 +52,7 @@ export const StudioHeader: FC<StudioHeaderProps> = ({
   onOpenShortcuts,
   onFullscreenChange,
   onOpenExport,
+  extraActions,
 }) => (
   <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shrink-0 min-w-0">
     <div className="flex items-center gap-2 min-w-0">
@@ -161,6 +164,8 @@ export const StudioHeader: FC<StudioHeaderProps> = ({
           ?
         </button>
       )}
+
+      {extraActions}
 
       <Toggle.Root
         ref={fullscreenButtonRef}

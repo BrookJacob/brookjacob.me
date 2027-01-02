@@ -14,6 +14,7 @@ export type StudioId =
   | 'engraving-hatching'
   | 'aquatint-mezzotint'
   | 'pastel-chalk'
+  | 'watercolor'
   | 'block-transfer'
   | 'ink-calibrator'
   | 'proof-comparator';
@@ -93,6 +94,18 @@ export const STUDIOS: StudioMeta[] = [
     outputSummary:
       'Caran d’Ache Neocolor II 30-set matching, laid/sanded/canvas heightmaps, impasto relief, 300 DPI PNG & stick card',
     techTags: ['Neocolor II (30)', 'Soft & Oil Pastel', 'Paper Tooth', 'Structure Tensor'],
+  },
+  {
+    id: 'watercolor',
+    slug: 'watercolor',
+    category: 'design',
+    title: 'Watercolor Studio',
+    shortTitle: 'Watercolor',
+    tagline:
+      'Plan and simulate transparent watercolor washes with split-primary Pigment Index tubes or Neocolor II liquid palettes, Tea-to-Butter water control, 5 underpainting types, granulation & staining physics, and printable mixing & glazing grids.',
+    outputSummary:
+      'Transparent K-M glazes, 3-Value Thumbnail, Masking Whites transfer PDF, Mixing/Glazing cards & Pastel Studio handoff',
+    techTags: ['Kubelka-Munk Glazes', 'Split-Primary / NC-II', 'Granulation & Lift', '3-Value Plan'],
   },
   {
     id: 'ink-calibrator',
