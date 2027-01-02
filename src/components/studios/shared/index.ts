@@ -40,4 +40,5 @@ export * from './useStudioWorkspace';
 export * from './StudioArtworkSourcePanel';
 export * from './StudioCanvasStage';
 export * from './StudioExportDialog';
+export * from './StudioPwaStatus';
 export type { StudioTransferTileTabProps, TransferTileSource } from './StudioTransferTileTab';

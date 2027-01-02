@@ -7,6 +7,7 @@
  *  3. dist/code   -> deployed to code-portfolio (developer.brookjacob.studio)
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -52,7 +53,13 @@ const rootEntries = fs.readdirSync(distDir, { withFileTypes: true });
 // Contains portal index.html, blog, images, _astro, but NO prints/ or code/
 fs.mkdirSync(portalDir, { recursive: true });
 for (const entry of rootEntries) {
-  if (entry.name !== 'portal' && entry.name !== 'prints' && entry.name !== 'code') {
+  if (
+    entry.name !== 'portal' &&
+    entry.name !== 'prints' &&
+    entry.name !== 'code' &&
+    entry.name !== 'studios-sw.js' &&
+    entry.name !== 'studios-manifest.webmanifest'
+  ) {
     const srcPath = path.join(distDir, entry.name);
     const destPath = path.join(portalDir, entry.name);
     if (entry.isDirectory()) {
@@ -73,7 +80,15 @@ if (fs.existsSync(printsDir)) {
   fs.mkdirSync(printsDir, { recursive: true });
 
   for (const entry of rootEntries) {
-    if (entry.name !== 'portal' && entry.name !== 'prints' && entry.name !== 'code' && entry.name !== 'index.html' && entry.name !== 'blog') {
+    if (
+      entry.name !== 'portal' &&
+      entry.name !== 'prints' &&
+      entry.name !== 'code' &&
+      entry.name !== 'index.html' &&
+      entry.name !== 'blog' &&
+      entry.name !== 'studios-sw.js' &&
+      entry.name !== 'studios-manifest.webmanifest'
+    ) {
       const srcPath = path.join(distDir, entry.name);
       const destPath = path.join(printsDir, entry.name);
       if (entry.isDirectory()) {
@@ -135,7 +150,90 @@ if (fs.existsSync(codeDir)) {
   }
 
   fs.rmSync(tempCodeDir, { recursive: true, force: true });
+
+  // Configure offline-first Studios PWA for developer.brookjacob.studio (/studios/*)
+  configureStudiosPwa(codeDir);
+
   console.log('✅ Created isolated dist/code output for developer.brookjacob.studio');
+}
+
+function walkFilesSync(dir, baseDir = dir) {
+  const results = [];
+  if (!fs.existsSync(dir)) return results;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...walkFilesSync(full, baseDir));
+    } else {
+      const rel = path.relative(baseDir, full).split(path.sep).join('/');
+      results.push({ full, url: `/${rel}` });
+    }
+  }
+  return results;
+}
+
+function configureStudiosPwa(targetCodeDir) {
+  const manifestPath = path.join(targetCodeDir, 'studios-manifest.webmanifest');
+  if (fs.existsSync(manifestPath)) {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.id = '/studios/';
+    manifest.start_url = '/studios/';
+    manifest.scope = '/';
+    if (Array.isArray(manifest.shortcuts)) {
+      manifest.shortcuts = manifest.shortcuts.map((sc) => ({
+        ...sc,
+        url: typeof sc.url === 'string' ? sc.url.replace(/^\/code\/studios/, '/studios') : sc.url,
+      }));
+    }
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+  }
+
+  const swPath = path.join(targetCodeDir, 'studios-sw.js');
+  if (!fs.existsSync(swPath)) return;
+
+  const PRECACHE_EXT_RE = /\.(html|js|mjs|css|wasm|woff2|svg|png|ico|webmanifest)$/i;
+  const precacheFiles = [];
+
+  for (const subDir of ['studios', '_astro', 'icons']) {
+    const files = walkFilesSync(path.join(targetCodeDir, subDir), targetCodeDir);
+    for (const f of files) {
+      if (PRECACHE_EXT_RE.test(f.url)) {
+        precacheFiles.push(f);
+      }
+    }
+  }
+
+  for (const rootFile of ['favicon.svg', 'favicon.ico', 'studios-manifest.webmanifest']) {
+    const full = path.join(targetCodeDir, rootFile);
+    if (fs.existsSync(full)) {
+      precacheFiles.push({ full, url: `/${rootFile}` });
+    }
+  }
+
+  precacheFiles.sort((a, b) => a.url.localeCompare(b.url));
+
+  const hash = crypto.createHash('sha256');
+  for (const f of precacheFiles) {
+    hash.update(f.url);
+    hash.update(fs.readFileSync(f.full));
+  }
+  const cacheVersion = `studios-${hash.digest('hex').slice(0, 12)}`;
+  const precacheUrls = precacheFiles.map((f) => f.url);
+
+  let swSource = fs.readFileSync(swPath, 'utf8');
+  swSource = swSource
+    .replace(
+      /\/\*__PWA_CACHE_VERSION__\*\/[\s\S]*?\/\*__END__\*\//,
+      JSON.stringify(cacheVersion)
+    )
+    .replace(
+      /\/\*__PWA_PRECACHE_URLS__\*\/[\s\S]*?\/\*__END__\*\//,
+      JSON.stringify(precacheUrls, null, 2)
+    );
+  fs.writeFileSync(swPath, swSource, 'utf8');
+  console.log(
+    `✅ Configured Studios PWA Service Worker (${cacheVersion}, ${precacheUrls.length} precached assets)`
+  );
 }
 
 console.log('🎉 Isolated multi-site build preparation complete!');

@@ -1,0 +1,59 @@
+{
+  "id": "/code/studios/",
+  "name": "Jacob Brook Printmaking Studios",
+  "short_name": "Studios",
+  "description": "Offline-capable computational printmaking and painting studios: Quantization, Watercolor, Pastel & Chalk, Aquatint, Engraving, RGB Dot Matrix, Block Transfer, and Ink & Proof Lab.",
+  "start_url": "/code/studios/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#FBF9F5",
+  "theme_color": "#1C1B1A",
+  "categories": ["graphics", "productivity", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quantization Studio",
+      "short_name": "Quantization",
+      "url": "/code/studios/quantization",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Watercolor Studio",
+      "short_name": "Watercolor",
+      "url": "/code/studios/watercolor",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Pastel & Chalk Studio",
+      "short_name": "Pastel",
+      "url": "/code/studios/pastel-chalk",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Ink & Proof Lab",
+      "short_name": "Ink Lab",
+      "url": "/code/studios/ink-calibrator",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}
