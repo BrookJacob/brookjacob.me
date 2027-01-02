@@ -13,7 +13,7 @@ import { NEAR_DUPLICATE_DELTA_E } from '../../../lib/colorMath';
 import { useStudio } from '../state/useStudio';
 import type { InspectorTab } from '../state/types';
 import { SimplePanel } from '../inspector/SimplePanel';
-import { AdjustTab } from '../inspector/AdjustTab';
+import { AdjustTab, ImageTab } from '../inspector/AdjustTab';
 import { LayersTab } from '../inspector/LayersTab';
 import { CarveTab } from '../inspector/CarveTab';
 import { BottomSheet, type SheetSnap } from '../../studios/shared/BottomSheet';
@@ -50,7 +50,7 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
       <Tabs.Root
         value={ui.inspectorTab}
         onValueChange={(next) => {
-          if (next === 'adjust' || next === 'layers' || next === 'carve') {
+          if (next === 'image' || next === 'adjust' || next === 'layers' || next === 'carve') {
             ui.setInspectorTab(next as InspectorTab);
           }
         }}
@@ -58,17 +58,23 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
       >
         <Tabs.List
           aria-label="Inspector sections"
-          className="grid grid-cols-3 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 shrink-0 text-xs font-semibold"
+          className="grid grid-cols-4 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 shrink-0 text-xs font-semibold"
         >
           <Tabs.Trigger
+            value="image"
+            className="min-h-[36px] pointer-coarse:min-h-[42px] px-1.5 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+          >
+            Image
+          </Tabs.Trigger>
+          <Tabs.Trigger
             value="adjust"
-            className="min-h-[36px] pointer-coarse:min-h-[42px] px-2 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            className="min-h-[36px] pointer-coarse:min-h-[42px] px-1.5 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
           >
             Adjust
           </Tabs.Trigger>
           <Tabs.Trigger
             value="layers"
-            className="min-h-[36px] pointer-coarse:min-h-[42px] px-2 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            className="min-h-[36px] pointer-coarse:min-h-[42px] px-1.5 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
           >
             <span>Layers</span>
             <span className="text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
@@ -84,7 +90,7 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
           </Tabs.Trigger>
           <Tabs.Trigger
             value="carve"
-            className="min-h-[36px] pointer-coarse:min-h-[42px] px-2 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+            className="min-h-[36px] pointer-coarse:min-h-[42px] px-1.5 py-2 border-b-2 border-transparent text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=active]:border-paper-accent dark:data-[state=active]:border-carbon-accent data-[state=active]:text-paper-text dark:data-[state=active]:text-carbon-text cursor-pointer inline-flex items-center justify-center gap-1 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
           >
             <span>Carve</span>
             {warningCount > 0 && (
@@ -102,7 +108,11 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
           </Tabs.Trigger>
         </Tabs.List>
 
-        <Tabs.Content value="adjust" className="flex-1 min-h-0 overflow-y-auto focus:outline-none">
+        <Tabs.Content value="image" className="flex-1 min-h-0 overflow-y-auto focus:outline-none data-[state=inactive]:hidden">
+          <ImageTab />
+        </Tabs.Content>
+
+        <Tabs.Content value="adjust" className="flex-1 min-h-0 overflow-y-auto focus:outline-none data-[state=inactive]:hidden">
           <AdjustTab />
         </Tabs.Content>
 
@@ -125,8 +135,12 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
   if (isCompact) {
     const quickTabs =
       ui.studioMode === 'pro' ? (
-        <div role="group" aria-label="Quick open inspector tab" className="flex items-center gap-1">
-          {(['adjust', 'layers', 'carve'] as const).map((tab) => {
+        <div
+          role="group"
+          aria-label="Quick open inspector tab"
+          className="flex items-center gap-1 overflow-x-auto max-w-full"
+        >
+          {(['image', 'adjust', 'layers', 'carve'] as const).map((tab) => {
             const active = sheetSnap !== 'peek' && ui.inspectorTab === tab;
             return (
               <button
@@ -136,7 +150,7 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
                   ui.setInspectorTab(tab);
                   setSheetSnap((prev) => (prev === 'peek' ? 'half' : prev));
                 }}
-                className={`min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer transition-colors ${
+                className={`min-h-[30px] px-2 py-1 rounded-lg text-[11px] font-semibold capitalize cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
                   active
                     ? 'bg-paper-text text-paper-bg dark:bg-carbon-text dark:text-carbon-bg'
                     : 'bg-paper-border/25 dark:bg-carbon-border/30 text-paper-text dark:text-carbon-text hover:bg-paper-border/40'

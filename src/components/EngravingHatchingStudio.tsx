@@ -704,6 +704,7 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           mobileSummaryMeta={result ? `${result.preflight.physicalWidthMm}mm · ${params.pattern}` : undefined}
           studioMode={ws.studioMode}
           activeRailTool={ws.activeRailTool}
+          defaultTab="pattern"
           simpleContent={
             <>
               <div className="space-y-2">
@@ -721,15 +722,22 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           }
           tabs={[
             {
-              id: 'pattern',
-              label: 'Pattern',
+              id: 'image',
+              label: 'Image',
               content: (
-                <Accordion.Root type="multiple" defaultValue={['source', 'pattern']}>
+                <Accordion.Root type="multiple" defaultValue={['source']}>
                   <StudioSection value="source" title="Image" badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}>
                     {artworkSourcePanel}
                     <SliderField label="Working Resolution" value={maxDimension} min={STUDIO_WORKING_RES_MIN} max={STUDIO_WORKING_RES_MAX} step={50} showNumberInput numberSuffix="px" hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`} onChange={setMaxDimension} />
                   </StudioSection>
-
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'pattern',
+              label: 'Pattern',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['pattern']}>
                   <StudioSection value="pattern" title="Pattern & Gouge Geometry" badge={params.pattern}>
                 <ToggleGroup.Root type="single" value={params.pattern} onValueChange={(v) => { if (v) updateParams({ pattern: v as EngravingPattern }); }} aria-label="Engraving pattern" className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full">
                   {PATTERNS.map((opt) => <ToggleGroup.Item key={opt.id} value={opt.id} className={STUDIO_SEG_ITEM_CLS}>{opt.label}</ToggleGroup.Item>)}

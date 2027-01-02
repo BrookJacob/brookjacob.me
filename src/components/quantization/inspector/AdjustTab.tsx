@@ -522,9 +522,14 @@ const InksPaperSection: FC = () => {
   );
 };
 
-export const AdjustTab: FC = () => (
-  <Accordion.Root type="multiple" defaultValue={['image', 'palette', 'cleanup', 'inks']}>
+export const ImageTab: FC = () => (
+  <Accordion.Root type="multiple" defaultValue={['image']}>
     <ImageSection />
+  </Accordion.Root>
+);
+
+export const AdjustTab: FC = () => (
+  <Accordion.Root type="multiple" defaultValue={['palette', 'cleanup', 'inks']}>
     <PaletteSection />
     <CleanupSection />
     <InksPaperSection />

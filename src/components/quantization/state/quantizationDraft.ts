@@ -182,7 +182,10 @@ export function validateQuantizationDraft(raw: unknown): QuantizationStudioDraft
   const studioMode: StudioMode =
     obj.studioMode === 'simple' || obj.studioMode === 'pro' ? obj.studioMode : 'simple';
   const inspectorTab: InspectorTab =
-    obj.inspectorTab === 'adjust' || obj.inspectorTab === 'layers' || obj.inspectorTab === 'carve'
+    obj.inspectorTab === 'image' ||
+    obj.inspectorTab === 'adjust' ||
+    obj.inspectorTab === 'layers' ||
+    obj.inspectorTab === 'carve'
       ? obj.inspectorTab
       : 'adjust';
   const canvasViewMode: CanvasViewMode =

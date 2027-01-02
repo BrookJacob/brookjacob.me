@@ -983,6 +983,7 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           }
           studioMode={ws.studioMode}
           activeRailTool={ws.activeRailTool}
+          defaultTab="plate"
           simpleContent={
             <>
               <div className="space-y-2">
@@ -1053,10 +1054,10 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           }
           tabs={[
             {
-              id: 'plate',
-              label: 'Plate',
+              id: 'image',
+              label: 'Image',
               content: (
-                <Accordion.Root type="multiple" defaultValue={['source', 'plate']}>
+                <Accordion.Root type="multiple" defaultValue={['source']}>
                   <StudioSection
                     value="source"
                     title="Image"
@@ -1075,7 +1076,14 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
                       onChange={setMaxDimension}
                     />
                   </StudioSection>
-
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'plate',
+              label: 'Plate',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['plate']}>
                   <StudioSection value="plate" title="Plate & Ground" badge={params.process}>
                 <ToggleGroup.Root
                   type="single"

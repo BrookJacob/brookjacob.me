@@ -3184,10 +3184,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           }
           tabs={[
             {
-              id: 'media',
-              label: 'Media',
+              id: 'image',
+              label: 'Image',
               content: (
-                <Accordion.Root type="multiple" defaultValue={['source', 'shaping', 'medium']}>
+                <Accordion.Root type="multiple" defaultValue={['source']}>
                   <StudioSection
                     value="source"
                     title="Image"
@@ -3206,7 +3206,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       onChange={setMaxDimension}
                     />
                   </StudioSection>
-
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'media',
+              label: 'Media',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['shaping', 'medium']}>
                   <StudioSection
                     value="shaping"
                     title="Form & Shaping"

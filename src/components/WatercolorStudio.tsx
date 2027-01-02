@@ -1527,11 +1527,15 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
           tabs={
             [
               {
-                id: 'paper',
-                label: 'Paper',
+                id: 'image',
+                label: 'Image',
                 content: (
-                  <Accordion.Root type="multiple" defaultValue={['source', 'paper', 'water']}>
-                    <StudioSection value="source" title="Artwork Source" badge={ws.imageTransformsSummary ?? imgSource.selectedPresetLabel}>
+                  <Accordion.Root type="multiple" defaultValue={['source']}>
+                    <StudioSection
+                      value="source"
+                      title="Artwork Source"
+                      badge={ws.imageTransformsSummary ?? imgSource.selectedPresetLabel}
+                    >
                       <StudioArtworkSourcePanel
                         selectedPreset={imgSource.selectedPreset}
                         hasInitialImage={Boolean(initialImageSrc)}
@@ -1543,8 +1547,25 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                         onOpenImageEditor={() => ws.setIsImageEditorOpen(true)}
                         onResetImageTransforms={ws.handleResetImageTransforms}
                       />
+                      <SliderField
+                        label="Working Resolution"
+                        value={maxDimension}
+                        min={STUDIO_WORKING_RES_MIN}
+                        max={STUDIO_WORKING_RES_MAX}
+                        step={50}
+                        valueDisplay={`${maxDimension} px`}
+                        hint={`Working ${imgSource.workingSize.width}×${imgSource.workingSize.height} (native ${imgSource.nativeSize.width}×${imgSource.nativeSize.height}).`}
+                        onChange={(v) => history.update((prev) => ({ ...prev, maxDimension: v }), 'maxDim')}
+                      />
                     </StudioSection>
-
+                  </Accordion.Root>
+                ),
+              },
+              {
+                id: 'paper',
+                label: 'Paper',
+                content: (
+                  <Accordion.Root type="multiple" defaultValue={['paper', 'water']}>
                 <StudioSection
                   value="paper"
                   title="Paper & Board Tilt"
@@ -1634,17 +1655,6 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                     valueDisplay={`${params.paintingWidthIn.toFixed(1)}"`}
                     onChange={(v) => updateParams({ paintingWidthIn: v }, 'widthIn')}
                   />
-                  {ws.studioMode === 'pro' && (
-                    <SliderField
-                      label="Working Resolution"
-                      value={maxDimension}
-                      min={STUDIO_WORKING_RES_MIN}
-                      max={STUDIO_WORKING_RES_MAX}
-                      step={50}
-                      valueDisplay={`${maxDimension} px`}
-                      onChange={(v) => history.update((prev) => ({ ...prev, maxDimension: v }), 'maxDim')}
-                    />
-                  )}
                 </StudioSection>
 
                 <StudioSection
