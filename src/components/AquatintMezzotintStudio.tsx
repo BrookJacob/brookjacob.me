@@ -59,6 +59,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
   clearDraft,
@@ -928,36 +929,28 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           viewSlot={
-            <div className="flex items-center gap-1 flex-wrap">
-              {VIEW_MODES.map((vm) => (
-                <button
-                  key={vm.id}
-                  type="button"
-                  onClick={() => setViewMode(vm.id)}
-                  className={`min-h-[26px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    viewMode === vm.id
-                      ? 'bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg'
-                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                  }`}
-                >
-                  {vm.label}
-                </button>
-              ))}
-              {viewMode === 'stopout-mask' && (
-                <select
-                  aria-label="Active stop-out stage"
-                  value={activeStage}
-                  onChange={(e) => setActiveStage(Number(e.target.value))}
-                  className="min-h-[26px] px-1.5 rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-mono cursor-pointer"
-                >
-                  {Array.from({ length: params.biteSteps }, (_, idx) => idx + 1).map((s) => (
-                    <option key={s} value={s}>
-                      Bath {s}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+            <StudioViewModeDropdown
+              ariaLabel="Intaglio canvas view mode"
+              value={viewMode}
+              options={VIEW_MODES.map((vm) => ({ value: vm.id, label: vm.label }))}
+              onChange={(next) => setViewMode(next as IntaglioViewMode)}
+              trailingSlot={
+                viewMode === 'stopout-mask' ? (
+                  <select
+                    aria-label="Active stop-out stage"
+                    value={activeStage}
+                    onChange={(e) => setActiveStage(Number(e.target.value))}
+                    className="min-h-[26px] px-1.5 rounded-md border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-[11px] font-mono cursor-pointer shrink-0"
+                  >
+                    {Array.from({ length: params.biteSteps }, (_, idx) => idx + 1).map((s) => (
+                      <option key={s} value={s}>
+                        Bath {s}
+                      </option>
+                    ))}
+                  </select>
+                ) : undefined
+              }
+            />
           }
           statusSlot={
             result && (

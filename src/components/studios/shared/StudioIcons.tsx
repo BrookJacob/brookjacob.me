@@ -319,3 +319,52 @@ export const IconFlipVertical: FC<IconProps> = ({ className }) => (
     <path d="m7 16 5 5 5-5H7Z" />
   </svg>
 );
+
+export const IconChevronDown: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+);
+
+export const IconLiftSponge: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="4" y="9" width="16" height="10" rx="3" />
+    <path d="M8 9V6.5a4 4 0 0 1 8 0V9" />
+    <circle cx="9" cy="14" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="13" cy="13" r="0.8" fill="currentColor" stroke="none" />
+    <circle cx="15.5" cy="15.5" r="0.8" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const IconMaskPen: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M12 19 19 12 22 15 15 22 12 19Z" />
+    <path d="M18 13 16.5 5.5 2 2 5.5 16.5 13 18 18 13Z" />
+    <path d="m2 2 7.586 7.586" />
+    <circle cx="11" cy="11" r="2" />
+  </svg>
+);
+
+export const IconBladeScrape: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="m14.5 3.5 6 6-11 11H3.5v-6l11-11Z" />
+    <path d="M12 6 18 12" />
+    <path d="M3.5 20.5h17" />
+  </svg>
+);
+
+export const IconPaletteGrid: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <rect x="3" y="3" width="7" height="7" rx="1.2" />
+    <rect x="14" y="3" width="7" height="7" rx="1.2" />
+    <rect x="3" y="14" width="7" height="7" rx="1.2" />
+    <rect x="14" y="14" width="7" height="7" rx="1.2" />
+  </svg>
+);
+
+export const IconBookGuide: FC<IconProps> = ({ className }) => (
+  <svg {...base(className)}>
+    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20" />
+    <path d="M8 7h8M8 11h6" />
+  </svg>
+);

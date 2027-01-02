@@ -13,6 +13,7 @@ import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
 import { useStudio } from '../state/useStudio';
 import type { CanvasViewMode, SplitCompareBase } from '../state/types';
 import { IconFit, IconMirror } from '../../studios/shared/StudioIcons';
+import { StudioViewModeDropdown } from '../../studios/shared/StudioViewHeader';
 
 export const ViewHeader: FC = () => {
   const { refs, snapshot, view } = useStudio();
@@ -25,11 +26,17 @@ export const ViewHeader: FC = () => {
         aria-label="Canvas view controls"
         className="max-w-full flex items-center gap-1.5 px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
       >
-        {/* Source | Output | Key Block | Split */}
-        <ToggleGroup.Root
-          type="single"
+        {/* Source | Output | Key Block | Split dropdown */}
+        <StudioViewModeDropdown
+          ariaLabel="Canvas view mode"
           value={view.canvasViewMode}
-          onValueChange={(next) => {
+          options={[
+            { value: 'output', label: 'Output', description: 'Quantized reduction print preview' },
+            { value: 'source', label: 'Source', description: 'Original source image' },
+            { value: 'key-block', label: 'Key Block', description: 'Dark key-block carving guide' },
+            { value: 'split', label: 'Split Compare', shortLabel: 'Split', description: 'Interactive before/after divider' },
+          ]}
+          onChange={(next) => {
             if (
               next === 'source' ||
               next === 'output' ||
@@ -39,26 +46,7 @@ export const ViewHeader: FC = () => {
               view.setCanvasViewMode(next as CanvasViewMode);
             }
           }}
-          aria-label="Canvas view mode"
-          className="inline-flex items-center rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 p-0.5 shrink-0"
-        >
-          {(
-            [
-              { id: 'source', label: 'Source' },
-              { id: 'output', label: 'Output' },
-              { id: 'key-block', label: 'Key Block' },
-              { id: 'split', label: 'Split' },
-            ] as const
-          ).map((item) => (
-            <ToggleGroup.Item
-              key={item.id}
-              value={item.id}
-              className="min-h-[26px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text data-[state=on]:bg-paper-bg dark:data-[state=on]:bg-carbon-bg data-[state=on]:text-paper-text dark:data-[state=on]:text-carbon-text data-[state=on]:shadow-2xs focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
-            >
-              {item.label}
-            </ToggleGroup.Item>
-          ))}
-        </ToggleGroup.Root>
+        />
 
         {/* Split compare source (only shown in Split mode) */}
         {view.canvasViewMode === 'split' && (

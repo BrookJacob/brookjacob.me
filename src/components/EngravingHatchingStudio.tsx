@@ -54,6 +54,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
   clearDraft,
@@ -660,17 +661,20 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           viewSlot={
-            <button
-              type="button"
-              onClick={() => updateParams({ showFragilityOverlay: !params.showFragilityOverlay })}
-              className={`min-h-[26px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                params.showFragilityOverlay
-                  ? 'bg-rose-600 text-white'
-                  : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-              }`}
-            >
-              Fragility {params.showFragilityOverlay ? 'On' : 'Off'}
-            </button>
+            <StudioViewModeDropdown
+              ariaLabel="Engraving preview overlay"
+              value={params.showFragilityOverlay ? 'fragility' : 'output'}
+              options={[
+                { value: 'output', label: 'Engraving Proof', shortLabel: 'Proof' },
+                {
+                  value: 'fragility',
+                  label: 'Thin-Ridge Fragility',
+                  shortLabel: 'Fragility',
+                  description: 'Highlight fragile carving bridges in red',
+                },
+              ]}
+              onChange={(next) => updateParams({ showFragilityOverlay: next === 'fragility' })}
+            />
           }
           statusSlot={
             result && (

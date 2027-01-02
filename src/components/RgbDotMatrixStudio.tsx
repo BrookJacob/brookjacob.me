@@ -7,7 +7,6 @@
  * drag-and-drop + clipboard paste, Undo/Redo, and localStorage draft auto-save).
  */
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type FC } from 'react';
-import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
   CHANNEL_META,
   clampRadiusParams,
@@ -28,13 +27,13 @@ import {
   DEFAULT_IMAGE_TRANSFORMS,
 } from '../lib/imageTransforms';
 import {
-  STUDIO_VIEW_TAB_CLS,
   STUDIO_WORKING_RES_DEFAULT,
   StudioCanvasStage,
   StudioCoachMarks,
   StudioHeader,
   StudioShell,
   StudioToolRail,
+  StudioViewModeDropdown,
   clearDraft,
   loadDraft,
   useDraftAutoSave,
@@ -564,31 +563,26 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           viewSlot={
-            <ToggleGroup.Root
-              type="single"
+            <StudioViewModeDropdown
+              ariaLabel="Layer preview mode"
               value={viewMode}
-              onValueChange={(next) => {
-                if (!next) return;
+              options={[
+                { value: 'composite', label: 'Composite', shortLabel: 'Mix' },
+                ...channelTabs.map((ch) => ({
+                  value: ch,
+                  label: `${CHANNEL_META[ch].label} Plate`,
+                  shortLabel: CHANNEL_META[ch].shortLabel,
+                })),
+                { value: 'plates', label: 'All Plates Contact Sheet', shortLabel: 'Plates' },
+                { value: 'tac-heatmap', label: 'TAC Ink Heatmap', shortLabel: 'TAC' },
+              ]}
+              onChange={(next) => {
                 const mode = next as DotViewMode;
                 setViewMode(mode);
                 if (mode === 'plates' && ws.compareMode === 'split') ws.setCompareMode('output');
                 else if (ws.compareMode === 'source') ws.setCompareMode('output');
               }}
-              aria-label="Layer preview mode"
-              className="inline-flex items-center rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 p-0.5 shrink-0"
-            >
-              <ToggleGroup.Item value="composite" className={STUDIO_VIEW_TAB_CLS}>
-                <span className="@lg/studio:hidden">Mix</span>
-                <span className="hidden @lg/studio:inline">Composite</span>
-              </ToggleGroup.Item>
-              {channelTabs.map((ch) => (
-                <ToggleGroup.Item key={ch} value={ch} title={`Preview ${CHANNEL_META[ch].label} plate`} className={STUDIO_VIEW_TAB_CLS}>
-                  {CHANNEL_META[ch].shortLabel}
-                </ToggleGroup.Item>
-              ))}
-              <ToggleGroup.Item value="plates" className={STUDIO_VIEW_TAB_CLS}>Plates</ToggleGroup.Item>
-              <ToggleGroup.Item value="tac-heatmap" title="Spatial Total Ink Coverage (TAC) heatmap" className={STUDIO_VIEW_TAB_CLS}>TAC</ToggleGroup.Item>
-            </ToggleGroup.Root>
+            />
           }
           statusSlot={
             result && (
