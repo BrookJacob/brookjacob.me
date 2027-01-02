@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { generateWatercolor } from '../watercolorEngine';
+import {
+  DEFAULT_WATERCOLOR_PARAMS,
+  type WatercolorUnderpaintingType,
+} from '../watercolorTypesAndComposite';
+
+function makeTestImage(width = 64, height = 48): Uint8ClampedArray {
+  const rgba = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const o = (y * width + x) * 4;
+      // Top-left bright highlight (should reserve white), middle colorful form, bottom-right deep shadow
+      if (x < 18 && y < 14) {
+        rgba[o] = 252; rgba[o + 1] = 251; rgba[o + 2] = 246;
+      } else if (x > 42 && y > 30) {
+        rgba[o] = 28; rgba[o + 1] = 36; rgba[o + 2] = 74;
+      } else {
+        rgba[o] = Math.round(90 + (x / width) * 120);
+        rgba[o + 1] = Math.round(145 - (y / height) * 65);
+        rgba[o + 2] = Math.round(60 + (y / height) * 110);
+      }
+      rgba[o + 3] = 255;
+    }
+  }
+  return rgba;
+}
+
+describe('watercolorEngine', () => {
+  it('preserves bare paper whites inside maskingMap and dries lighter than wet preview', () => {
+    const src = makeTestImage();
+    const res = generateWatercolor(src, 64, 48, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: true,
+      reserveWhiteThreshold: 0.9,
+      dryingShift: 0.18,
+    });
+
+    // Top-left highlight pixel should remain masked and near bare paper
+    const hiIdx = 4 * 64 + 4;
+    expect(res.maskingMap[hiIdx]).toBeGreaterThan(0.5);
+
+    // Mean dried luminance must be strictly brighter than wetPreviewRgba on painted pixels
+    let drySum = 0;
+    let wetSum = 0;
+    for (let i = 0; i < 64 * 48; i++) {
+      if (res.washDensity[i] > 0.25) {
+        const o = i * 4;
+        drySum += res.compositeRgba[o] + res.compositeRgba[o + 1] + res.compositeRgba[o + 2];
+        wetSum += res.wetPreviewRgba[o] + res.wetPreviewRgba[o + 1] + res.wetPreviewRgba[o + 2];
+      }
+    }
+    expect(drySum).toBeGreaterThan(wetSum);
+  });
+
+  it('produces distinct underpainting outputs across all 5 Crash Course types', () => {
+    const src = makeTestImage();
+    const types: WatercolorUnderpaintingType[] = [
+      'value-monochrome',
+      'temperature',
+      'toned-ground',
+      'complementary',
+      'shadows-first',
+    ];
+    const signatures = new Set<string>();
+    for (const underpaintingType of types) {
+      const res = generateWatercolor(src, 64, 48, {
+        ...DEFAULT_WATERCOLOR_PARAMS,
+        tapeBorderPct: 0,
+        underpaintingType,
+      });
+      // Sample representative pixels across the isolated underpainting buffer
+      const sig = [
+        res.underpaintingRgba[(24 * 64 + 24) * 4],
+        res.underpaintingRgba[(24 * 64 + 24) * 4 + 1],
+        res.underpaintingRgba[(24 * 64 + 24) * 4 + 2],
+        res.underpaintingRgba[(40 * 64 + 54) * 4],
+        res.underpaintingRgba[(40 * 64 + 54) * 4 + 2],
+      ].join(',');
+      signatures.add(sig);
+    }
+    expect(signatures.size).toBe(5);
+  });
+
+  it('triggers Crash Course Section 12 preflight cautions for damp blooms and >2 texture tricks', () => {
+    const src = makeTestImage();
+    const res = generateWatercolor(src, 64, 48, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      paperWetness: 'damp',
+      consistency: 'tea',
+      paperFiber: 'cellulose',
+      textures: {
+        salt: 0.5,
+        alcohol: 0.5,
+        plasticWrap: 0.5,
+        spatter: 0,
+        deliberateBlooms: 0,
+      },
+    });
+    expect(res.preflight.status).toBe('caution');
+    expect(res.preflight.warnings.some((w) => w.includes('Damp paper danger zone'))).toBe(true);
+    expect(res.preflight.warnings.some((w) => w.includes('texture tricks active'))).toBe(true);
+    expect(res.preflight.warnings.some((w) => w.includes('Streaky wash risk'))).toBe(true);
+  });
+});
