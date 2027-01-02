@@ -24,10 +24,10 @@ const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
 ---
 
 <div class="flex flex-wrap items-center justify-between gap-3 pb-4 mb-4 border-b border-paper-border dark:border-carbon-border">
-  <nav aria-label="Interactive studios" class="flex flex-wrap items-center gap-2">
+  <nav aria-label="Interactive studios" class="flex flex-nowrap overflow-x-auto pb-1 sm:pb-0 sm:flex-wrap sm:overflow-visible items-center gap-2 max-w-full">
     <a
       href={getStudioUrl()}
-      class="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text transition-colors mr-1"
+      class="inline-flex items-center gap-1.5 text-xs font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text transition-colors mr-1 whitespace-nowrap shrink-0"
     >
       &larr; All Studios
     </a>
@@ -40,7 +40,7 @@ const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
         <a
           href={getStudioUrl(studio.slug)}
           aria-current={isActive ? 'page' : undefined}
-          class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+          class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
             isActive
               ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/40'
               : 'bg-paper-bg dark:bg-carbon-bg text-paper-muted dark:text-carbon-muted border-paper-border dark:border-carbon-border hover:text-paper-text dark:hover:text-carbon-text hover:border-blue-500/40'
@@ -59,7 +59,7 @@ const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
         <a
           href={getStudioUrl(studio.slug)}
           aria-current={isActive ? 'page' : undefined}
-          class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+          class={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap shrink-0 ${
             isActive
               ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400 border-blue-500/40'
               : 'bg-paper-bg dark:bg-carbon-bg text-paper-muted dark:text-carbon-muted border-paper-border dark:border-carbon-border hover:text-paper-text dark:hover:text-carbon-text hover:border-blue-500/40'
@@ -71,7 +71,7 @@ const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
     })}
 
     {activeStudio === 'block-transfer' && (
-      <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/40 whitespace-nowrap">
+      <span class="px-2.5 py-1 rounded-lg text-xs font-mono font-semibold bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/40 whitespace-nowrap shrink-0">
         Standalone Tiler
       </span>
     )}

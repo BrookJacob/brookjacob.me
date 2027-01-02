@@ -20,11 +20,11 @@ export const ViewHeader: FC = () => {
   const zoomPct = Math.round(view.viewportZoom * 100);
 
   return (
-    <div className="px-2.5 pt-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0">
+    <div className="px-2 @sm/studio:px-2.5 pt-2 @sm/studio:pt-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0">
       <div
         role="toolbar"
         aria-label="Canvas view controls"
-        className="max-w-full flex items-center gap-1.5 px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
+        className="max-w-full flex items-center gap-1 @sm/studio:gap-1.5 px-1.5 @sm/studio:px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
       >
         {/* Source | Output | Key Block | Split dropdown */}
         <StudioViewModeDropdown
@@ -123,7 +123,7 @@ export const ViewHeader: FC = () => {
             disabled={view.viewportZoom <= 1}
             aria-label="Zoom out"
             title="Zoom out (-)"
-            className="min-w-[26px] min-h-[26px] flex items-center justify-center font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            className="hidden @sm/studio:flex min-w-[26px] min-h-[26px] items-center justify-center font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             −
           </button>
@@ -132,7 +132,7 @@ export const ViewHeader: FC = () => {
             onClick={() => refs.viewportApiRef.current?.resetZoom()}
             aria-label={`Fit to screen (current zoom ${zoomPct}%)`}
             title="Fit to screen (0)"
-            className="min-h-[26px] px-1.5 inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 cursor-pointer min-w-[3.1rem] justify-center"
+            className="min-h-[26px] px-1.5 inline-flex items-center gap-1 font-mono text-[10px] font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 cursor-pointer min-w-[2.85rem] @sm/studio:min-w-[3.1rem] justify-center"
           >
             {zoomPct}%
           </button>
@@ -142,7 +142,7 @@ export const ViewHeader: FC = () => {
             disabled={view.viewportZoom >= 8}
             aria-label="Zoom in"
             title="Zoom in (+)"
-            className="min-w-[26px] min-h-[26px] flex items-center justify-center font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            className="hidden @sm/studio:flex min-w-[26px] min-h-[26px] items-center justify-center font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             +
           </button>
@@ -209,6 +209,20 @@ export const ViewHeader: FC = () => {
                 </>
               )}
               <DropdownMenu.Separator className="my-1 h-px bg-paper-border/50 dark:bg-carbon-border/50" />
+              <DropdownMenu.Item
+                disabled={view.viewportZoom >= 8}
+                onSelect={() => refs.viewportApiRef.current?.zoomIn()}
+                className="@sm/studio:hidden px-2.5 py-2 rounded-lg cursor-pointer text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 focus:outline-none data-[disabled]:opacity-40"
+              >
+                Zoom in
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={view.viewportZoom <= 1}
+                onSelect={() => refs.viewportApiRef.current?.zoomOut()}
+                className="@sm/studio:hidden px-2.5 py-2 rounded-lg cursor-pointer text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 focus:outline-none data-[disabled]:opacity-40"
+              >
+                Zoom out
+              </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={() => refs.viewportApiRef.current?.resetZoom()}
                 className="px-2.5 py-2 rounded-lg cursor-pointer text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 focus:outline-none"

@@ -239,9 +239,9 @@ export const StudioInspector: FC<StudioInspectorProps> = ({
         onSnapChange={setSheetSnap}
         summary={
           <>
-            <span>{mobileSummaryTitle}</span>
+            <span className="truncate">{mobileSummaryTitle}</span>
             {mobileSummaryMeta && (
-              <span className="font-mono text-[10px] font-normal text-paper-muted dark:text-carbon-muted truncate">
+              <span className="hidden @sm/studio:inline font-mono text-[10px] font-normal text-paper-muted dark:text-carbon-muted truncate">
                 {mobileSummaryMeta}
               </span>
             )}

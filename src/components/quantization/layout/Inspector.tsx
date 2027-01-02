@@ -177,8 +177,8 @@ export const Inspector: FC<InspectorProps> = ({ isCompact = false }) => {
         onSnapChange={setSheetSnap}
         summary={
           <>
-            <span>{ui.studioMode === 'simple' ? 'Controls' : 'Inspector'}</span>
-            <span className="font-mono text-[10px] font-normal text-paper-muted dark:text-carbon-muted">
+            <span className="truncate">{ui.studioMode === 'simple' ? 'Controls' : 'Inspector'}</span>
+            <span className="hidden @sm/studio:inline font-mono text-[10px] font-normal text-paper-muted dark:text-carbon-muted truncate">
               {swatches.length} inks · {passes.currentStep}/{passes.totalPasses}
             </span>
           </>

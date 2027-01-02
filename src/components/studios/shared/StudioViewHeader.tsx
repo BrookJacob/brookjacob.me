@@ -138,11 +138,11 @@ export const StudioViewHeader: FC<StudioViewHeaderProps> = ({
   const zoomPct = Math.round(zoom * 100);
 
   return (
-    <div className="px-2.5 pt-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0">
+    <div className="px-2 @sm/studio:px-2.5 pt-2 @sm/studio:pt-2.5 pb-1 flex items-center justify-center shrink-0 min-w-0">
       <div
         role="toolbar"
         aria-label="Canvas view controls"
-        className="max-w-full flex items-center gap-1.5 px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
+        className="max-w-full flex items-center gap-1 @sm/studio:gap-1.5 px-1.5 @sm/studio:px-2 py-1 rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg/90 dark:bg-carbon-bg/90 backdrop-blur-sm shadow-xs text-[11px] overflow-x-auto"
       >
         {viewSlot}
 
@@ -212,7 +212,7 @@ export const StudioViewHeader: FC<StudioViewHeaderProps> = ({
             disabled={zoom <= 1}
             aria-label="Zoom out"
             title="Zoom out (-)"
-            className="min-w-[26px] min-h-[26px] flex items-center justify-center font-semibold hover:bg-paper-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            className="hidden @sm/studio:flex min-w-[26px] min-h-[26px] items-center justify-center font-semibold hover:bg-paper-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             −
           </button>
@@ -221,7 +221,7 @@ export const StudioViewHeader: FC<StudioViewHeaderProps> = ({
             onClick={onResetZoom}
             aria-label={`Fit to screen (current zoom ${zoomPct}%)`}
             title="Fit to screen (0)"
-            className="min-h-[26px] px-1.5 font-mono text-[10px] font-semibold hover:bg-paper-border/25 cursor-pointer min-w-[3.1rem]"
+            className="min-h-[26px] px-1.5 font-mono text-[10px] font-semibold hover:bg-paper-border/25 cursor-pointer min-w-[2.85rem] @sm/studio:min-w-[3.1rem]"
           >
             {zoomPct}%
           </button>
@@ -231,7 +231,7 @@ export const StudioViewHeader: FC<StudioViewHeaderProps> = ({
             disabled={zoom >= 8}
             aria-label="Zoom in"
             title="Zoom in (+)"
-            className="min-w-[26px] min-h-[26px] flex items-center justify-center font-semibold hover:bg-paper-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+            className="hidden @sm/studio:flex min-w-[26px] min-h-[26px] items-center justify-center font-semibold hover:bg-paper-border/25 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
           >
             +
           </button>
@@ -281,6 +281,20 @@ export const StudioViewHeader: FC<StudioViewHeaderProps> = ({
                 <span aria-hidden="true">{isPixelatedZoom ? '✓' : ''}</span>
               </DropdownMenu.CheckboxItem>
               <DropdownMenu.Separator className="my-1 h-px bg-paper-border/50 dark:bg-carbon-border/50" />
+              <DropdownMenu.Item
+                disabled={zoom >= 8}
+                onSelect={onZoomIn}
+                className="@sm/studio:hidden px-2.5 py-2 rounded-lg cursor-pointer hover:bg-paper-border/25 focus:outline-none data-[disabled]:opacity-40"
+              >
+                Zoom in
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                disabled={zoom <= 1}
+                onSelect={onZoomOut}
+                className="@sm/studio:hidden px-2.5 py-2 rounded-lg cursor-pointer hover:bg-paper-border/25 focus:outline-none data-[disabled]:opacity-40"
+              >
+                Zoom out
+              </DropdownMenu.Item>
               <DropdownMenu.Item
                 onSelect={onResetZoom}
                 className="px-2.5 py-2 rounded-lg cursor-pointer hover:bg-paper-border/25 focus:outline-none"

@@ -242,7 +242,11 @@ export const BottomSheet: FC<BottomSheetProps> = ({
             </span>
           </button>
 
-          {quickActions && <div className="flex items-center gap-1 shrink-0">{quickActions}</div>}
+          {quickActions && (
+            <div className="flex items-center gap-1 min-w-0 max-w-[70%] shrink-0">
+              {quickActions}
+            </div>
+          )}
         </div>
 
         {/* Sheet scrollable content (stays mounted so state/scroll never reset) */}
