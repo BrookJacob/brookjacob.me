@@ -2139,6 +2139,30 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
     ws.notify,
   ]);
 
+  const handleSendToWatercolor = useCallback(async () => {
+    const canvas = outputCanvasRef.current;
+    if (!canvas || !result) return;
+    try {
+      const bytes = await canvasToPngBytes(canvas);
+      await saveStudioHandoff({
+        sourceStudio: 'pastel-chalk',
+        targetStudio: 'watercolor',
+        kind: 'image',
+        name: `${image.sourceFilenameStem}-pastel-study`,
+        bytes,
+        width: result.width,
+        height: result.height,
+        physicalWidthIn: params.drawingWidthIn,
+      });
+      window.location.href = buildHandoffUrl(getStudioUrl('watercolor'));
+    } catch (err) {
+      ws.notify(
+        err instanceof Error ? err.message : 'Failed to hand off study to Watercolor Studio.',
+        'error'
+      );
+    }
+  }, [result, image.sourceFilenameStem, params.drawingWidthIn, ws.notify]);
+
   const handleDownloadReductionLayersZip = useCallback(async () => {
     if (!result || result.width === 0) return;
     setIsExportingLayers(true);
@@ -4093,6 +4117,14 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     {isExportingLayers
                       ? 'Building Light→Dark Layers…'
                       : `Send ${result?.sticks.length ?? 0} Stick Layers to Block Transfer →`}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!result}
+                    onClick={() => void handleSendToWatercolor()}
+                    className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border hover:bg-paper-border/20 text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                  >
+                    Send Study to Watercolor Studio →
                   </button>
                 </div>
               </StudioSection>

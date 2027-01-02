@@ -457,6 +457,14 @@ export const ExportDialog: FC = () => {
                   >
                     &rarr; Engraving Studio
                   </button>
+                  <button
+                    type="button"
+                    disabled={!hasOutput || isProcessing || io.bundleExporting}
+                    onClick={() => void io.handleSendToStudio('watercolor')}
+                    className="min-h-[34px] px-2.5 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer"
+                  >
+                    &rarr; Watercolor Studio
+                  </button>
                 </div>
               </div>
             </Tabs.Content>
