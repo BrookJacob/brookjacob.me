@@ -126,6 +126,7 @@ import type { ImageCoord } from '../lib/viewport';
 import {
   GooglePhotosExportButton,
   IconBrush,
+  IconClose,
   IconExport,
   IconEyedropper,
   IconSmudge,
@@ -149,7 +150,7 @@ import {
   StudioRecipePicker,
   StudioSection,
   StudioShell,
-  StudioToolRail,
+  StudioToolOptionsBar,
   StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
@@ -2785,24 +2786,11 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           onOpenExport={() => ws.setIsExportOpen(true)}
         />
       }
-      toolRailDesktop={
-        <StudioToolRail
-          orientation="vertical"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          extraTools={TOUCHUP_RAIL_TOOLS}
-          className="hidden @2xl/studio:flex"
-        />
-      }
-      toolRailMobile={
-        <StudioToolRail
-          orientation="horizontal"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          extraTools={TOUCHUP_RAIL_TOOLS}
-          className="flex @2xl/studio:hidden"
-        />
-      }
+      toolRail={{
+        activeTool: ws.activeRailTool,
+        onSelectTool: ws.setActiveRailTool,
+        extraTools: TOUCHUP_RAIL_TOOLS,
+      }}
       stage={
         <StudioCanvasStage
           ariaLabel="Pastel and chalk canvas stage"
@@ -2860,7 +2848,48 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           statusSlot={
             <>
               {(isInteractiveTouchTool || touchUpCount > 0) && (
-                <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[95%] flex flex-wrap items-center gap-2.5 px-3 py-1.5 rounded-lg bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs shadow-md text-[11px]">
+                <StudioToolOptionsBar
+                  isCompact={ws.isCompact}
+                  ariaLabel="Pastel touch-up options"
+                  position="overlay"
+                  hasOptions={ws.activeRailTool !== 'eyedropper' || touchUpCount > 0}
+                  compactSummary={
+                    <>
+                      {ws.activeRailTool === 'paint' && (
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/25 shrink-0"
+                          style={{
+                            backgroundColor: activeMixBrush?.previewHex ?? activeStickDef.hex,
+                          }}
+                        />
+                      )}
+                      <span className="truncate font-semibold">
+                        {ws.activeRailTool === 'paint'
+                          ? `${activeMixBrush ? `Mix ${activeMixBrush.primaryCode}+${activeMixBrush.secondaryCode}` : activeStickDef.code} · ${brushRadiusPx * 2}px`
+                          : ws.activeRailTool === 'smudge'
+                            ? `Smudge · ${brushRadiusPx * 2}px`
+                            : ws.activeRailTool === 'wet'
+                              ? `Wet · ${brushRadiusPx * 2}px`
+                              : ws.activeRailTool === 'eyedropper'
+                                ? 'Tap canvas to pick stick'
+                                : `${touchUpCount} touch-up${touchUpCount === 1 ? '' : 's'}`}
+                      </span>
+                    </>
+                  }
+                  compactTrailing={
+                    isInteractiveTouchTool ? (
+                      <button
+                        type="button"
+                        onClick={() => ws.setActiveRailTool('pan')}
+                        aria-label="Exit touch-up tool and return to Pan (V)"
+                        title="Done (V)"
+                        className="min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/30 cursor-pointer"
+                      >
+                        <IconClose className="w-3.5 h-3.5" />
+                      </button>
+                    ) : undefined
+                  }
+                >
                   <span className="font-semibold uppercase tracking-wide text-[10px] text-paper-muted dark:text-carbon-muted">
                     {ws.activeRailTool === 'paint'
                       ? 'Stick'
@@ -2977,10 +3006,10 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                       Clear {touchUpCount} stroke{touchUpCount === 1 ? '' : 's'}
                     </button>
                   )}
-                </div>
+                </StudioToolOptionsBar>
               )}
               {result && viewMode === 'tooth-fill' && (
-                <div className="pointer-events-none absolute bottom-10 left-2.5 z-10 flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs text-[10px] font-mono">
+                <div className="pointer-events-none absolute bottom-10 left-2.5 z-10 max-w-[calc(100%-1.25rem)] flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-md bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs text-[10px] font-mono">
                   <span className="font-semibold text-paper-text dark:text-carbon-text">
                     Tooth Fill ({result.preflight.substrateLabel})
                   </span>
@@ -2999,7 +3028,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                 </div>
               )}
               {result && (
-                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-1.25rem)] truncate px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
                   {viewLabel} · {activeFormOption.shortLabel} · {result.preflight.substrateLabel} ·{' '}
                   {params.layers}L (Rec {result.preflight.recommendedLayers}L) ·{' '}
                   {params.drawingWidthIn.toFixed(1)}&quot; (Ø

@@ -116,6 +116,7 @@ import {
   IconBladeScrape,
   IconBookGuide,
   IconBrush,
+  IconClose,
   IconExport,
   IconEyedropper,
   IconLiftSponge,
@@ -141,7 +142,7 @@ import {
   StudioRecipePicker,
   StudioSection,
   StudioShell,
-  StudioToolRail,
+  StudioToolOptionsBar,
   StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
@@ -1180,7 +1181,7 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                 className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 cursor-pointer shrink-0"
               >
                 <IconPaletteGrid className="w-3.5 h-3.5" />
-                <span className="hidden @xl/studio:inline">Mix Grid</span>
+                <span className="hidden @4xl/studio:inline">Mix Grid</span>
               </button>
               <button
                 type="button"
@@ -1189,28 +1190,37 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                 className="min-w-[32px] min-h-[32px] inline-flex items-center justify-center gap-1.5 px-2 py-1 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 cursor-pointer shrink-0"
               >
                 <IconBookGuide className="w-3.5 h-3.5" />
-                <span className="hidden @xl/studio:inline">Crash Course</span>
+                <span className="hidden @4xl/studio:inline">Crash Course</span>
+              </button>
+            </>
+          }
+          mobileExtraActions={
+            <>
+              <button
+                type="button"
+                onClick={() => setIsMixChartOpen(true)}
+                className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 cursor-pointer"
+              >
+                <IconPaletteGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>Mix Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setIsGuideOpen(true)}
+                className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-xs font-semibold text-paper-text dark:text-carbon-text hover:bg-paper-border/25 cursor-pointer"
+              >
+                <IconBookGuide className="w-3.5 h-3.5 shrink-0" />
+                <span>Crash Course</span>
               </button>
             </>
           }
         />
       }
-      toolRailDesktop={
-        <StudioToolRail
-          orientation="vertical"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          extraTools={extraRailTools}
-        />
-      }
-      toolRailMobile={
-        <StudioToolRail
-          orientation="horizontal"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          extraTools={extraRailTools}
-        />
-      }
+      toolRail={{
+        activeTool: ws.activeRailTool,
+        onSelectTool: ws.setActiveRailTool,
+        extraTools: extraRailTools,
+      }}
       stage={
         <StudioCanvasStage
           ariaLabel="Watercolor canvas stage"
@@ -1280,7 +1290,53 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
           statusSlot={
             <>
               {(isTouchTool || touchUndoStack.length > 0) && (
-                <div className="absolute top-2.5 left-1/2 -translate-x-1/2 z-20 max-w-[94%] flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-lg bg-paper-bg/92 dark:bg-carbon-bg/92 border border-paper-border dark:border-carbon-border backdrop-blur-xs shadow-md text-[11px]">
+                <StudioToolOptionsBar
+                  isCompact={ws.isCompact}
+                  ariaLabel="Watercolor brush options"
+                  position="overlay"
+                  hasOptions={ws.activeRailTool !== 'eyedropper' || touchUndoStack.length > 0}
+                  compactSummary={
+                    <>
+                      {ws.activeRailTool === 'wash' && (
+                        <span
+                          className="w-3 h-3 rounded-full border border-black/25 shrink-0"
+                          style={{
+                            backgroundColor:
+                              brushMixPreviewHex ?? activeBrushPigment?.masstoneHex ?? '#1A349B',
+                          }}
+                        />
+                      )}
+                      <span className="truncate font-semibold">
+                        {ws.activeRailTool === 'wash'
+                          ? `${activeBrushPigment?.pigmentCode ?? 'Wash'} · ${brushRadiusPx * 2}px`
+                          : ws.activeRailTool === 'water'
+                            ? `Water · ${brushRadiusPx * 2}px`
+                            : ws.activeRailTool === 'lift'
+                              ? `Lift · ${brushRadiusPx * 2}px`
+                              : ws.activeRailTool === 'mask'
+                                ? `${maskAddMode ? 'Mask' : 'Unmask'} · ${brushRadiusPx * 2}px`
+                                : ws.activeRailTool === 'scrape'
+                                  ? `Scrape · ${brushRadiusPx * 2}px`
+                                  : ws.activeRailTool === 'eyedropper'
+                                    ? pickedInfo ?? 'Tap canvas to inspect'
+                                    : `${touchUndoStack.length} brush ${touchUndoStack.length === 1 ? 'edit' : 'edits'}`}
+                      </span>
+                    </>
+                  }
+                  compactTrailing={
+                    isTouchTool ? (
+                      <button
+                        type="button"
+                        onClick={() => ws.setActiveRailTool('pan')}
+                        aria-label="Exit brush tool and return to Pan (V)"
+                        title="Done (V)"
+                        className="min-w-[28px] min-h-[28px] rounded-lg flex items-center justify-center text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text hover:bg-paper-border/30 cursor-pointer"
+                      >
+                        <IconClose className="w-3.5 h-3.5" />
+                      </button>
+                    ) : undefined
+                  }
+                >
                   {ws.activeRailTool === 'wash' && (
                     <>
                       <span className="font-mono text-[10px] uppercase text-paper-muted">Wash</span>
@@ -1415,11 +1471,11 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                       Clear {touchUndoStack.length} brush {touchUndoStack.length === 1 ? 'edit' : 'edits'}
                     </button>
                   )}
-                </div>
+                </StudioToolOptionsBar>
               )}
 
               {effectiveResult && (
-                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+                <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-1.25rem)] truncate px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
                   {effectiveResult.preflight.paperLabel} · {params.boardTiltDeg}° tilt ·{' '}
                   {params.consistency.toUpperCase()} on {params.paperWetness.toUpperCase()} ·{' '}
                   {effectiveResult.preflight.reservedWhitePct.toFixed(0)}% whites
@@ -2463,7 +2519,7 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
               e.target.value = '';
             }}
           />
-          <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} />
+          <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} isCompact={ws.isCompact} />
 
           <WatercolorMixChartDialog
             open={isMixChartOpen}
