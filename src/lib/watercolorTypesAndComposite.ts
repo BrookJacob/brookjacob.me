@@ -847,8 +847,8 @@ export function compositeWatercolorRect(
       // Subtle coffee-ring edge pigment concentration along puddle boundaries
       const edgeDarken = 1 - backrun * 0.12;
 
-      // pigmentRgb already carries optical glazes over paper; blend smoothly with bare paper for ultra-thin washes
-      const coverage = clamp(1 - Math.exp(-dens * 3.1), 0, 1);
+      // pigmentRgb already carries optical glazes over paper; only feather ultra-thin residuals near dens -> 0
+      const coverage = clamp(1 - Math.exp(-dens * 7.5), 0, 1);
       let wr = (baseR * (1 - coverage) + pigmentRgb[j] * grainShade * coverage) * edgeDarken;
       let wg = (baseG * (1 - coverage) + pigmentRgb[j + 1] * grainShade * coverage) * edgeDarken;
       let wb = (baseB * (1 - coverage) + pigmentRgb[j + 2] * grainShade * coverage) * edgeDarken;

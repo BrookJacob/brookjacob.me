@@ -110,7 +110,7 @@ function buildPaperHeightTile(
         h = clamp(Math.pow(combined, 1.15) * 1.08 - 0.04, 0, 1);
       } else {
         const broad = periodicNoise2D(x * 0.0625, y * 0.0625, 31, seed + 3);
-        const mid = periodicNoise2D(x * 0.1875, y * 0.1875, 63, seed + 17);
+        const mid = periodicNoise2D(x * 0.125, y * 0.125, 63, seed + 17);
         const fine = periodicNoise2D(x * 0.5, y * 0.5, 255, seed + 37);
         const raw = broad * 0.38 + mid * 0.42 + fine * 0.2;
         h = clamp(0.5 + (raw - 0.5) * 0.85 * cottonSoftness, 0, 1);
@@ -247,18 +247,16 @@ function selectBestPigmentSubset(
     }
   }
 
-  // Precompute sample-to-candidate perceptual distance matrix
+  // Precompute sample-to-candidate perceptual distance matrix across all 3 dilution stops
   const distMat = new Float32Array(sCount * cCount);
-  const candChroma = new Float32Array(cCount);
-  for (let c = 0; c < cCount; c++) {
-    candChroma[c] = Math.hypot(allCandidates[c].lab[1], allCandidates[c].lab[2]);
-  }
 
   for (let s = 0; s < sCount; s++) {
     const tL = sL[s];
     const tA = sA[s];
     const tB = sB[s];
     const tc = sChroma[s];
+    const hasHue = tc > 3.5;
+    const invTc = hasHue ? 1 / tc : 0;
     const lw = sLWeight[s];
     const rowOff = s * cCount;
     for (let c = 0; c < cCount; c++) {
@@ -271,10 +269,40 @@ function selectBestPigmentSubset(
       const dA2 = tA - cand.tintLab[1];
       const dB2 = tB - cand.tintLab[2];
       const d2 = dL2 * dL2 * lw + dA2 * dA2 + dB2 * dB2;
-      let d = d1 < d2 ? d1 : d2;
-      if (tc > 18 && candChroma[c] < tc * 0.5) {
-        const def = tc * 0.5 - candChroma[c];
-        d += def * def * 0.45;
+      const dL3 = tL - cand.masstoneLab[0];
+      const dA3 = tA - cand.masstoneLab[1];
+      const dB3 = tB - cand.masstoneLab[2];
+      const d3 = dL3 * dL3 * lw + dA3 * dA3 + dB3 * dB3;
+
+      let d = d1;
+      let refA = cand.lab[1];
+      let refB = cand.lab[2];
+      if (d2 < d) {
+        d = d2;
+        refA = cand.tintLab[1];
+        refB = cand.tintLab[2];
+      }
+      if (d3 < d) {
+        d = d3;
+        refA = cand.masstoneLab[1];
+        refB = cand.masstoneLab[2];
+      }
+
+      if (hasHue) {
+        const cChroma = Math.hypot(refA, refB);
+        if (cChroma < tc * 0.45) {
+          const def = tc * 0.45 - cChroma;
+          d += def * def * 0.85;
+        }
+        if (cChroma > 3) {
+          const cosHue = (tA * refA + tB * refB) * invTc / cChroma;
+          if (cosHue < 0.85) {
+            const hueErr = (0.85 - cosHue) * Math.min(35, tc);
+            d += hueErr * hueErr * 0.6;
+          }
+        } else {
+          d += tc * tc * 0.55;
+        }
       }
       distMat[rowOff + c] = d;
     }
@@ -615,9 +643,9 @@ function buildWatercolorWashRegions(
 
   // Target shape size scales smoothly with Wash Detail slider & Brush Scale
   const targetRegions = clamp(
-    Math.round((42 + detailLevel * detailLevel * 380) / (clamp(brushScale, 0.4, 2.0) * styleFactor)),
-    24,
-    520
+    Math.round((70 + detailLevel * detailLevel * 580) / (clamp(brushScale, 0.4, 2.0) * styleFactor)),
+    32,
+    780
   );
   const stepPx = Math.max(8, Math.round(Math.sqrt(n / targetRegions)));
 
@@ -805,20 +833,19 @@ function buildWatercolorWashRegions(
   }
 
   // Agglomeratively merge adjacent superpixels with similar CIELAB color/value in Organic mode
-  // so skies, smooth forms, and backgrounds fuse into unified organic wash shapes (never honeycombs).
-  // In Faceted mode, keep individual polygonal Voronoi basins intact.
+  // so uniform skies & flat areas fuse cleanly without swallowing distinct foliage, ridges, or clouds.
   const baseMergeDeltaE = isFaceted
     ? 0
     : styleMode === 'loose-alla-prima'
-      ? 22
+      ? 11.5
       : styleMode === 'line-and-wash'
-        ? 19
+        ? 9.5
         : styleMode === 'botanical-crisp'
-          ? 11
-          : 16;
-  const mergeThreshold = baseMergeDeltaE * (1.28 - detailLevel * 0.62);
+          ? 5.5
+          : 8.0;
+  const mergeThreshold = baseMergeDeltaE * (1.22 - detailLevel * 0.58);
   const mergeThresholdSq = mergeThreshold * mergeThreshold;
-  const maxDriftSq = (mergeThreshold * 1.45) * (mergeThreshold * 1.45);
+  const maxDriftSq = (mergeThreshold * 1.25) * (mergeThreshold * 1.25);
 
   const edgeSet = new Set<number>();
   const edges: Array<{ a: number; b: number; distSq: number }> = [];
@@ -1045,11 +1072,11 @@ export function generateWatercolor(
   const washOverlap = clamp(params.washOverlap ?? 0.38, 0, 1);
   const simplification = 1 - detailLevel;
 
-  // 1. Edge-preserving guide simplification (dissolves micro-clutter into painterly wash shapes)
+  // 1. Edge-preserving guide simplification (dissolves micro-clutter while keeping foliage & clouds crisp)
   let workSourceRgba = sourceRgba;
   const simplifyRad =
-    simplification > 0.06
-      ? Math.max(1, Math.round(Math.min(width, height) * (simplification * simplification) * 0.02))
+    simplification > 0.1
+      ? Math.max(1, Math.round(Math.min(width, height) * (simplification * simplification) * 0.011))
       : 0;
 
   if (simplifyRad > 0) {
@@ -1060,17 +1087,17 @@ export function generateWatercolor(
       const o = i * 4;
       chR[i] = sourceRgba[o]; chG[i] = sourceRgba[o + 1]; chB[i] = sourceRgba[o + 2];
     }
-    const r2 = Math.max(1, Math.round(simplifyRad * 0.6));
+    const r2 = Math.max(1, Math.round(simplifyRad * 0.55));
     const bR = boxBlurFloat(boxBlurFloat(chR, width, height, simplifyRad), width, height, r2);
     const bG = boxBlurFloat(boxBlurFloat(chG, width, height, simplifyRad), width, height, r2);
     const bB = boxBlurFloat(boxBlurFloat(chB, width, height, simplifyRad), width, height, r2);
 
     const filtered = new Uint8ClampedArray(n * 4);
-    const edgePreserve = 0.25 + detailLevel * 0.55;
+    const edgePreserve = 0.45 + detailLevel * 0.55;
     for (let i = 0; i < n; i++) {
       const o = i * 4;
       const diff = (Math.abs(chR[i] - bR[i]) + Math.abs(chG[i] - bG[i]) + Math.abs(chB[i] - bB[i])) / 765;
-      const keepOrig = clamp(diff * edgePreserve * 2.4, 0, detailLevel * 0.72);
+      const keepOrig = clamp(diff * edgePreserve * 3.8 + detailLevel * 0.28, 0, 0.88);
       filtered[o] = clamp(Math.round(bR[i] * (1 - keepOrig) + chR[i] * keepOrig), 0, 255);
       filtered[o + 1] = clamp(Math.round(bG[i] * (1 - keepOrig) + chG[i] * keepOrig), 0, 255);
       filtered[o + 2] = clamp(Math.round(bB[i] * (1 - keepOrig) + chB[i] * keepOrig), 0, 255);
@@ -1541,10 +1568,11 @@ export function generateWatercolor(
   for (let i = 0; i < n; i++) {
     if (maskingMap[i] > 0.85) continue;
     const reg = regions[regionMap[i]];
-    // Blend region recipe (painterly shape) with local pixel hue at high detailLevel
+    // Use local pixel palette match in Organic mode when detailLevel >= 0.35 so variegated landscapes stay rich
     const o = i * 4;
     const localKey = ((workSourceRgba[o] >> 4) << 8) | ((workSourceRgba[o + 1] >> 4) << 4) | (workSourceRgba[o + 2] >> 4);
-    const cIdx = detailLevel > 0.78 && styleMode === 'botanical-crisp' ? rgbLut[localKey] : reg.mixIdx;
+    const useLocalMix = washGeometry === 'organic' && detailLevel >= 0.35;
+    const cIdx = useLocalMix ? rgbLut[localKey] : reg.mixIdx;
     mixCounts[cIdx]++;
     const cand = candidates[cIdx];
     pigmentMap[i] = cand.primaryIdx;
@@ -1578,7 +1606,7 @@ export function generateWatercolor(
     passWetStain.fill(0);
     passEdgeRing.fill(0);
 
-    const upperLumCut = clamp(0.96 - tPass * 0.54, 0.32, 0.96);
+    const upperLumCut = clamp(0.96 - tPass * 0.42, 0.46, 0.96);
     const lowerLumBoost = clamp(upperLumCut - 0.34, 0.05, 0.62);
     const passPigmentTally = new Uint32Array(activePigments.length);
 
@@ -1612,40 +1640,56 @@ export function generateWatercolor(
         const sp = sy * width + sx;
 
         const reg = regions[regionMap[sp]];
-        // Blend region luminance with local luminance so smooth gradients stay modeled inside shapes
-        const localBlend = styleMode === 'botanical-crisp' ? 0.68 : styleMode === 'loose-alla-prima' ? 0.25 : 0.45;
+        // Preserve authentic local modeling (clouds, mountain ridges, foliage clusters) inside wash shapes
+        const localBlend =
+          styleMode === 'botanical-crisp'
+            ? 0.85
+            : styleMode === 'loose-alla-prima'
+              ? 0.55
+              : 0.72;
         const effLum = reg.meanLum * (1 - localBlend) + lum[sp] * localBlend;
 
-        // Source saturation/chroma so bright sunny yellows, oranges & sky blues still get luminous color on Pass 1
+        // Source saturation/chroma so bright sunny yellows, oranges & sky blues get rich luminous color
         const so = sp * 4;
-        const sMax = Math.max(workSourceRgba[so], workSourceRgba[so + 1], workSourceRgba[so + 2]);
-        const sMin = Math.min(workSourceRgba[so], workSourceRgba[so + 1], workSourceRgba[so + 2]);
+        const srPx = workSourceRgba[so];
+        const sgPx = workSourceRgba[so + 1];
+        const sbPx = workSourceRgba[so + 2];
+        const sMax = Math.max(srPx, sgPx, sbPx);
+        const sMin = Math.min(srPx, sgPx, sbPx);
         const srcChroma = (sMax - sMin) / 255;
 
-        // Allow vivid high-luminance colors (e.g. sunlit Hansa Yellow / Sky Blue) into Pass 0
-        const effCut = pIdx === 0 ? clamp(upperLumCut + srcChroma * 0.06, 0.9, 0.99) : upperLumCut;
-        if (effLum >= effCut && !(pIdx === 0 && srcChroma > 0.25)) continue;
+        // Allow vivid high-luminance colors (e.g. blue sky, sunlit foliage) through early washes
+        const effCut = pIdx === 0 ? clamp(upperLumCut + srcChroma * 0.08, 0.92, 0.995) : clamp(upperLumCut + srcChroma * 0.12, 0.36, 0.96);
+        if (effLum >= effCut && !(pIdx === 0 && srcChroma > 0.12)) continue;
 
         // Line & Wash leaves intentional fresh breathing whites around shape edges (~8% skip)
-        if (styleMode === 'line-and-wash' && pIdx === 0 && reg.meanLum > 0.8 && srcChroma < 0.22) {
+        if (styleMode === 'line-and-wash' && pIdx === 0 && reg.meanLum > 0.82 && srcChroma < 0.18) {
           const skipN = periodicNoise2D(x * 0.04, y * 0.04, 31, params.seed + 223);
           if (skipN > 0.72) continue;
         }
 
-        // Target-luminance-aware check: inspect how dark the paper ALREADY is before laying another glaze!
+        // Target-luminance-aware check: pre-compensate for dryingShift (Crash Course Step 7) so dried values land true
         const pj = p * 3;
         const curLum = (0.2126 * pigmentRgb[pj] + 0.7152 * pigmentRgb[pj + 1] + 0.0722 * pigmentRgb[pj + 2]) / 255;
-        const targetLum = clamp(effLum * 1.03 + 0.015, 0.03, 0.98);
+        const dryComp = 1 - clamp(params.dryingShift, 0.02, 0.32) * 0.52;
+        const targetLum = clamp(effLum * dryComp, 0.02, 0.97);
         const lumGap = curLum - targetLum;
-        // On later passes, skip pixels that have already reached target value so sunlit midtones stay luminous!
-        if (pIdx > 0 && lumGap <= 0.025) continue;
+        // Also measure chroma gap so bright sky blue / golden sunlight / autumn foliage builds true color
+        const curChroma = (Math.max(pigmentRgb[pj], pigmentRgb[pj + 1], pigmentRgb[pj + 2]) - Math.min(pigmentRgb[pj], pigmentRgb[pj + 1], pigmentRgb[pj + 2])) / 255;
+        const chromaGap = Math.max(0, srcChroma * 0.92 - curChroma);
+        if (pIdx > 0 && lumGap <= 0.02 && chromaGap <= 0.07) continue;
 
         const valueNeed =
           pIdx === 0
-            ? clamp(Math.max((effCut - effLum) / Math.max(0.18, effCut - lowerLumBoost), srcChroma * 0.78), 0, 1)
-            : clamp(lumGap / Math.max(0.18, curLum * 0.75), 0, 1);
+            ? clamp(Math.max((effCut - effLum) / Math.max(0.20, effCut - lowerLumBoost), srcChroma * 0.96), 0, 1)
+            : clamp(Math.max(lumGap / Math.max(0.14, curLum * 0.56), chromaGap * 1.05), 0, 1);
 
-        const cand = candidates[reg.mixIdx];
+        // In Organic mode, blend local variegated pigment match with the region's anchor mix so foliage & skies stay alive!
+        const localKey = ((srPx >> 4) << 8) | ((sgPx >> 4) << 4) | (sbPx >> 4);
+        const localCand = candidates[rgbLut[localKey]];
+        const regCand = candidates[reg.mixIdx];
+        const useVariegated = washGeometry === 'organic';
+        const cand = useVariegated ? localCand : regCand;
 
         // Continuous organic mop-brush wash pooling (or crystalline cell edge rims in Faceted/Hexagonal modes)
         let poolVariation: number;
@@ -1675,15 +1719,18 @@ export function generateWatercolor(
             : 1.0;
 
         // Pass-appropriate pigment concentration: luminous undertone for light washes -> masstone for core darks
-        const baseColor =
+        const pickCol = (c: SolvedPaletteMix) =>
           pIdx === 0
-            ? cand.undertoneRgb
-            : isFinalDarkPass && targetLum < 0.36
-              ? cand.masstoneRgb
-              : cand.rgb;
-        let wr = baseColor[0];
-        let wg = baseColor[1];
-        let wb = baseColor[2];
+            ? c.undertoneRgb
+            : isFinalDarkPass && targetLum < 0.42
+              ? c.masstoneRgb
+              : c.rgb;
+        const locCol = pickCol(cand);
+        const regCol = pickCol(regCand);
+        const localHueWeight = useVariegated ? clamp(0.45 + detailLevel * 0.48, 0.45, 0.94) : 0;
+        let wr = Math.round(regCol[0] * (1 - localHueWeight) + locCol[0] * localHueWeight);
+        let wg = Math.round(regCol[1] * (1 - localHueWeight) + locCol[1] * localHueWeight);
+        let wb = Math.round(regCol[2] * (1 - localHueWeight) + locCol[2] * localHueWeight);
 
         // Wet-in-wet charging: borrow a subtle secondary hue from a neighboring region when wet
         if (params.chargingAmount > 0.05 && passWetness !== 'dry') {
@@ -1693,17 +1740,17 @@ export function generateWatercolor(
             const ny = clamp(y + Math.round(reg.jitterY * stepPx * 0.9), 0, height - 1);
             const nbCand = candidates[regions[regionMap[ny * width + nx]].mixIdx];
             const nbCol = pIdx === 0 ? nbCand.undertoneRgb : nbCand.rgb;
-            const cw = clamp((chargeN - 0.56) * 2.1 * params.chargingAmount * (0.35 + passWetSpec.spreadFactor * 0.65), 0, 0.58);
+            const cw = clamp((chargeN - 0.56) * 1.65 * params.chargingAmount * (0.35 + passWetSpec.spreadFactor * 0.65), 0, 0.42);
             wr = Math.round(wr * (1 - cw) + nbCol[0] * cw);
             wg = Math.round(wg * (1 - cw) + nbCol[1] * cw);
             wb = Math.round(wb * (1 - cw) + nbCol[2] * cw);
           }
         }
 
-        // Balance deposit strength by pass role so Tea washes stay airy while Butter shadows build rich darks
-        const passStrength = pIdx === 0 ? 0.56 : isFinalDarkPass ? 0.78 : 0.62;
-        const consistencyWeight = 0.55 + consSpec.opticalDensity * 0.45;
-        const waterThinning = 0.76 + (1 - params.waterLoad) * 0.32;
+        // Balance deposit strength by pass role so skies & clouds stay airy while mid-tones & darks build rich depth
+        const passStrength = pIdx === 0 ? 0.6 : isFinalDarkPass ? 0.84 : 0.7;
+        const consistencyWeight = 0.62 + consSpec.opticalDensity * 0.38;
+        const waterThinning = 0.8 + (1 - params.waterLoad) * 0.28;
         const mass = clamp(
           valueNeed *
             passStrength *
