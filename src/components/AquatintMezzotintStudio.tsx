@@ -54,6 +54,7 @@ import {
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
+  StudioRecipeDropdown,
   StudioRecipeNotesTab,
   StudioRecipePicker,
   StudioSection,
@@ -862,6 +863,16 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           processingLabel="Etching plate…"
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={handleApplyRecipe}
+                title="Intaglio Recipes"
+              />
+            ) : undefined
+          }
           canUndo={history.canUndo}
           canRedo={history.canRedo}
           isDefaultState={snapshotsEqual(history.state, INITIAL_SNAPSHOT)}
@@ -970,9 +981,10 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
           mobileSummaryMeta={
             result ? `${params.process} · ${result.preflight.physicalWidthMm}mm` : undefined
           }
-        >
-          {ws.studioMode === 'simple' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
+          studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
+          simpleContent={
+            <>
               <div className="space-y-2">
                 <span className="text-xs font-medium block">Artwork</span>
                 {artworkSourcePanel}
@@ -1037,42 +1049,34 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
               >
                 Export Proof / Stop-Out Kit &rarr;
               </button>
-            </div>
-          ) : (
-            <Accordion.Root
-              type="multiple"
-              defaultValue={['source', 'recipes', 'plate', 'wiping', 'schedule']}
-              className="flex-1 min-h-0 overflow-y-auto"
-            >
-              <StudioSection
-                value="source"
-                title="Image"
-                badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}
-              >
-                {artworkSourcePanel}
-                <SliderField
-                  label="Working Resolution"
-                  value={maxDimension}
-                  min={STUDIO_WORKING_RES_MIN}
-                  max={STUDIO_WORKING_RES_MAX}
-                  step={50}
-                  showNumberInput
-                  numberSuffix="px"
-                  hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
-                  onChange={setMaxDimension}
-                />
-              </StudioSection>
+            </>
+          }
+          tabs={[
+            {
+              id: 'plate',
+              label: 'Plate',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['source', 'plate']}>
+                  <StudioSection
+                    value="source"
+                    title="Image"
+                    badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}
+                  >
+                    {artworkSourcePanel}
+                    <SliderField
+                      label="Working Resolution"
+                      value={maxDimension}
+                      min={STUDIO_WORKING_RES_MIN}
+                      max={STUDIO_WORKING_RES_MAX}
+                      step={50}
+                      showNumberInput
+                      numberSuffix="px"
+                      hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
+                      onChange={setMaxDimension}
+                    />
+                  </StudioSection>
 
-              <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>
-                <StudioRecipePicker
-                  recipes={RECIPES}
-                  activeRecipeId={activeRecipeId}
-                  onSelect={handleApplyRecipe}
-                  label="One-click intaglio setups"
-                />
-              </StudioSection>
-
-              <StudioSection value="plate" title="Plate & Ground" badge={params.process}>
+                  <StudioSection value="plate" title="Plate & Ground" badge={params.process}>
                 <ToggleGroup.Root
                   type="single"
                   value={params.process}
@@ -1249,9 +1253,17 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
                     Re-dust Grain (#{params.seed})
                   </button>
                 </div>
-              </StudioSection>
-
-              <StudioSection value="wiping" title="Inking, Wiping & Paper">
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'ink',
+              label: 'Ink & Paper',
+              shortLabel: 'Ink',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['wiping']}>
+                  <StudioSection value="wiping" title="Inking, Wiping & Paper">
                 <div className="flex flex-wrap gap-1.5">
                   {INTAGLIO_INK_PRESETS.map((preset) => {
                     const active =
@@ -1346,13 +1358,24 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
                     className="accent-paper-accent cursor-pointer"
                   />
                 </label>
-              </StudioSection>
-
-              <StudioSection
-                value="schedule"
-                title="Etching Schedule & Preflight"
-                badge={result?.preflight.status.toUpperCase()}
-              >
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'preflight',
+              label: 'Preflight',
+              dotTone:
+                result?.preflight.status === 'caution'
+                  ? 'warn'
+                  : undefined,
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['schedule']}>
+                  <StudioSection
+                    value="schedule"
+                    title="Etching Schedule & Preflight"
+                    badge={result?.preflight.status.toUpperCase()}
+                  >
                 <SliderField
                   label="Physical Plate Width"
                   value={params.plateWidthIn}
@@ -1429,10 +1452,12 @@ export const AquatintMezzotintStudio: FC<{ initialImageSrc?: string }> = ({ init
                 >
                   Send Plate to Block Transfer &amp; Tiling &rarr;
                 </button>
-              </StudioSection>
-            </Accordion.Root>
-          )}
-        </StudioInspector>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+          ]}
+        />
       }
       overlays={
         <>

@@ -49,6 +49,7 @@ import {
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
+  StudioRecipeDropdown,
   StudioRecipeNotesTab,
   StudioRecipePicker,
   StudioSection,
@@ -605,6 +606,16 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           processingLabel="Engraving…"
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={handleApplyRecipe}
+                title="Carving Recipes"
+              />
+            ) : undefined
+          }
           canUndo={history.canUndo}
           canRedo={history.canRedo}
           isDefaultState={snapshotsEqual(history.state, INITIAL_SNAPSHOT)}
@@ -691,9 +702,10 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
           ariaLabel="Engraving and hatching controls"
           mobileSummaryTitle={ws.studioMode === 'simple' ? 'Controls' : 'Inspector'}
           mobileSummaryMeta={result ? `${result.preflight.physicalWidthMm}mm · ${params.pattern}` : undefined}
-        >
-          {ws.studioMode === 'simple' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
+          studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
+          simpleContent={
+            <>
               <div className="space-y-2">
                 <span className="text-xs font-medium block">Artwork</span>
                 {artworkSourcePanel}
@@ -705,19 +717,20 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
               <button type="button" onClick={() => ws.setIsExportOpen(true)} className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer">
                 Export 1-Bit PNG / Vector SVG &rarr;
               </button>
-            </div>
-          ) : (
-            <Accordion.Root type="multiple" defaultValue={['source', 'recipes', 'pattern', 'preflight']} className="flex-1 min-h-0 overflow-y-auto">
-              <StudioSection value="source" title="Image" badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}>
-                {artworkSourcePanel}
-                <SliderField label="Working Resolution" value={maxDimension} min={STUDIO_WORKING_RES_MIN} max={STUDIO_WORKING_RES_MAX} step={50} showNumberInput numberSuffix="px" hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`} onChange={setMaxDimension} />
-              </StudioSection>
+            </>
+          }
+          tabs={[
+            {
+              id: 'pattern',
+              label: 'Pattern',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['source', 'pattern']}>
+                  <StudioSection value="source" title="Image" badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}>
+                    {artworkSourcePanel}
+                    <SliderField label="Working Resolution" value={maxDimension} min={STUDIO_WORKING_RES_MIN} max={STUDIO_WORKING_RES_MAX} step={50} showNumberInput numberSuffix="px" hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`} onChange={setMaxDimension} />
+                  </StudioSection>
 
-              <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>
-                <StudioRecipePicker recipes={RECIPES} activeRecipeId={activeRecipeId} onSelect={handleApplyRecipe} label="One-click carving setups" />
-              </StudioSection>
-
-              <StudioSection value="pattern" title="Pattern & Gouge Geometry" badge={params.pattern}>
+                  <StudioSection value="pattern" title="Pattern & Gouge Geometry" badge={params.pattern}>
                 <ToggleGroup.Root type="single" value={params.pattern} onValueChange={(v) => { if (v) updateParams({ pattern: v as EngravingPattern }); }} aria-label="Engraving pattern" className="grid grid-cols-3 gap-0.5 p-0.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/20 dark:bg-carbon-border/25 w-full">
                   {PATTERNS.map((opt) => <ToggleGroup.Item key={opt.id} value={opt.id} className={STUDIO_SEG_ITEM_CLS}>{opt.label}</ToggleGroup.Item>)}
                 </ToggleGroup.Root>
@@ -837,9 +850,16 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
                     <SliderField label="Focal Center Y" value={Math.round(params.focusY * 100)} min={0} max={100} step={2} valueDisplay={`${Math.round(params.focusY * 100)}%`} onChange={(v) => updateParams({ focusY: v / 100 }, 'focusY')} />
                   </>
                 )}
-              </StudioSection>
-
-              <StudioSection value="tone" title="Tone & Ink Preview">
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'tone',
+              label: 'Tone',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['tone']}>
+                  <StudioSection value="tone" title="Tone & Ink Preview">
                 <SliderField label="Contrast" value={params.contrast} min={0.5} max={2.2} step={0.05} valueDisplay={`${params.contrast.toFixed(2)}×`} onChange={(v) => updateParams({ contrast: v }, 'contrast')} />
                 <SliderField label="Tone Gamma" value={params.gamma} min={0.4} max={2.4} step={0.05} valueDisplay={params.gamma.toFixed(2)} onChange={(v) => updateParams({ gamma: v }, 'gamma')} />
                 <label className="flex items-center justify-between text-xs cursor-pointer">
@@ -856,9 +876,20 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
                     <input type="color" value={params.paperHex} onChange={(e) => updateParams({ paperHex: e.target.value }, 'paperHex')} className="w-6 h-5 cursor-pointer bg-transparent border-0" />
                   </label>
                 </div>
-              </StudioSection>
-
-              <StudioSection value="preflight" title="Carving Preflight (mm)" badge={result?.preflight.status.toUpperCase()}>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'preflight',
+              label: 'Preflight',
+              dotTone:
+                result?.preflight.status === 'caution'
+                  ? 'warn'
+                  : undefined,
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['preflight']}>
+                  <StudioSection value="preflight" title="Carving Preflight (mm)" badge={result?.preflight.status.toUpperCase()}>
                 <SliderField label="Physical Print Width" value={params.printWidthIn} min={2} max={24} step={0.5} valueDisplay={`${params.printWidthIn.toFixed(1)} in (${Math.round(params.printWidthIn * 25.4)} mm)`} onChange={(v) => updateParams({ printWidthIn: v }, 'printWidthIn')} />
                 <label className="block space-y-1 text-xs">
                   <span className="inline-flex items-center gap-1 font-medium">
@@ -877,10 +908,12 @@ export const EngravingHatchingStudio: FC<{ initialImageSrc?: string }> = ({ init
                 <button type="button" disabled={!result} onClick={() => void handleSendToBlockTransfer()} className="w-full min-h-[34px] px-3 py-1.5 rounded-lg border border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300 text-xs font-semibold hover:bg-blue-500/20 disabled:opacity-40 cursor-pointer">
                   Send Plate to Block Transfer &amp; Tiling &rarr;
                 </button>
-              </StudioSection>
-            </Accordion.Root>
-          )}
-        </StudioInspector>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+          ]}
+        />
       }
       overlays={
         <>
