@@ -26,7 +26,6 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import * as Accordion from '@radix-ui/react-accordion';
-import * as Tabs from '@radix-ui/react-tabs';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import {
   ALL_WATERCOLOR_PIGMENTS_BY_ID,
@@ -41,6 +40,7 @@ import {
   PAPER_WETNESS_SPECS,
   UNDERPAINTING_OPTIONS,
   WATERCOLOR_PAPER_PRESETS,
+  WATERCOLOR_STYLE_OPTIONS,
   buildWatercolorRecipeNotes,
   getActivePigmentsForParams,
   getAllPigmentsForParams,
@@ -52,6 +52,7 @@ import {
   type WatercolorPaperFinish,
   type WatercolorParams,
   type WatercolorResult,
+  type WatercolorStyleMode,
   type WatercolorUnderpaintingType,
   type WatercolorViewMode,
 } from '../lib/watercolorTypesAndComposite';
@@ -119,7 +120,6 @@ import {
   IconWaterDrop,
   STUDIO_SEG_ITEM_CLS,
   STUDIO_SELECT_CLS,
-  STUDIO_TAB_TRIGGER_CLS,
   STUDIO_WORKING_RES_DEFAULT,
   STUDIO_WORKING_RES_MAX,
   STUDIO_WORKING_RES_MIN,
@@ -132,6 +132,7 @@ import {
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
+  StudioRecipeDropdown,
   StudioRecipeNotesTab,
   StudioRecipePicker,
   StudioSection,
@@ -155,6 +156,7 @@ import {
   type CoachMarkStep,
   type PreflightMetric,
   type PreflightWarning,
+  type StudioInspectorTab,
   type StudioRecipeItem,
   type StudioShortcutItem,
   type StudioToolItem,
@@ -204,6 +206,7 @@ const VIEW_MODE_OPTIONS: ReadonlyArray<StudioViewModeOption> = [
   { value: 'three-value', label: '3-Value Thumbnail', shortLabel: '3-Value', description: 'Light / Mid / Dark silhouette readability check' },
   { value: 'masking-whites', label: 'Reserved Whites & Mask', shortLabel: 'Mask Whites', description: 'Protected bare cotton paper highlights' },
   { value: 'underpainting', label: 'Underpainting Pass', shortLabel: 'Underpaint', description: 'Isolated Layer 1 underpainting before glazes' },
+  { value: 'wash-shapes', label: 'Segmented Wash Shapes', shortLabel: 'Shapes', description: 'Organic superpixel wash silhouettes & pigment map' },
   { value: 'paper-wetness', label: 'Wetness & Backruns', shortLabel: 'Wetness', description: 'Moisture spread and bloom danger rings' },
   { value: 'granulation-stain', label: 'Granulation & Stain', shortLabel: 'Granulation', description: 'Valley mineral settling vs. fiber staining' },
   { value: 'glaze-count', label: 'Glaze Layer Heatmap', shortLabel: 'Glazes', description: 'Stacked transparent washes (flags 5+ mud risk)' },
@@ -240,17 +243,43 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<WatercolorParams>> = [
   {
     id: 'cold-press-shadows',
     label: 'Luminous Cold-Press Wash',
+    badge: 'Glaze',
     description: 'Starter 8 · 300gsm Cotton · Shadows-First underpainting · 15° tilt',
+    whenToUse: 'Everyday sunlit landscapes, still lifes, and classic transparent glazing.',
+    expectedResult: 'Clean overlapping wash shapes with coffee-ring rims and luminous whites.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
     },
   },
   {
-    id: 'pear-in-sunlight',
-    label: 'Pear in Sunlight (Study)',
-    description: 'Crash Course Sec. 11: Shadows-First violet glaze, cheek charge & subtle spatter',
+    id: 'line-and-wash-sketch',
+    label: 'Line & Wash Urban Sketch',
+    badge: 'Ink + Wash',
+    description: 'Waterproof fountain-pen contour & shadow lines with loose expressive color washes',
+    whenToUse: 'Architecture, street scenes, boats, or travel sketchbook studies.',
+    expectedResult: 'Crisp pen ink linework with lively, slightly offset watercolor splashes.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
+      styleMode: 'line-and-wash',
+      brushScale: 1.15,
+      washOverlap: 0.55,
+      inkLineStrength: 0.78,
+      underpaintingType: 'toned-ground',
+      underpaintingStrength: 0.28,
+      glazePasses: 3,
+      detailLevel: 0.62,
+    },
+  },
+  {
+    id: 'pear-in-sunlight',
+    label: 'Pear in Sunlight (Study)',
+    badge: 'Crash Course',
+    description: 'Crash Course Sec. 11: Shadows-First violet glaze, cheek charge & subtle spatter',
+    whenToUse: 'Practicing the classic 7-step still-life exercise from the Crash Course.',
+    expectedResult: 'Reserved shoulder highlight, glowing yellow-green pear, and cool cast shadow.',
+    payload: {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      styleMode: 'layered-glaze',
       paletteMode: 'starter-8',
       paperFinish: 'cold-press',
       paperFiber: 'cotton-100',
@@ -265,9 +294,16 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<WatercolorParams>> = [
   {
     id: 'atmospheric-wet',
     label: 'Atmospheric Wet-on-Wet',
-    description: 'Glossy/Satin soft edges · Temperature warm/cool underpainting',
+    badge: 'Alla Prima',
+    description: 'Loose Alla Prima · Glossy/Satin soft edges · Temperature warm/cool underpainting',
+    whenToUse: 'Misty skies, sunsets, water reflections, and expressive loose moods.',
+    expectedResult: 'Feathered wet-in-wet blooms, broad mop sweeps, and soft lost edges.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
+      styleMode: 'loose-alla-prima',
+      brushScale: 1.35,
+      washOverlap: 0.68,
+      detailLevel: 0.3,
       paperWetness: 'glossy',
       consistency: 'coffee',
       waterLoad: 0.85,
@@ -281,22 +317,48 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<WatercolorParams>> = [
   {
     id: 'rough-granulation',
     label: 'Rough Granulating Study',
+    badge: 'Rough',
     description: 'Studio 14 · 300gsm Rough · Ultramarine & Cerulean valley settling + dry brush',
+    whenToUse: 'Stonework, coastal cliffs, stormy clouds, and bold texture.',
+    expectedResult: 'Speckled mineral granulation in deep valleys plus sparkling split-bristle dry brush.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
+      styleMode: 'layered-glaze',
       paletteMode: 'studio-14',
       paperFinish: 'rough',
       paperHex: '#F7F3E9',
       granulationBoost: 1.45,
-      dryBrushAmount: 0.62,
+      dryBrushAmount: 0.68,
       underpaintingType: 'toned-ground',
       underpaintingStrength: 0.34,
     },
   },
   {
+    id: 'botanical-crisp',
+    label: 'Botanical Crisp Glaze',
+    badge: 'Botanical',
+    description: 'Hot/Cold Press precision · Tight shape locking · Smooth luminous transitions',
+    whenToUse: 'Flowers, fruit, portraits, and fine illustrative subjects.',
+    expectedResult: 'Delicate controlled edges, fine detail retention, and crisp bare-paper highlights.',
+    payload: {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      styleMode: 'botanical-crisp',
+      detailLevel: 0.85,
+      brushScale: 0.7,
+      washOverlap: 0.16,
+      paperFinish: 'hot-press',
+      paperWetness: 'dry',
+      edgeSoftness: 0.25,
+      glazePasses: 4,
+    },
+  },
+  {
     id: 'neocolor-liquid',
     label: 'Neocolor II Liquid Wash',
+    badge: 'Mixed Media',
     description: 'Dissolved Caran d’Ache Neocolor II palette ready for dry pastel layering',
+    whenToUse: 'Planning a Neocolor II wet underpainting before dry stick highlights in Pastel Studio.',
+    expectedResult: 'Velvety semi-transparent washes matched directly to your Neocolor II box.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
       paletteMode: 'neocolor-ii-liquid',
@@ -310,7 +372,10 @@ const RECIPES: ReadonlyArray<StudioRecipeItem<WatercolorParams>> = [
   {
     id: 'monochrome-value',
     label: 'Monochrome Value Study',
+    badge: 'Days 9–10',
     description: 'Crash Course Days 9–10: Ultramarine + Burnt Sienna 3-value monochrome',
+    whenToUse: 'Testing value composition without color distractions.',
+    expectedResult: 'Luminous blue-gray granulating value study with clear light/mid/dark hierarchy.',
     payload: {
       ...DEFAULT_WATERCOLOR_PARAMS,
       paletteMode: 'starter-8',
@@ -380,7 +445,8 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
   const [isCalibrationOpen, setIsCalibrationOpen] = useState(false);
   const [calibrationProfiles, setCalibrationProfiles] = useState<WatercolorCalibrationProfile[]>([]);
   const [activeCalibrationId, setActiveCalibrationId] = useState<string | null>(null);
-  const [inspectorTab, setInspectorTab] = useState<'paper' | 'wash' | 'palette' | 'plan'>('paper');
+  const [activeRecipeId, setActiveRecipeId] = useState<string | null>('cold-press-shadows');
+  const [inspectorTab, setInspectorTab] = useState<string>('wash');
 
   // Export state
   const [exportFormat, setExportFormat] = useState<ExportImageFormat>('png');
@@ -658,12 +724,26 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
 
   const updateParams = useCallback(
     (patch: Partial<WatercolorParams>, coalesceKey: string | null = null) => {
+      setActiveRecipeId(null);
       history.update(
         (prev) => ({ ...prev, params: { ...prev.params, ...patch } }),
         coalesceKey
       );
     },
     [history]
+  );
+
+  const applyRecipe = useCallback(
+    (recipe: StudioRecipeItem<WatercolorParams>) => {
+      if (recipe.id === 'pear-in-sunlight') {
+        imgSource.handlePresetChange('pear');
+      }
+      history.update((prev) => ({ ...prev, params: recipe.payload }), null);
+      setActiveRecipeId(recipe.id);
+      setViewMode('composite');
+      ws.notify(`Applied recipe: ${recipe.label}.`);
+    },
+    [history, imgSource, ws]
   );
 
   const updateTextures = useCallback(
@@ -904,14 +984,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
   };
 
   const handleLoadPearStudy = useCallback(() => {
-    imgSource.handlePresetChange('pear');
     const pearRecipe = RECIPES.find((r) => r.id === 'pear-in-sunlight');
-    if (pearRecipe) {
-      history.update((prev) => ({ ...prev, params: pearRecipe.payload }), null);
-    }
-    setViewMode('composite');
-    ws.notify('Loaded Practice Study: Pear in Sunlight (Crash Course Section 11).');
-  }, [imgSource, history, ws]);
+    if (pearRecipe) applyRecipe(pearRecipe);
+  }, [applyRecipe]);
 
   const handleResetAll = () => {
     history.replace(INITIAL_SNAPSHOT);
@@ -1081,6 +1156,17 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
           onOpenShortcuts={() => ws.setIsShortcutsOpen(true)}
           onFullscreenChange={ws.setIsFullscreen}
           onOpenExport={() => ws.setIsExportOpen(true)}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={applyRecipe}
+                title="Watercolor Recipes"
+                subtitle="Applies curated watercolor style, paper, underpainting, and palette settings."
+              />
+            ) : undefined
+          }
           extraActions={
             <>
               <button
@@ -1346,64 +1432,118 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
         <StudioInspector
           isCompact={ws.isCompact}
           ariaLabel="Watercolor studio controls"
-          mobileSummaryTitle="Watercolor Controls"
-          mobileSummaryMeta={`${params.consistency} · ${params.paperWetness}`}
-        >
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) imgSource.handleFile(f);
-              e.target.value = '';
-            }}
-          />
+          mobileSummaryTitle="Watercolor"
+          mobileSummaryMeta={`${WATERCOLOR_STYLE_OPTIONS.find((s) => s.id === (params.styleMode ?? 'layered-glaze'))?.shortLabel ?? 'Glaze'} · ${params.consistency}`}
+          studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
+          activeTab={inspectorTab}
+          onActiveTabChange={setInspectorTab}
+          simpleContent={
+            <>
+              <StudioArtworkSourcePanel
+                selectedPreset={imgSource.selectedPreset}
+                hasInitialImage={Boolean(initialImageSrc)}
+                onPresetChange={(p) => imgSource.handlePresetChange(p)}
+                onUploadClick={() => fileInputRef.current?.click()}
+                onSelectFile={(f) => imgSource.handleFile(f)}
+                onImportError={(m) => ws.notify(m, 'error')}
+                imageTransformsSummary={ws.imageTransformsSummary}
+                onOpenImageEditor={() => ws.setIsImageEditorOpen(true)}
+                onResetImageTransforms={ws.handleResetImageTransforms}
+              />
 
-          <Tabs.Root
-            value={inspectorTab}
-            onValueChange={(v) => setInspectorTab(v as typeof inspectorTab)}
-            className="flex flex-col flex-1 min-h-0"
-          >
-            <Tabs.List
-              aria-label="Watercolor inspector tabs"
-              className="flex items-center gap-0.5 px-2 border-b border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15 overflow-x-auto shrink-0"
-            >
-              <Tabs.Trigger value="paper" className={STUDIO_TAB_TRIGGER_CLS}>Paper</Tabs.Trigger>
-              <Tabs.Trigger value="wash" className={STUDIO_TAB_TRIGGER_CLS}>Wash</Tabs.Trigger>
-              <Tabs.Trigger value="palette" className={STUDIO_TAB_TRIGGER_CLS}>Palette</Tabs.Trigger>
-              <Tabs.Trigger value="plan" className={STUDIO_TAB_TRIGGER_CLS}>Plan</Tabs.Trigger>
-            </Tabs.List>
+              <StudioRecipePicker
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={applyRecipe}
+              />
 
-            {/* ── TAB 1: SOURCE, RECIPES, PAPER & WATER CONTROL ── */}
-            <Tabs.Content value="paper" className="flex-1 min-h-0 overflow-y-auto focus:outline-none">
-              <Accordion.Root type="multiple" defaultValue={['source', 'paper', 'water']}>
-                <StudioSection value="source" title="Artwork & Study Recipes">
-                  <StudioArtworkSourcePanel
-                    selectedPreset={imgSource.selectedPreset}
-                    hasInitialImage={Boolean(initialImageSrc)}
-                    onPresetChange={(p) => imgSource.handlePresetChange(p)}
-                    onUploadClick={() => fileInputRef.current?.click()}
-                    onSelectFile={(f) => imgSource.handleFile(f)}
-                    onImportError={(m) => ws.notify(m, 'error')}
-                    imageTransformsSummary={ws.imageTransformsSummary}
-                    onOpenImageEditor={() => ws.setIsImageEditorOpen(true)}
-                    onResetImageTransforms={ws.handleResetImageTransforms}
-                  />
+              <div className="space-y-3 pt-2 border-t border-paper-border/70 dark:border-carbon-border/70">
+                <div>
+                  <label className="text-[11px] font-semibold block mb-1">Watercolor Style</label>
+                  <select
+                    aria-label="Watercolor painting style"
+                    value={params.styleMode ?? 'layered-glaze'}
+                    onChange={(e) => updateParams({ styleMode: e.target.value as WatercolorStyleMode })}
+                    className={STUDIO_SELECT_CLS}
+                  >
+                    {WATERCOLOR_STYLE_OPTIONS.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
-                  <StudioRecipePicker
-                    recipes={RECIPES}
-                    onSelect={(recipe) => {
-                      if (recipe.id === 'pear-in-sunlight') {
-                        handleLoadPearStudy();
-                        return;
-                      }
-                      history.update((prev) => ({ ...prev, params: recipe.payload }), null);
-                      ws.notify(`Applied preset: ${recipe.label}.`);
-                    }}
-                  />
-                </StudioSection>
+                <SliderField
+                  label="Wash Detail (Loose ↔ Fine)"
+                  value={params.detailLevel ?? 0.55}
+                  min={0}
+                  max={1}
+                  step={0.02}
+                  valueDisplay={`${Math.round((params.detailLevel ?? 0.55) * 100)}%`}
+                  onChange={(v) => updateParams({ detailLevel: v }, 'detailLevel')}
+                />
+
+                <div>
+                  <label className="text-[11px] font-semibold block mb-1">Underpainting</label>
+                  <select
+                    aria-label="Underpainting strategy"
+                    value={params.underpaintingType}
+                    onChange={(e) =>
+                      updateParams({ underpaintingType: e.target.value as WatercolorUnderpaintingType })
+                    }
+                    className={STUDIO_SELECT_CLS}
+                  >
+                    {UNDERPAINTING_OPTIONS.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold block mb-1">Palette</label>
+                  <select
+                    aria-label="Watercolor palette mode"
+                    value={params.paletteMode}
+                    onChange={(e) =>
+                      updateParams({
+                        paletteMode: e.target.value as WatercolorPaletteMode,
+                        disabledPigmentIds: [],
+                      })
+                    }
+                    className={STUDIO_SELECT_CLS}
+                  >
+                    <option value="starter-8">Crash Course Starter 8 (Split Primary + Earths)</option>
+                    <option value="studio-14">Studio 14 Tubes</option>
+                    <option value="neocolor-ii-liquid">Neocolor II Liquid Palette</option>
+                  </select>
+                </div>
+              </div>
+            </>
+          }
+          tabs={
+            [
+              {
+                id: 'paper',
+                label: 'Paper',
+                content: (
+                  <Accordion.Root type="multiple" defaultValue={['source', 'paper', 'water']}>
+                    <StudioSection value="source" title="Artwork Source" badge={ws.imageTransformsSummary ?? imgSource.selectedPresetLabel}>
+                      <StudioArtworkSourcePanel
+                        selectedPreset={imgSource.selectedPreset}
+                        hasInitialImage={Boolean(initialImageSrc)}
+                        onPresetChange={(p) => imgSource.handlePresetChange(p)}
+                        onUploadClick={() => fileInputRef.current?.click()}
+                        onSelectFile={(f) => imgSource.handleFile(f)}
+                        onImportError={(m) => ws.notify(m, 'error')}
+                        imageTransformsSummary={ws.imageTransformsSummary}
+                        onOpenImageEditor={() => ws.setIsImageEditorOpen(true)}
+                        onResetImageTransforms={ws.handleResetImageTransforms}
+                      />
+                    </StudioSection>
 
                 <StudioSection
                   value="paper"
@@ -1580,11 +1720,75 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   />
                 </StudioSection>
               </Accordion.Root>
-            </Tabs.Content>
+                ),
+              },
+              {
+                id: 'wash',
+                label: 'Wash',
+                content: (
+                  <Accordion.Root type="multiple" defaultValue={['style', 'glazes', 'underpainting', 'whites', 'textures']}>
+                    <StudioSection
+                      value="style"
+                      title="Painting Style & Shapes"
+                      badge={WATERCOLOR_STYLE_OPTIONS.find((s) => s.id === (params.styleMode ?? 'layered-glaze'))?.shortLabel}
+                    >
+                      <select
+                        aria-label="Watercolor painting style"
+                        value={params.styleMode ?? 'layered-glaze'}
+                        onChange={(e) => updateParams({ styleMode: e.target.value as WatercolorStyleMode })}
+                        className={STUDIO_SELECT_CLS}
+                      >
+                        {WATERCOLOR_STYLE_OPTIONS.map((s) => (
+                          <option key={s.id} value={s.id}>
+                            {s.label} ({s.badge})
+                          </option>
+                        ))}
+                      </select>
+                      <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
+                        {WATERCOLOR_STYLE_OPTIONS.find((s) => s.id === (params.styleMode ?? 'layered-glaze'))?.description}
+                      </p>
+                      <SliderField
+                        label="Brush / Wash Shape Scale"
+                        value={params.brushScale ?? 1.0}
+                        min={0.4}
+                        max={2.0}
+                        step={0.05}
+                        valueDisplay={`${(params.brushScale ?? 1.0).toFixed(2)}×`}
+                        onChange={(v) => updateParams({ brushScale: v }, 'brushScale')}
+                      />
+                      <SliderField
+                        label="Organic Wash Overlap"
+                        value={params.washOverlap ?? 0.38}
+                        min={0}
+                        max={1}
+                        step={0.02}
+                        valueDisplay={`${Math.round((params.washOverlap ?? 0.38) * 100)}%`}
+                        onChange={(v) => updateParams({ washOverlap: v }, 'washOverlap')}
+                      />
+                      {(params.styleMode ?? 'layered-glaze') === 'line-and-wash' && (
+                        <>
+                          <SliderField
+                            label="Pen Ink Contour & Hatch"
+                            value={params.inkLineStrength ?? 0.72}
+                            min={0}
+                            max={1}
+                            step={0.02}
+                            valueDisplay={`${Math.round((params.inkLineStrength ?? 0.72) * 100)}%`}
+                            onChange={(v) => updateParams({ inkLineStrength: v }, 'inkStr')}
+                          />
+                          <label className="flex items-center justify-between gap-2 text-xs">
+                            <span>Waterproof Ink Tone</span>
+                            <input
+                              type="color"
+                              value={params.inkLineColor || '#242126'}
+                              onChange={(e) => updateParams({ inkLineColor: e.target.value })}
+                              className="w-8 h-6 rounded border border-paper-border cursor-pointer"
+                            />
+                          </label>
+                        </>
+                      )}
+                    </StudioSection>
 
-            {/* ── TAB 2: UNDERPAINTING, GLAZES, WHITES & TEXTURE TRICKS ── */}
-            <Tabs.Content value="wash" className="flex-1 min-h-0 overflow-y-auto focus:outline-none">
-              <Accordion.Root type="multiple" defaultValue={['underpainting', 'glazes', 'whites', 'textures']}>
                 <StudioSection
                   value="underpainting"
                   title="Underpainting (5 Types)"
@@ -1828,10 +2032,14 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   />
                 </StudioSection>
               </Accordion.Root>
-            </Tabs.Content>
-
-            {/* ── TAB 3: PIGMENT INDEX PALETTE, NEOCOLOR II LIQUID & MIXES ── */}
-            <Tabs.Content value="palette" className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs focus:outline-none">
+                ),
+              },
+              {
+                id: 'palette',
+                label: 'Palette',
+                badge: activePigments.length,
+                content: (
+                  <div className="p-3 space-y-3 text-xs">
               <div className="space-y-1.5">
                 <label className="text-[11px] font-semibold block">Palette Set</label>
                 <select
@@ -2003,10 +2211,15 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   ws.notify('Removed custom tube from palette.');
                 }}
               />
-            </Tabs.Content>
-
-            {/* ── TAB 4: STUDIO PLAN, PREFLIGHT & CROSS-STUDIO HANDOFFS ── */}
-            <Tabs.Content value="plan" className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 text-xs focus:outline-none">
+                  </div>
+                ),
+              },
+              {
+                id: 'plan',
+                label: 'Plan',
+                dotTone: effectiveResult?.preflight.status === 'caution' ? 'warn' : undefined,
+                content: (
+                  <div className="p-3 space-y-3 text-xs">
               {effectiveResult && (
                 <StudioPreflightCard
                   metrics={preflightMetrics}
@@ -2077,12 +2290,26 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   Send 1:1 Pencil &amp; Mask Outline &rarr; Transfer
                 </button>
               </div>
-            </Tabs.Content>
-          </Tabs.Root>
-        </StudioInspector>
+                  </div>
+                ),
+              },
+            ] satisfies StudioInspectorTab[]
+          }
+        />
       }
       overlays={
         <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) imgSource.handleFile(f);
+              e.target.value = '';
+            }}
+          />
           <StudioCoachMarks storageKey={COACH_KEY} steps={COACH_STEPS} />
 
           <WatercolorMixChartDialog
