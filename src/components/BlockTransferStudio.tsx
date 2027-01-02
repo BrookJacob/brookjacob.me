@@ -39,7 +39,6 @@ import {
   IconExport,
   IconUpload,
   STUDIO_SELECT_CLS,
-  STUDIO_VIEW_TAB_CLS,
   STUDIO_WORKING_RES_DEFAULT,
   STUDIO_WORKING_RES_MAX,
   STUDIO_WORKING_RES_MIN,
@@ -57,6 +56,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
   clearDraft,
@@ -947,21 +947,19 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           onZoomChange={ws.setViewportZoom}
           onSplitChange={ws.setSplitPercent}
           viewSlot={
-            <ToggleGroup.Root
-              type="single"
+            <StudioViewModeDropdown
+              ariaLabel="Transfer preview mode"
               value={viewMode}
-              onValueChange={(next) => {
-                if (!next) return;
+              options={[
+                { value: 'tiled-map', label: 'Tiled Sheet Map', shortLabel: 'Tiled Map' },
+                { value: 'transfer-only', label: 'Transfer Artwork', shortLabel: 'Transfer' },
+              ]}
+              onChange={(next) => {
                 const m = next as TransferViewMode;
                 setViewMode(m);
                 if (m === 'tiled-map' && ws.compareMode === 'split') ws.setCompareMode('output');
               }}
-              aria-label="Transfer preview mode"
-              className="inline-flex items-center rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 p-0.5 shrink-0"
-            >
-              <ToggleGroup.Item value="tiled-map" className={STUDIO_VIEW_TAB_CLS}>Tiled Map</ToggleGroup.Item>
-              <ToggleGroup.Item value="transfer-only" className={STUDIO_VIEW_TAB_CLS}>Transfer</ToggleGroup.Item>
-            </ToggleGroup.Root>
+            />
           }
           statusSlot={
             <div className="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">

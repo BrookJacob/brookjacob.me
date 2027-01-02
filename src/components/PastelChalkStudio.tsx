@@ -149,6 +149,7 @@ import {
   StudioSection,
   StudioShell,
   StudioToolRail,
+  StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
   clearDraft,
@@ -2808,22 +2809,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           onToolPointerUp={finishManualStroke}
           onToolPointerCancel={finishManualStroke}
           viewSlot={
-            <div className="flex items-center gap-1 flex-wrap">
-              {VIEW_MODES.map((vm) => (
-                <button
-                  key={vm.id}
-                  type="button"
-                  onClick={() => setViewMode(vm.id)}
-                  className={`min-h-[26px] px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer whitespace-nowrap ${
-                    viewMode === vm.id
-                      ? 'bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg'
-                      : 'text-paper-muted dark:text-carbon-muted hover:text-paper-text dark:hover:text-carbon-text'
-                  }`}
-                >
-                  {vm.label}
-                </button>
-              ))}
-            </div>
+            <StudioViewModeDropdown
+              ariaLabel="Pastel canvas view mode"
+              value={viewMode}
+              options={VIEW_MODES.map((vm) => ({ value: vm.id, label: vm.label }))}
+              onChange={(next) => setViewMode(next as PastelViewMode)}
+            />
           }
           statusSlot={
             <>

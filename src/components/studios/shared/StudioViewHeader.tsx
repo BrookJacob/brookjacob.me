@@ -7,7 +7,97 @@ import type { FC, ReactNode } from 'react';
 import * as ToggleGroup from '@radix-ui/react-toggle-group';
 import * as Toggle from '@radix-ui/react-toggle';
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu';
-import { IconFit, IconMirror } from './StudioIcons';
+import { IconCheck, IconChevronDown, IconFit, IconMirror } from './StudioIcons';
+
+export interface StudioViewModeOption {
+  value: string;
+  label: string;
+  shortLabel?: string;
+  description?: string;
+}
+
+export interface StudioViewModeDropdownProps {
+  ariaLabel?: string;
+  value: string;
+  options: ReadonlyArray<StudioViewModeOption>;
+  onChange: (value: string) => void;
+  /** Optional compact prefix shown on wider containers (e.g. 'View'). */
+  prefix?: string;
+  /** Optional inline trailing element (e.g. Aquatint's active Bath stage selector). */
+  trailingSlot?: ReactNode;
+}
+
+/**
+ * Compact floating-toolbar dropdown for studio view-type options.
+ * Prevents view buttons from stacking or overflowing on narrow screens across all studios.
+ */
+export const StudioViewModeDropdown: FC<StudioViewModeDropdownProps> = ({
+  ariaLabel = 'Select view mode',
+  value,
+  options,
+  onChange,
+  prefix = 'View',
+  trailingSlot,
+}) => {
+  const active = options.find((opt) => opt.value === value) ?? options[0];
+  const triggerLabel = active?.label ?? value;
+  const triggerShort = active?.shortLabel ?? triggerLabel;
+
+  return (
+    <div className="inline-flex items-center gap-1 shrink-0">
+      <DropdownMenu.Root modal={false}>
+        <DropdownMenu.Trigger asChild>
+          <button
+            type="button"
+            aria-label={`${ariaLabel}: ${triggerLabel}`}
+            title={`${ariaLabel}: ${triggerLabel}`}
+            className="min-h-[26px] inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg bg-paper-border/25 dark:bg-carbon-border/30 hover:bg-paper-border/40 dark:hover:bg-carbon-border/45 text-paper-text dark:text-carbon-text font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent"
+          >
+            {prefix && (
+              <span className="hidden @md/studio:inline text-[10px] font-mono uppercase tracking-wide text-paper-muted dark:text-carbon-muted">
+                {prefix}:
+              </span>
+            )}
+            <span className="@sm/studio:hidden max-w-[110px] truncate">{triggerShort}</span>
+            <span className="hidden @sm/studio:inline max-w-[160px] truncate">{triggerLabel}</span>
+            <IconChevronDown className="w-3 h-3 text-paper-muted dark:text-carbon-muted shrink-0" />
+          </button>
+        </DropdownMenu.Trigger>
+        <DropdownMenu.Portal>
+          <DropdownMenu.Content
+            align="start"
+            sideOffset={6}
+            collisionPadding={12}
+            className="z-[100] min-w-[196px] max-w-[260px] max-h-[70vh] overflow-y-auto rounded-xl border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shadow-xl p-1.5 text-xs flex flex-col gap-0.5"
+          >
+            <DropdownMenu.RadioGroup value={value} onValueChange={onChange}>
+              {options.map((opt) => (
+                <DropdownMenu.RadioItem
+                  key={opt.value}
+                  value={opt.value}
+                  className="px-2.5 py-1.5 rounded-lg flex items-start justify-between gap-2 cursor-pointer text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25 focus:bg-paper-border/25 dark:focus:bg-carbon-border/25 focus:outline-none data-[state=checked]:bg-paper-border/30 dark:data-[state=checked]:bg-carbon-border/35"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold leading-snug">{opt.label}</div>
+                    {opt.description && (
+                      <div className="text-[10px] text-paper-muted dark:text-carbon-muted leading-tight mt-0.5">
+                        {opt.description}
+                      </div>
+                    )}
+                  </div>
+                  <DropdownMenu.ItemIndicator className="shrink-0 mt-0.5 text-paper-accent dark:text-carbon-accent">
+                    <IconCheck className="w-3.5 h-3.5" />
+                  </DropdownMenu.ItemIndicator>
+                </DropdownMenu.RadioItem>
+              ))}
+            </DropdownMenu.RadioGroup>
+          </DropdownMenu.Content>
+        </DropdownMenu.Portal>
+      </DropdownMenu.Root>
+      {trailingSlot}
+    </div>
+  );
+};
 
 export type BoilerplateCompareMode = 'output' | 'source' | 'split';
 
