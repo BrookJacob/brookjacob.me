@@ -21,7 +21,7 @@ import { DEFAULT_LIVE_PHYSICS_CONFIG } from './liveWatercolorConfig';
 import {
   FAST_BANDS,
   ks8ToSrgbBytes,
-  rgbBytesToK8,
+  rgbBytesToK8AndRoundTrip,
 } from './pastelMixing';
 import type { PaperWetnessState } from './watercolorTypesAndComposite';
 
@@ -117,12 +117,17 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
   let curK = new Float32Array(sn * FAST_BANDS);
   let nxtK = new Float32Array(sn * FAST_BANDS);
   const depK = new Float32Array(sn * FAST_BANDS);
+  // Mass-weighted Smits round-trip sRGB residual keeps 8-band K-M advection endpoint-exact (zero green/red/blue hue drift)
+  let curErr = new Float32Array(sn * 3);
+  let nxtErr = new Float32Array(sn * 3);
+  const depErr = new Float32Array(sn * 3);
 
   const simPaper = useHalfRes ? new Float32Array(sn) : paperHeight;
   const simMask = useHalfRes ? new Float32Array(sn) : maskingMap;
   const simGran = useHalfRes ? new Float32Array(sn) : wetGranulation;
   const simStain = useHalfRes ? new Float32Array(sn) : wetStain;
   const scratchK = new Float32Array(FAST_BANDS);
+  const scratchRt = new Uint8ClampedArray(3);
   const wetS = 0.36;
 
   let anyWet = false;
@@ -136,6 +141,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         const x1 = Math.min(width - 1, x0 + 1);
         const sp = sRow + sx;
         const kOff = sp * FAST_BANDS;
+        const eOff = sp * 3;
         let sm = 0, swv = 0, sph = 0, smask = 0, sgr = 0, sst = 0, cnt = 0;
         for (let y = y0; y <= y1; y++) {
           const gRow = y * width;
@@ -149,8 +155,12 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
             cnt++;
             if (m > 1e-4) {
               const gj = gp * 3;
-              rgbBytesToK8(wetRgb[gj], wetRgb[gj + 1], wetRgb[gj + 2], wetS, scratchK, 0);
+              const rr = wetRgb[gj], gg = wetRgb[gj + 1], bb = wetRgb[gj + 2];
+              rgbBytesToK8AndRoundTrip(rr, gg, bb, wetS, scratchK, 0, scratchRt);
               for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] += scratchK[b] * m;
+              curErr[eOff] += (rr - scratchRt[0]) * m;
+              curErr[eOff + 1] += (gg - scratchRt[1]) * m;
+              curErr[eOff + 2] += (bb - scratchRt[2]) * m;
             }
           }
         }
@@ -163,6 +173,9 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         simGran[sp] = sgr * inv;
         simStain[sp] = sst * inv;
         for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] *= inv;
+        curErr[eOff] *= inv;
+        curErr[eOff + 1] *= inv;
+        curErr[eOff + 2] *= inv;
       }
     }
   } else {
@@ -175,9 +188,13 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       if (isDampPaper && wv > 0.02) curSat[p] = 0.32;
       if (m > 1e-4) {
         const j = p * 3;
-        rgbBytesToK8(wetRgb[j], wetRgb[j + 1], wetRgb[j + 2], wetS, scratchK, 0);
+        const rr = wetRgb[j], gg = wetRgb[j + 1], bb = wetRgb[j + 2];
+        rgbBytesToK8AndRoundTrip(rr, gg, bb, wetS, scratchK, 0, scratchRt);
         const kOff = p * FAST_BANDS;
         for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] = scratchK[b] * m;
+        curErr[j] = (rr - scratchRt[0]) * m;
+        curErr[j + 1] = (gg - scratchRt[1]) * m;
+        curErr[j + 2] = (bb - scratchRt[2]) * m;
       }
     }
   }
@@ -198,6 +215,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
     nxtM.fill(0);
     nxtW.fill(0);
     nxtK.fill(0);
+    nxtErr.fill(0);
 
     // Precompute local drying perimeter signal (1 = directly on wet/dry puddle rim)
     for (let y = 0; y < sh; y++) {
@@ -226,12 +244,16 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         const m = curM[p];
         const w = curW[p];
         const kOff = p * FAST_BANDS;
+        const eOff = p * 3;
 
         if (w <= 0.015 || simMask[p] > 0.88) {
           nxtM[p] += m;
           nxtW[p] += w;
           if (m > 1e-6) {
             for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+            nxtErr[eOff] += curErr[eOff];
+            nxtErr[eOff + 1] += curErr[eOff + 1];
+            nxtErr[eOff + 2] += curErr[eOff + 2];
           }
           continue;
         }
@@ -296,6 +318,9 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           nxtW[p] += w;
           if (m > 1e-6) {
             for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b];
+            nxtErr[eOff] += curErr[eOff];
+            nxtErr[eOff + 1] += curErr[eOff + 1];
+            nxtErr[eOff + 2] += curErr[eOff + 2];
           }
           continue;
         }
@@ -308,6 +333,9 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         nxtM[p] += m * keep;
         if (hasMass) {
           for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b] * keep;
+          nxtErr[eOff] += curErr[eOff] * keep;
+          nxtErr[eOff + 1] += curErr[eOff + 1] * keep;
+          nxtErr[eOff + 2] += curErr[eOff + 2] * keep;
         }
         const waterOut = clamp(outFrac * 0.42, 0, cfg.maxWaterOutflowFrac);
         nxtW[p] += w * (1 - waterOut);
@@ -324,6 +352,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           if (hasMass) {
             const nbOff = nb * FAST_BANDS;
             for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            const nbE = nb * 3;
+            nxtErr[nbE] += curErr[eOff] * f;
+            nxtErr[nbE + 1] += curErr[eOff + 1] * f;
+            nxtErr[nbE + 2] += curErr[eOff + 2] * f;
           }
         }
         if (wR > 0) {
@@ -334,6 +366,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           if (hasMass) {
             const nbOff = nb * FAST_BANDS;
             for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            const nbE = nb * 3;
+            nxtErr[nbE] += curErr[eOff] * f;
+            nxtErr[nbE + 1] += curErr[eOff + 1] * f;
+            nxtErr[nbE + 2] += curErr[eOff + 2] * f;
           }
         }
         if (wU > 0) {
@@ -344,6 +380,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           if (hasMass) {
             const nbOff = nb * FAST_BANDS;
             for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            const nbE = nb * 3;
+            nxtErr[nbE] += curErr[eOff] * f;
+            nxtErr[nbE + 1] += curErr[eOff + 1] * f;
+            nxtErr[nbE + 2] += curErr[eOff + 2] * f;
           }
         }
         if (wD > 0) {
@@ -354,6 +394,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           if (hasMass) {
             const nbOff = nb * FAST_BANDS;
             for (let b = 0; b < FAST_BANDS; b++) nxtK[nbOff + b] += curK[kOff + b] * f;
+            const nbE = nb * 3;
+            nxtErr[nbE] += curErr[eOff] * f;
+            nxtErr[nbE + 1] += curErr[eOff + 1] * f;
+            nxtErr[nbE + 2] += curErr[eOff + 2] * f;
           }
         }
       }
@@ -362,6 +406,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
     const tm = curM; curM = nxtM; nxtM = tm;
     const tw = curW; curW = nxtW; nxtW = tw;
     const tk = curK; curK = nxtK; nxtK = tk;
+    const te = curErr; curErr = nxtErr; nxtErr = te;
 
     // Settle & Lift (susp <-> dep), Absorb (water -> sat), Edge-Accelerated Evaporation
     for (let p = 0; p < sn; p++) {
@@ -370,6 +415,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       const gran = simGran[p];
       const stain = simStain[p];
       const kOff = p * FAST_BANDS;
+      const eOff = p * 3;
 
       // Lift low-staining settled pigment gently when water & agitation are active
       const dm = depM[p];
@@ -384,6 +430,11 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
             const dk = depK[kOff + b] * liftFrac;
             depK[kOff + b] *= keepD;
             curK[kOff + b] += dk;
+          }
+          for (let c = 0; c < 3; c++) {
+            const de = depErr[eOff + c] * liftFrac;
+            depErr[eOff + c] *= keepD;
+            curErr[eOff + c] += de;
           }
         }
       }
@@ -404,6 +455,11 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           const dk = curK[kOff + b] * settleFrac;
           depK[kOff + b] += dk;
           curK[kOff + b] *= keepS;
+        }
+        for (let c = 0; c < 3; c++) {
+          const de = curErr[eOff + c] * settleFrac;
+          depErr[eOff + c] += de;
+          curErr[eOff + c] *= keepS;
         }
       }
 
@@ -459,6 +515,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       curM[p] += dm;
       const kOff = p * FAST_BANDS;
       for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] += depK[kOff + b];
+      const eOff = p * 3;
+      curErr[eOff] += depErr[eOff];
+      curErr[eOff + 1] += depErr[eOff + 1];
+      curErr[eOff + 2] += depErr[eOff + 2];
     }
   }
 
@@ -469,7 +529,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       if (m > 1e-4) {
         const [rr, gg, bb] = ks8ToSrgbBytes(curK, sp * FAST_BANDS, wetS * m);
         const sj = sp * 3;
-        halfRgb[sj] = rr; halfRgb[sj + 1] = gg; halfRgb[sj + 2] = bb;
+        const invM = 1 / m;
+        halfRgb[sj] = clamp(Math.round(rr + curErr[sj] * invM), 0, 255);
+        halfRgb[sj + 1] = clamp(Math.round(gg + curErr[sj + 1] * invM), 0, 255);
+        halfRgb[sj + 2] = clamp(Math.round(bb + curErr[sj + 2] * invM), 0, 255);
       }
     }
     const maxSx = sw - 1;
@@ -514,7 +577,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       if (m > 1e-4) {
         const [rr, gg, bb] = ks8ToSrgbBytes(curK, p * FAST_BANDS, wetS * m);
         const j = p * 3;
-        wetRgb[j] = rr; wetRgb[j + 1] = gg; wetRgb[j + 2] = bb;
+        const invM = 1 / m;
+        wetRgb[j] = clamp(Math.round(rr + curErr[j] * invM), 0, 255);
+        wetRgb[j + 1] = clamp(Math.round(gg + curErr[j + 1] * invM), 0, 255);
+        wetRgb[j + 2] = clamp(Math.round(bb + curErr[j + 2] * invM), 0, 255);
       }
     }
   }

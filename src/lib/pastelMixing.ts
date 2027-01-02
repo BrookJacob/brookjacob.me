@@ -206,7 +206,7 @@ export function rgbBytesToK8(
  * Convert 8-bit sRGB + scalar scattering S into 8-band absorption K written at `outK[offset..offset+7]`,
  * and simultaneously compute the Smits round-trip sRGB bytes directly from `refl` (zero Math.sqrt calls).
  */
-function rgbBytesToK8AndRoundTrip(
+export function rgbBytesToK8AndRoundTrip(
   r: number,
   g: number,
   b: number,
