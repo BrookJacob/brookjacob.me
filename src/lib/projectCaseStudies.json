@@ -22,7 +22,7 @@
     "caseStudy": {
       "roleTitle": "Lead Full-Stack & Cloud Architect",
       "scope": "Able Roadmap & Able SOE — Multi-Tenant K–12 Student Operating Experience",
-      "status": "Pilot-Ready (Phases 0–4 Built & Verified)",
+      "status": "Pilot-Ready",
       "problem": [
         "Able began as Able Roadmap—a personal finance, budgeting, curriculum, gamification, and AI coaching workspace—and evolved into Able SOE (Student Operating Experience): a multi-tenant K–12 operating layer connecting students, teachers, school leaders, and district IT teams. Students arriving each morning face fragmented assignments across Google Classroom, disconnected life-skill modules, and friction they rarely know how to escalate, while teachers lack a signal-driven view of who actually needs help before class begins.",
         "Designing a single product for K–12 requires fundamentally different interfaces by grade band rather than simple permission toggles. An elementary student working primarily with one homeroom teacher needs a streamlined single-teacher Morning Brief (\"Can we talk?\"), whereas a departmentalized middle or high school student navigating six periods needs \"My Big 3\" explainable daily priorities, class-aware \"I’m Stuck\" routing, and a multi-teacher recipient picker aligned to rotating A/B bell schedules.",
