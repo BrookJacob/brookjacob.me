@@ -45,6 +45,7 @@ import {
   type WatercolorProgressFrame,
   type WatercolorResult,
   type WatercolorStyleMode,
+  type WatercolorWashColorSampling,
   type WatercolorWashGeometry,
 } from './watercolorTypesAndComposite';
 
@@ -183,6 +184,209 @@ function buildRgbMixLut(candidates: ReadonlyArray<SolvedPaletteMix>): Uint16Arra
   return lut;
 }
 
+/**
+ * Automatically selects the highest-fidelity limited subset of `maxPigments` tubes
+ * (e.g. a 3-pigment triad or 4-pigment quartet) from `activePigments` by minimizing
+ * perceptual CIELAB reconstruction error across sampled artwork pixels using 1- and
+ * 2-pigment Kubelka-Munk mixes.
+ */
+function selectBestPigmentSubset(
+  rgba: Uint8ClampedArray,
+  width: number,
+  height: number,
+  maskingMap: Float32Array,
+  activePigments: ReadonlyArray<WatercolorPigmentDef>,
+  maxPigments: number,
+  consistency: PaintConsistency
+): WatercolorPigmentDef[] {
+  const pCount = activePigments.length;
+  const targetK = clamp(Math.round(maxPigments), 2, pCount);
+  if (targetK >= pCount) return [...activePigments];
+
+  // Subsample up to ~750 painted pixels evenly across the image
+  const n = width * height;
+  const stride = Math.max(1, Math.round(Math.sqrt(n / 750)));
+  const sL: number[] = [];
+  const sA: number[] = [];
+  const sB: number[] = [];
+  const sChroma: number[] = [];
+  const sLWeight: number[] = [];
+
+  for (let y = 0; y < height; y += stride) {
+    const row = y * width;
+    for (let x = 0; x < width; x += stride) {
+      const p = row + x;
+      if (maskingMap[p] > 0.75) continue;
+      const o = p * 4;
+      const [L, A, B] = rgbToLab(rgba[o], rgba[o + 1], rgba[o + 2]);
+      sL.push(L);
+      sA.push(A);
+      sB.push(B);
+      sChroma.push(Math.hypot(A, B));
+      sLWeight.push(L > 68 ? 0.16 : 0.32);
+    }
+  }
+
+  const sCount = sL.length;
+  if (sCount === 0) return activePigments.slice(0, targetK);
+
+  const allCandidates = buildCandidateWatercolorMixTable(activePigments, consistency);
+  const cCount = allCandidates.length;
+
+  // Group candidate indices by unordered pigment pair (lo, hi) for fast subset scoring
+  const pairCands: number[][] = Array.from({ length: pCount * pCount }, () => []);
+  const singleCands: number[] = new Array(pCount).fill(0);
+  for (let c = 0; c < cCount; c++) {
+    const cand = allCandidates[c];
+    if (cand.secondaryRatio === 0 || cand.primaryIdx === cand.secondaryIdx) {
+      singleCands[cand.primaryIdx] = c;
+    } else {
+      const lo = Math.min(cand.primaryIdx, cand.secondaryIdx);
+      const hi = Math.max(cand.primaryIdx, cand.secondaryIdx);
+      pairCands[lo * pCount + hi].push(c);
+    }
+  }
+
+  // Precompute sample-to-candidate perceptual distance matrix
+  const distMat = new Float32Array(sCount * cCount);
+  const candChroma = new Float32Array(cCount);
+  for (let c = 0; c < cCount; c++) {
+    candChroma[c] = Math.hypot(allCandidates[c].lab[1], allCandidates[c].lab[2]);
+  }
+
+  for (let s = 0; s < sCount; s++) {
+    const tL = sL[s];
+    const tA = sA[s];
+    const tB = sB[s];
+    const tc = sChroma[s];
+    const lw = sLWeight[s];
+    const rowOff = s * cCount;
+    for (let c = 0; c < cCount; c++) {
+      const cand = allCandidates[c];
+      const dL1 = tL - cand.lab[0];
+      const dA1 = tA - cand.lab[1];
+      const dB1 = tB - cand.lab[2];
+      const d1 = dL1 * dL1 * lw + dA1 * dA1 + dB1 * dB1;
+      const dL2 = tL - cand.tintLab[0];
+      const dA2 = tA - cand.tintLab[1];
+      const dB2 = tB - cand.tintLab[2];
+      const d2 = dL2 * dL2 * lw + dA2 * dA2 + dB2 * dB2;
+      let d = d1 < d2 ? d1 : d2;
+      if (tc > 18 && candChroma[c] < tc * 0.5) {
+        const def = tc * 0.5 - candChroma[c];
+        d += def * def * 0.45;
+      }
+      distMat[rowOff + c] = d;
+    }
+  }
+
+  // Step 1: Exact best 2-pigment pair across all pairs (a, b)
+  let bestPairErr = Infinity;
+  let bestA = 0;
+  let bestB = 1;
+  for (let a = 0; a < pCount; a++) {
+    const ca = singleCands[a];
+    for (let b = a + 1; b < pCount; b++) {
+      const cb = singleCands[b];
+      const pList = pairCands[a * pCount + b];
+      let totalErr = 0;
+      for (let s = 0; s < sCount; s++) {
+        const off = s * cCount;
+        let e = distMat[off + ca];
+        const eb = distMat[off + cb];
+        if (eb < e) e = eb;
+        for (let k = 0; k < pList.length; k++) {
+          const ep = distMat[off + pList[k]];
+          if (ep < e) e = ep;
+        }
+        totalErr += e;
+        if (totalErr >= bestPairErr) break;
+      }
+      if (totalErr < bestPairErr) {
+        bestPairErr = totalErr;
+        bestA = a;
+        bestB = b;
+      }
+    }
+  }
+
+  const chosen = [bestA, bestB];
+  const chosenSet = new Set<number>(chosen);
+  const curBestErr = new Float32Array(sCount);
+  {
+    const ca = singleCands[bestA];
+    const cb = singleCands[bestB];
+    const pList = pairCands[bestA * pCount + bestB];
+    for (let s = 0; s < sCount; s++) {
+      const off = s * cCount;
+      let e = Math.min(distMat[off + ca], distMat[off + cb]);
+      for (let k = 0; k < pList.length; k++) {
+        const ep = distMat[off + pList[k]];
+        if (ep < e) e = ep;
+      }
+      curBestErr[s] = e;
+    }
+  }
+
+  // Step 2: Greedily add the next pigment that maximally reduces remaining reconstruction error
+  while (chosen.length < targetK) {
+    let bestAdd = -1;
+    let bestGain = -1;
+
+    for (let p = 0; p < pCount; p++) {
+      if (chosenSet.has(p)) continue;
+      const newCands: number[] = [singleCands[p]];
+      for (let i = 0; i < chosen.length; i++) {
+        const lo = Math.min(p, chosen[i]);
+        const hi = Math.max(p, chosen[i]);
+        const pList = pairCands[lo * pCount + hi];
+        for (let k = 0; k < pList.length; k++) newCands.push(pList[k]);
+      }
+
+      let gain = 0;
+      for (let s = 0; s < sCount; s++) {
+        const off = s * cCount;
+        let bestE = curBestErr[s];
+        for (let k = 0; k < newCands.length; k++) {
+          const ec = distMat[off + newCands[k]];
+          if (ec < bestE) bestE = ec;
+        }
+        gain += curBestErr[s] - bestE;
+      }
+
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestAdd = p;
+      }
+    }
+
+    if (bestAdd < 0) break;
+
+    const addCands: number[] = [singleCands[bestAdd]];
+    for (let i = 0; i < chosen.length; i++) {
+      const lo = Math.min(bestAdd, chosen[i]);
+      const hi = Math.max(bestAdd, chosen[i]);
+      const pList = pairCands[lo * pCount + hi];
+      for (let k = 0; k < pList.length; k++) addCands.push(pList[k]);
+    }
+    for (let s = 0; s < sCount; s++) {
+      const off = s * cCount;
+      let bestE = curBestErr[s];
+      for (let k = 0; k < addCands.length; k++) {
+        const ec = distMat[off + addCands[k]];
+        if (ec < bestE) bestE = ec;
+      }
+      curBestErr[s] = bestE;
+    }
+
+    chosen.push(bestAdd);
+    chosenSet.add(bestAdd);
+  }
+
+  chosen.sort((a, b) => a - b);
+  return chosen.map((idx) => activePigments[idx]);
+}
+
 /** Compute luminance, Sobel edges, and smoothed structure-tensor contour tangent & coherence. */
 function computeStructureTensorAndEdges(
   rgba: Uint8ClampedArray,
@@ -268,6 +472,118 @@ interface WashRegion {
   densityJitter: number;
 }
 
+function finalizeWashRegions(
+  regionMap: Uint16Array,
+  regionCount: number,
+  rgba: Uint8ClampedArray,
+  lum: Float32Array,
+  maskingMap: Float32Array,
+  width: number,
+  height: number,
+  rgbLut: Uint16Array,
+  washColorSampling: WatercolorWashColorSampling,
+  wideJitter: boolean,
+  seed: number
+): WashRegion[] {
+  const mSumX = new Float64Array(regionCount);
+  const mSumY = new Float64Array(regionCount);
+  const sumR = new Float64Array(regionCount);
+  const sumG = new Float64Array(regionCount);
+  const sumBl = new Float64Array(regionCount);
+  const sumLum = new Float64Array(regionCount);
+  const mCounts = new Uint32Array(regionCount);
+
+  type MixBucket = { count: number; sumR: number; sumG: number; sumB: number; sumLum: number };
+  const dominantVotes: Array<Map<number, MixBucket>> | null =
+    washColorSampling === 'dominant'
+      ? Array.from({ length: regionCount }, () => new Map<number, MixBucket>())
+      : null;
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const i = row + x;
+      const rId = regionMap[i];
+      const o = i * 4;
+      const r = rgba[o];
+      const g = rgba[o + 1];
+      const b = rgba[o + 2];
+      const lv = lum[i];
+      mCounts[rId]++;
+      mSumX[rId] += x;
+      mSumY[rId] += y;
+      sumR[rId] += r;
+      sumG[rId] += g;
+      sumBl[rId] += b;
+      sumLum[rId] += lv;
+
+      if (dominantVotes && maskingMap[i] < 0.75) {
+        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+        const mix = rgbLut[key];
+        const map = dominantVotes[rId];
+        const prev = map.get(mix);
+        if (prev) {
+          prev.count++;
+          prev.sumR += r;
+          prev.sumG += g;
+          prev.sumB += b;
+          prev.sumLum += lv;
+        } else {
+          map.set(mix, { count: 1, sumR: r, sumG: g, sumB: b, sumLum: lv });
+        }
+      }
+    }
+  }
+
+  const regions: WashRegion[] = new Array(regionCount);
+  for (let rId = 0; rId < regionCount; rId++) {
+    const cnt = Math.max(1, mCounts[rId]);
+    let mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
+    let mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
+    let mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
+    let meanLum = sumLum[rId] / cnt;
+    let mixIdx = rgbLut[((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4)];
+
+    if (dominantVotes) {
+      const map = dominantVotes[rId];
+      let bestMix = -1;
+      let bestBucket: MixBucket | null = null;
+      for (const [mKey, bucket] of map.entries()) {
+        if (!bestBucket || bucket.count > bestBucket.count) {
+          bestBucket = bucket;
+          bestMix = mKey;
+        }
+      }
+      if (bestBucket && bestMix >= 0) {
+        mixIdx = bestMix;
+        mr = clamp(Math.round(bestBucket.sumR / bestBucket.count), 0, 255);
+        mg = clamp(Math.round(bestBucket.sumG / bestBucket.count), 0, 255);
+        mb = clamp(Math.round(bestBucket.sumB / bestBucket.count), 0, 255);
+        meanLum = bestBucket.sumLum / bestBucket.count;
+      }
+    }
+
+    regions[rId] = {
+      id: rId,
+      cx: mSumX[rId] / cnt,
+      cy: mSumY[rId] / cnt,
+      pixelCount: mCounts[rId],
+      meanR: mr,
+      meanG: mg,
+      meanB: mb,
+      meanLum,
+      mixIdx,
+      jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
+      jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
+      densityJitter: wideJitter
+        ? 0.88 + hash01(rId, 37, seed + 163) * 0.24
+        : 0.94 + hash01(rId, 37, seed + 163) * 0.12,
+    };
+  }
+
+  return regions;
+}
+
 /**
  * Segment the artwork into coherent organic painted wash shapes (fast SLIC-style
  * superpixels in CIELAB + spatial coordinates) so each glaze pass paints authentic
@@ -276,12 +592,14 @@ interface WashRegion {
 function buildWatercolorWashRegions(
   rgba: Uint8ClampedArray,
   lum: Float32Array,
+  maskingMap: Float32Array,
   width: number,
   height: number,
   detailLevel: number,
   brushScale: number,
   styleMode: WatercolorStyleMode,
   washGeometry: WatercolorWashGeometry,
+  washColorSampling: WatercolorWashColorSampling,
   rgbLut: Uint16Array,
   seed: number
 ): { regionMap: Uint16Array; regions: WashRegion[]; stepPx: number } {
@@ -341,52 +659,19 @@ function buildWatercolorWashRegions(
       }
     }
 
-    const mSumX = new Float64Array(nextId);
-    const mSumY = new Float64Array(nextId);
-    const sumR = new Float64Array(nextId);
-    const sumG = new Float64Array(nextId);
-    const sumBl = new Float64Array(nextId);
-    const sumLum = new Float64Array(nextId);
-    const mCounts = new Uint32Array(nextId);
-
-    for (let y = 0; y < height; y++) {
-      const row = y * width;
-      for (let x = 0; x < width; x++) {
-        const i = row + x;
-        const rId = regionMap[i];
-        const o = i * 4;
-        mCounts[rId]++;
-        mSumX[rId] += x;
-        mSumY[rId] += y;
-        sumR[rId] += rgba[o];
-        sumG[rId] += rgba[o + 1];
-        sumBl[rId] += rgba[o + 2];
-        sumLum[rId] += lum[i];
-      }
-    }
-
-    const regions: WashRegion[] = new Array(nextId);
-    for (let rId = 0; rId < nextId; rId++) {
-      const cnt = Math.max(1, mCounts[rId]);
-      const mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
-      const mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
-      const mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
-      const key = ((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4);
-      regions[rId] = {
-        id: rId,
-        cx: mSumX[rId] / cnt,
-        cy: mSumY[rId] / cnt,
-        pixelCount: mCounts[rId],
-        meanR: mr,
-        meanG: mg,
-        meanB: mb,
-        meanLum: sumLum[rId] / cnt,
-        mixIdx: rgbLut[key],
-        jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
-        jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
-        densityJitter: 0.88 + hash01(rId, 37, seed + 163) * 0.24,
-      };
-    }
+    const regions = finalizeWashRegions(
+      regionMap,
+      nextId,
+      rgba,
+      lum,
+      maskingMap,
+      width,
+      height,
+      rgbLut,
+      washColorSampling,
+      true,
+      seed
+    );
 
     return { regionMap, regions, stepPx };
   }
@@ -655,55 +940,19 @@ function buildWatercolorWashRegions(
     regionMap[i] = nid;
   }
 
-  // Gather per-merged-shape centroid, RGB, luminance & K-M pigment assignment
-  const mSumX = new Float64Array(mergedCount);
-  const mSumY = new Float64Array(mergedCount);
-  const sumR = new Float64Array(mergedCount);
-  const sumG = new Float64Array(mergedCount);
-  const sumBl = new Float64Array(mergedCount);
-  const sumLum = new Float64Array(mergedCount);
-  const mCounts = new Uint32Array(mergedCount);
-
-  for (let y = 0; y < height; y++) {
-    const row = y * width;
-    for (let x = 0; x < width; x++) {
-      const i = row + x;
-      const rId = regionMap[i];
-      const o = i * 4;
-      mCounts[rId]++;
-      mSumX[rId] += x;
-      mSumY[rId] += y;
-      sumR[rId] += rgba[o];
-      sumG[rId] += rgba[o + 1];
-      sumBl[rId] += rgba[o + 2];
-      sumLum[rId] += lum[i];
-    }
-  }
-
-  const regions: WashRegion[] = new Array(mergedCount);
-  for (let rId = 0; rId < mergedCount; rId++) {
-    const cnt = Math.max(1, mCounts[rId]);
-    const mr = clamp(Math.round(sumR[rId] / cnt), 0, 255);
-    const mg = clamp(Math.round(sumG[rId] / cnt), 0, 255);
-    const mb = clamp(Math.round(sumBl[rId] / cnt), 0, 255);
-    const key = ((mr >> 4) << 8) | ((mg >> 4) << 4) | (mb >> 4);
-    regions[rId] = {
-      id: rId,
-      cx: mSumX[rId] / cnt,
-      cy: mSumY[rId] / cnt,
-      pixelCount: mCounts[rId],
-      meanR: mr,
-      meanG: mg,
-      meanB: mb,
-      meanLum: sumLum[rId] / cnt,
-      mixIdx: rgbLut[key],
-      jitterX: (hash01(rId, 11, seed + 101) - 0.5) * 2,
-      jitterY: (hash01(rId, 23, seed + 131) - 0.5) * 2,
-      densityJitter: isFaceted
-        ? 0.88 + hash01(rId, 37, seed + 163) * 0.24
-        : 0.94 + hash01(rId, 37, seed + 163) * 0.12,
-    };
-  }
+  const regions = finalizeWashRegions(
+    regionMap,
+    mergedCount,
+    rgba,
+    lum,
+    maskingMap,
+    width,
+    height,
+    rgbLut,
+    washColorSampling,
+    isFaceted,
+    seed
+  );
 
   return { regionMap, regions, stepPx };
 }
@@ -781,10 +1030,15 @@ export function generateWatercolor(
 ): WatercolorResult {
   const n = width * height;
   const cache = options.cache;
-  const activePigments = getActivePigmentsForParams(params);
+  const enabledPigments = getActivePigmentsForParams(params);
   const { r: pr, g: pg, b: pb } = hexToRgb(params.paperHex);
   const styleMode: WatercolorStyleMode = params.styleMode ?? 'layered-glaze';
   const washGeometry: WatercolorWashGeometry = params.washGeometry ?? 'organic';
+  const washColorSampling: WatercolorWashColorSampling = params.washColorSampling ?? 'dominant';
+  const maxPigmentsCap =
+    typeof params.maxPigments === 'number' && params.maxPigments >= 2
+      ? Math.round(params.maxPigments)
+      : 0;
   const vibrancy = clamp(params.vibrancy ?? 1.18, 0.5, 1.65);
   const detailLevel = clamp(params.detailLevel ?? 0.55, 0, 1);
   const brushScale = clamp(params.brushScale ?? 1.0, 0.4, 2.0);
@@ -923,18 +1177,33 @@ export function generateWatercolor(
     }
   }
 
-  // 3. Pigment Candidate Table & Organic Wash-Shape Segmentation
+  // 3. Auto-Limit Pigment Subset (if maxPigments >= 2) + Candidate Table & Wash Segmentation
+  const activePigments =
+    maxPigmentsCap >= 2 && maxPigmentsCap < enabledPigments.length
+      ? selectBestPigmentSubset(
+          workSourceRgba,
+          width,
+          height,
+          maskingMap,
+          enabledPigments,
+          maxPigmentsCap,
+          params.consistency
+        )
+      : enabledPigments;
+
   const candidates = buildCandidateWatercolorMixTable(activePigments, params.consistency);
   const rgbLut = buildRgbMixLut(candidates);
   const { regionMap, regions, stepPx } = buildWatercolorWashRegions(
     workSourceRgba,
     lum,
+    maskingMap,
     width,
     height,
     detailLevel,
     brushScale,
     styleMode,
     washGeometry,
+    washColorSampling,
     rgbLut,
     params.seed
   );

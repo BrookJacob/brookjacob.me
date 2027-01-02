@@ -328,4 +328,74 @@ describe('watercolorEngine', () => {
     // Higher vibrancy produces visibly richer pigment chroma
     expect(vStats.meanSat).toBeGreaterThan(mStats.meanSat + 0.06);
   });
+
+  it('auto-limits active pigments strictly to maxPigments (e.g. Limited Triad = 3)', () => {
+    const src = makeTestImage(64, 48);
+    const triad = generateWatercolor(src, 64, 48, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      paletteMode: 'studio-14',
+      maxPigments: 3,
+      tapeBorderPct: 0,
+    });
+    expect(triad.pigments.length).toBe(3);
+
+    const duo = generateWatercolor(src, 64, 48, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      paletteMode: 'starter-8',
+      maxPigments: 2,
+      tapeBorderPct: 0,
+    });
+    expect(duo.pigments.length).toBe(2);
+  });
+
+  it('distinguishes dominant-hue vs cross-edge average sampling on hexagonal edge cells', () => {
+    const w = 64;
+    const h = 48;
+    // Sharp diagonal split of bright yellow vs deep blue so boundary hexagons straddle both colors!
+    const split = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        if (x + y < 56) {
+          split[o] = 248; split[o + 1] = 222; split[o + 2] = 32;
+        } else {
+          split[o] = 22; split[o + 1] = 72; split[o + 2] = 205;
+        }
+        split[o + 3] = 255;
+      }
+    }
+
+    const dom = generateWatercolor(split, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      washGeometry: 'hexagonal',
+      washColorSampling: 'dominant',
+      detailLevel: 0.95,
+      brushScale: 1.4,
+    });
+    const avg = generateWatercolor(split, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      washGeometry: 'hexagonal',
+      washColorSampling: 'average',
+      detailLevel: 0.95,
+      brushScale: 1.4,
+    });
+
+    // Along the diagonal seam, dominant-hue sampling snaps boundary hexagons to pure yellow or blue,
+    // whereas cross-edge averaging blends them into a green/gray intermediate mix
+    let seamDiff = 0;
+    for (let y = 4; y < h - 4; y++) {
+      for (let x = 4; x < w - 4; x++) {
+        const o = (y * w + x) * 4;
+        seamDiff +=
+          Math.abs(dom.washShapesRgba[o] - avg.washShapesRgba[o]) +
+          Math.abs(dom.washShapesRgba[o + 1] - avg.washShapesRgba[o + 1]) +
+          Math.abs(dom.washShapesRgba[o + 2] - avg.washShapesRgba[o + 2]);
+      }
+    }
+    expect(seamDiff).toBeGreaterThan(200);
+  });
 });
