@@ -1,0 +1,106 @@
+import { describe, expect, it } from 'vitest';
+import { generateWatercolor } from '../watercolorEngine';
+import {
+  applyWatercolorTouchSegment,
+  buildWatercolorPatchFromCow,
+  captureWatercolorAfterPatch,
+  cloneWatercolorWorkingSurface,
+  createWatercolorCowSnapshot,
+  restoreWatercolorPatch,
+  type WatercolorTouchUpOp,
+} from '../watercolorTouchUp';
+import { DEFAULT_WATERCOLOR_PARAMS } from '../watercolorTypesAndComposite';
+
+function makeFlatMidImage(w = 64, h = 64): Uint8ClampedArray {
+  const rgba = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i++) {
+    const o = i * 4;
+    rgba[o] = 160;
+    rgba[o + 1] = 160;
+    rgba[o + 2] = 160;
+    rgba[o + 3] = 255;
+  }
+  return rgba;
+}
+
+describe('watercolorTouchUp', () => {
+  it('lifts significantly more pigment on low-staining PB29 Ultramarine than heavy-staining PB15:3 Phthalo', () => {
+    const base = generateWatercolor(makeFlatMidImage(), 64, 64, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      underpaintingType: 'none',
+    });
+
+    const surfUltra = cloneWatercolorWorkingSurface(base);
+    const surfPhthalo = cloneWatercolorWorkingSurface(base);
+
+    // Clear center and deposit equal wash of Ultramarine vs Phthalo Blue
+    const center = 32 * 64 + 32;
+    surfUltra.washDensity[center] = 0.9;
+    surfUltra.stainMap[center] = 0.25; // PB29 low staining
+    surfPhthalo.washDensity[center] = 0.9;
+    surfPhthalo.stainMap[center] = 0.96; // PB15:3 heavy staining
+
+    const liftOp: WatercolorTouchUpOp = {
+      id: 'lift-test',
+      tool: 'lift',
+      consistency: 'milk',
+      brushProfile: 'round-12',
+      brushRadiusPx: 10,
+      strength: 0.9,
+      points: [{ x: 32, y: 32 }],
+    };
+
+    applyWatercolorTouchSegment(surfUltra, { x: 32, y: 32 }, { x: 32, y: 32 }, liftOp, DEFAULT_WATERCOLOR_PARAMS);
+    applyWatercolorTouchSegment(surfPhthalo, { x: 32, y: 32 }, { x: 32, y: 32 }, liftOp, DEFAULT_WATERCOLOR_PARAMS);
+
+    // Ultramarine density drops much more than Phthalo Blue
+    expect(surfUltra.washDensity[center]).toBeLessThan(surfPhthalo.washDensity[center] - 0.15);
+  });
+
+  it('restores exact pixel buffers on sparse-tile Undo and Redo', () => {
+    const base = generateWatercolor(makeFlatMidImage(), 64, 64, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+    });
+    const surface = cloneWatercolorWorkingSurface(base);
+    const snapshotBefore = new Uint8ClampedArray(surface.compositeRgba);
+
+    const cow = createWatercolorCowSnapshot(64, 64);
+    const op: WatercolorTouchUpOp = {
+      id: 'wash-undo',
+      tool: 'wash',
+      pigmentId: 'quinacridone-rose',
+      consistency: 'cream',
+      brushProfile: 'round-12',
+      brushRadiusPx: 12,
+      strength: 0.85,
+      points: [
+        { x: 20, y: 20 },
+        { x: 40, y: 40 },
+      ],
+    };
+    const dirty = applyWatercolorTouchSegment(
+      surface,
+      op.points[0],
+      op.points[1],
+      op,
+      DEFAULT_WATERCOLOR_PARAMS,
+      cow
+    );
+    const beforePatch = buildWatercolorPatchFromCow(cow, dirty);
+    const afterPatch = captureWatercolorAfterPatch(surface, beforePatch);
+    const snapshotAfter = new Uint8ClampedArray(surface.compositeRgba);
+
+    expect(snapshotAfter).not.toEqual(snapshotBefore);
+
+    // Undo -> matches original bit-for-bit
+    restoreWatercolorPatch(surface, beforePatch, DEFAULT_WATERCOLOR_PARAMS.paperHex, DEFAULT_WATERCOLOR_PARAMS.dryingShift);
+    expect(surface.compositeRgba).toEqual(snapshotBefore);
+
+    // Redo -> matches painted stroke bit-for-bit
+    restoreWatercolorPatch(surface, afterPatch, DEFAULT_WATERCOLOR_PARAMS.paperHex, DEFAULT_WATERCOLOR_PARAMS.dryingShift);
+    expect(surface.compositeRgba).toEqual(snapshotAfter);
+  });
+});
