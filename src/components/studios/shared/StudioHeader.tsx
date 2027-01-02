@@ -29,7 +29,9 @@ export interface StudioHeaderProps {
   onOpenShortcuts?: () => void;
   onFullscreenChange: (pressed: boolean) => void;
   onOpenExport: () => void;
-  /** Optional studio-specific compact action buttons rendered before Export. */
+  /** Standardized Recipes dropdown slot rendered beside Simple | Pro. */
+  recipesSlot?: ReactNode;
+  /** Optional studio-specific compact action buttons rendered before Full screen. */
   extraActions?: ReactNode;
 }
 
@@ -52,6 +54,7 @@ export const StudioHeader: FC<StudioHeaderProps> = ({
   onOpenShortcuts,
   onFullscreenChange,
   onOpenExport,
+  recipesSlot,
   extraActions,
 }) => (
   <header className="flex items-center justify-between gap-2 px-3 py-2 border-b border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg shrink-0 min-w-0">
@@ -82,6 +85,9 @@ export const StudioHeader: FC<StudioHeaderProps> = ({
     </div>
 
     <div className="flex items-center gap-1.5 shrink-0">
+      {/* Standardized Recipes dropdown (Pro mode / header access) */}
+      {recipesSlot}
+
       {/* Opt-in Simple | Pro toggle */}
       {studioMode && onStudioModeChange && (
         <ToggleGroup.Root
