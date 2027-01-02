@@ -9,6 +9,7 @@
 import { STUDIOS, type StudioId } from './studioRegistry';
 import { getStudioUrl } from '../../lib/urls';
 import { GooglePhotosOwnerBar } from './shared/GooglePhotosOwnerBar';
+import { StudioPwaStatus } from './shared/StudioPwaStatus';
 
 interface Props {
   activeStudio: StudioId;
@@ -77,6 +78,7 @@ const pressStudios = STUDIOS.filter((s) => s.category === 'pressroom');
   </nav>
 
   <div class="flex flex-wrap items-center gap-3 ml-auto">
+    <StudioPwaStatus client:idle />
     <GooglePhotosOwnerBar client:idle />
     {current?.caseStudyPath && (
       <a
