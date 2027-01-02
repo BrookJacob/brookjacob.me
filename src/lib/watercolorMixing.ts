@@ -420,6 +420,8 @@ export interface SolvedPaletteMix {
   lab: readonly [number, number, number];
   /** Diluted-on-paper CIELAB (55% tint) so light pastel/sunlit colors match high-chroma pigments cleanly. */
   tintLab: readonly [number, number, number];
+  /** Concentrated masstone CIELAB so dark greens, deep reds, and shadowed foliage keep accurate hue. */
+  masstoneLab: readonly [number, number, number];
   staining: number;
   granulation: number;
   opacityFactor: number;
@@ -473,14 +475,16 @@ export function buildCandidateWatercolorMixTable(
       masstoneRgb: mRgb,
       lab: rgbToLab(uRgb[0], uRgb[1], uRgb[2]),
       tintLab: toTintLab(uRgb),
+      masstoneLab: rgbToLab(mRgb[0], mRgb[1], mRgb[2]),
       staining: p.staining,
       granulation: p.granulation,
       opacityFactor: p.opacityFactor,
     });
   }
 
-  // Clean 2-pigment mixes at 25%, 50%, 75% ratios
-  const ratios = [0.25, 0.5, 0.75];
+  // Clean 2-pigment mixes including fine 4%/12% tint steps so high-tinting blues/reds + delicate yellows
+  // produce natural sap, olive, sage, forest greens, sunlit oranges, and russet autumn reds.
+  const ratios = [0.04, 0.12, 0.25, 0.42, 0.58, 0.75, 0.88, 0.96];
   for (let i = 0; i < pigments.length; i++) {
     const pA = pigments[i];
     const uA = pUndertone[i];
@@ -519,6 +523,7 @@ export function buildCandidateWatercolorMixTable(
           masstoneRgb: [mr, mg, mb],
           lab: rgbToLab(ur, ug, ub),
           tintLab: toTintLab([ur, ug, ub]),
+          masstoneLab: rgbToLab(mr, mg, mb),
           staining: pA.staining * (1 - ratioB) + pB.staining * ratioB,
           granulation: pA.granulation * (1 - ratioB) + pB.granulation * ratioB,
           opacityFactor: pA.opacityFactor * (1 - ratioB) + pB.opacityFactor * ratioB,
@@ -539,8 +544,8 @@ export function buildCandidateWatercolorMixTable(
 
 /**
  * Find the closest perceptual CIELAB candidate (1- or 2-pigment mix) for a target RGB color.
- * Evaluates both full undertone and water-diluted tint so bright, sunlit colors match pure
- * high-chroma transparent pigments (diluted with water on paper) rather than dark masstones or muted earths.
+ * Evaluates across the full physical dilution ladder (tint -> undertone -> masstone) and
+ * protects hue angle & chroma so dark greens, autumn reds, and sky blues never collapse into gray.
  */
 export function matchNearestWatercolorMix(
   r: number,
@@ -550,14 +555,16 @@ export function matchNearestWatercolorMix(
 ): SolvedPaletteMix {
   const [tL, tA, tB] = rgbToLab(r, g, b);
   const targetChroma = Math.hypot(tA, tB);
-  // Water dilution handles lightness in watercolor, so hue & chroma carry primary weight
-  const lWeight = tL > 68 ? 0.16 : 0.32;
+  const hasHue = targetChroma > 3.5;
+  const invTargetC = hasHue ? 1 / targetChroma : 0;
+  // Water dilution handles much of lightness in watercolor, so hue & chroma carry primary weight
+  const lWeight = tL > 68 ? 0.14 : tL < 38 ? 0.24 : 0.22;
   let best = candidates[0];
   let bestDist = Infinity;
 
   for (let i = 0; i < candidates.length; i++) {
     const c = candidates[i];
-    // Compare against both pure undertone and water-diluted paper tint (pick whichever fits better)
+    // Evaluate all 3 dilution stops: diluted paper tint, pure undertone, and concentrated masstone
     const dL1 = tL - c.lab[0];
     const dA1 = tA - c.lab[1];
     const dB1 = tB - c.lab[2];
@@ -568,19 +575,46 @@ export function matchNearestWatercolorMix(
     const dB2 = tB - c.tintLab[2];
     const dist2 = dL2 * dL2 * lWeight + dA2 * dA2 + dB2 * dB2;
 
-    let dist = dist1 < dist2 ? dist1 : dist2;
+    const dL3 = tL - c.masstoneLab[0];
+    const dA3 = tA - c.masstoneLab[1];
+    const dB3 = tB - c.masstoneLab[2];
+    const dist3 = dL3 * dL3 * lWeight + dA3 * dA3 + dB3 * dB3;
 
-    // Protect vivid source colors from accidentally matching desaturated earth grays
-    if (targetChroma > 18) {
-      const cChroma = Math.hypot(c.lab[1], c.lab[2]);
-      if (cChroma < targetChroma * 0.5) {
-        const deficit = targetChroma * 0.5 - cChroma;
-        dist += deficit * deficit * 0.45;
+    let dist = dist1;
+    let refA = c.lab[1];
+    let refB = c.lab[2];
+    if (dist2 < dist) {
+      dist = dist2;
+      refA = c.tintLab[1];
+      refB = c.tintLab[2];
+    }
+    if (dist3 < dist) {
+      dist = dist3;
+      refA = c.masstoneLab[1];
+      refB = c.masstoneLab[2];
+    }
+
+    // Protect natural hue direction & chroma so greens, reds, oranges & blues don't snap to gray
+    if (hasHue) {
+      const cChroma = Math.hypot(refA, refB);
+      if (cChroma < targetChroma * 0.45) {
+        const deficit = targetChroma * 0.45 - cChroma;
+        dist += deficit * deficit * 0.85;
+      }
+      if (cChroma > 3) {
+        const cosHue = (tA * refA + tB * refB) * invTargetC / cChroma;
+        if (cosHue < 0.85) {
+          const hueErr = (0.85 - cosHue) * Math.min(35, targetChroma);
+          dist += hueErr * hueErr * 0.6;
+        }
+      } else {
+        // Penalize completely achromatic gray candidates when target has visible color
+        dist += targetChroma * targetChroma * 0.55;
       }
     }
 
-    // Slight preference for single-pigment washes when perceptual error is nearly tied
-    if (c.secondaryRatio > 0) dist += 4.0;
+    // Tiny tie-breaker for single-pigment washes when perceptual error is nearly identical
+    if (c.secondaryRatio > 0) dist += 1.5;
 
     if (dist < bestDist) {
       bestDist = dist;
