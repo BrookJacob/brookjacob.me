@@ -3,11 +3,10 @@
  * 
  * Uses Sharp to scan high-res screenshot images in `public/images/previews/raw/`,
  * resizes them to 600x338 (16:9 hover card aspect ratio), converts them to optimized WebP
- * (quality 80%), and outputs them to `public/images/previews/{able|satori}/`.
+ * (quality 80%), and outputs them to `public/images/previews/{satori}/`.
  * 
  * Usage:
  *   1. Drop raw PNG/JPG images into:
- *      - public/images/previews/raw/able/
  *      - public/images/previews/raw/satori/
  *   2. Run: npm run optimize-images
  */
@@ -28,7 +27,7 @@ const TARGET_WIDTH = 600;
 const TARGET_HEIGHT = 338; // ~16:9 ratio
 const WEBP_QUALITY = 80;
 
-const subdirs = ['able', 'satori'];
+const subdirs = ['satori'];
 
 async function optimizeImages() {
   console.log('🚀 Starting programmatic image optimization for hover cards...\n');
@@ -93,7 +92,7 @@ async function optimizeImages() {
   if (processedCount > 0) {
     console.log(`🎉 Successfully optimized ${processedCount} image(s)!`);
   } else {
-    console.log('💡 Tip: You can place screenshots in public/images/previews/raw/able and raw/satori whenever you have images ready.');
+    console.log('💡 Tip: You can place screenshots in public/images/previews/raw/satori whenever you have images ready.');
   }
 }
 
