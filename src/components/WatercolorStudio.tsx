@@ -41,6 +41,7 @@ import {
   UNDERPAINTING_OPTIONS,
   WATERCOLOR_PAPER_PRESETS,
   WATERCOLOR_STYLE_OPTIONS,
+  WATERCOLOR_WASH_COLOR_SAMPLING_OPTIONS,
   WATERCOLOR_WASH_GEOMETRY_OPTIONS,
   buildWatercolorRecipeNotes,
   getActivePigmentsForParams,
@@ -56,6 +57,7 @@ import {
   type WatercolorStyleMode,
   type WatercolorUnderpaintingType,
   type WatercolorViewMode,
+  type WatercolorWashColorSampling,
   type WatercolorWashGeometry,
 } from '../lib/watercolorTypesAndComposite';
 import {
@@ -1792,6 +1794,29 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                           {WATERCOLOR_WASH_GEOMETRY_OPTIONS.find((g) => g.id === (params.washGeometry ?? 'organic'))?.description}
                         </p>
                       </div>
+                      <div className="space-y-1">
+                        <span className="text-[11px] font-semibold block">Cell Color Sampling</span>
+                        <ToggleGroup.Root
+                          type="single"
+                          value={params.washColorSampling ?? 'dominant'}
+                          onValueChange={(v) => {
+                            if (v === 'dominant' || v === 'average') {
+                              updateParams({ washColorSampling: v as WatercolorWashColorSampling });
+                            }
+                          }}
+                          aria-label="Wash cell color sampling"
+                          className="grid grid-cols-2 gap-1 p-0.5 rounded-lg bg-paper-border/25 dark:bg-carbon-border/30"
+                        >
+                          {WATERCOLOR_WASH_COLOR_SAMPLING_OPTIONS.map((opt) => (
+                            <ToggleGroup.Item key={opt.id} value={opt.id} className={STUDIO_SEG_ITEM_CLS}>
+                              {opt.label}
+                            </ToggleGroup.Item>
+                          ))}
+                        </ToggleGroup.Root>
+                        <p className="text-[10px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
+                          {WATERCOLOR_WASH_COLOR_SAMPLING_OPTIONS.find((opt) => opt.id === (params.washColorSampling ?? 'dominant'))?.description}
+                        </p>
+                      </div>
                       <SliderField
                         label="Brush / Wash Shape Scale"
                         value={params.brushScale ?? 1.0}
@@ -2092,7 +2117,10 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
               {
                 id: 'palette',
                 label: 'Palette',
-                badge: activePigments.length,
+                badge:
+                  (params.maxPigments ?? 0) >= 2 && (params.maxPigments ?? 0) < activePigments.length
+                    ? `${params.maxPigments}/${activePigments.length}`
+                    : activePigments.length,
                 content: (
                   <div className="p-3 space-y-3 text-xs">
               <div className="space-y-1.5">
@@ -2112,6 +2140,66 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   <option value="studio-14">Studio 14 Tubes (+ PG7, Cerulean, Violet, Gold)</option>
                   <option value="neocolor-ii-liquid">Neocolor II Liquid Palette (Dissolved Wax Sticks)</option>
                 </select>
+              </div>
+
+              {/* Automatic Pigment Count Limit & Limited Triad Shortcuts */}
+              <div className="space-y-2 p-2.5 rounded-lg border border-paper-border/80 dark:border-carbon-border/80 bg-paper-border/10 dark:bg-carbon-border/15">
+                <SliderField
+                  label="Max Pigments Used"
+                  value={
+                    (params.maxPigments ?? 0) >= 2
+                      ? Math.min(params.maxPigments ?? activePigments.length, activePigments.length)
+                      : activePigments.length
+                  }
+                  min={2}
+                  max={Math.max(2, activePigments.length)}
+                  step={1}
+                  valueDisplay={
+                    (params.maxPigments ?? 0) >= 2 && (params.maxPigments ?? 0) < activePigments.length
+                      ? `${params.maxPigments} auto-picked`
+                      : `All (${activePigments.length})`
+                  }
+                  hint="Automatically picks the highest-fidelity limited palette (e.g. a 3-tube triad) from your enabled tubes."
+                  onChange={(v) =>
+                    updateParams(
+                      { maxPigments: v >= activePigments.length ? 0 : v },
+                      'maxPigments'
+                    )
+                  }
+                />
+                <div className="grid grid-cols-4 gap-1" role="group" aria-label="Pigment limit presets">
+                  {(
+                    [
+                      { label: 'Duo (2)', value: 2 },
+                      { label: 'Triad (3)', value: 3 },
+                      { label: 'Quartet (4)', value: 4 },
+                      { label: 'All Active', value: 0 },
+                    ] as const
+                  ).map((shortcut) => {
+                    const effectiveCap =
+                      (params.maxPigments ?? 0) >= 2 && (params.maxPigments ?? 0) < activePigments.length
+                        ? params.maxPigments
+                        : 0;
+                    const isSelected = effectiveCap === shortcut.value;
+                    const isDisabledBtn =
+                      shortcut.value > 0 && shortcut.value >= activePigments.length;
+                    return (
+                      <button
+                        key={shortcut.label}
+                        type="button"
+                        disabled={isDisabledBtn}
+                        onClick={() => updateParams({ maxPigments: shortcut.value })}
+                        className={`min-h-[26px] px-1.5 py-0.5 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                          isSelected
+                            ? 'bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg border-paper-text dark:border-carbon-text'
+                            : 'border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/25'
+                        }`}
+                      >
+                        {shortcut.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="grid grid-cols-1 gap-1.5">
@@ -2155,6 +2243,10 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                   {allPalettePigments.map((p) => {
                     const isDisabled = params.disabledPigmentIds.includes(p.id);
                     const usage = effectiveResult?.pigments.find((u) => u.id === p.id);
+                    const isAutoLimited =
+                      (params.maxPigments ?? 0) >= 2 &&
+                      (params.maxPigments ?? 0) < activePigments.length;
+                    const isExcludedByLimit = !isDisabled && isAutoLimited && Boolean(effectiveResult) && !usage;
                     return (
                       <button
                         key={p.id}
@@ -2169,7 +2261,9 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                         className={`w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-lg border text-left transition-opacity cursor-pointer ${
                           isDisabled
                             ? 'opacity-40 border-paper-border/50 dark:border-carbon-border/50'
-                            : 'border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg hover:bg-paper-border/15'
+                            : isExcludedByLimit
+                              ? 'opacity-55 border-dashed border-paper-border/70 dark:border-carbon-border/70 bg-paper-bg dark:bg-carbon-bg hover:opacity-80'
+                              : 'border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg hover:bg-paper-border/15'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0">
@@ -2190,11 +2284,15 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                             </div>
                           </div>
                         </div>
-                        {usage && !isDisabled && (
+                        {usage && !isDisabled ? (
                           <span className="font-mono text-[10px] text-paper-muted shrink-0">
                             {usage.coveragePct.toFixed(0)}%
                           </span>
-                        )}
+                        ) : isExcludedByLimit ? (
+                          <span className="font-mono text-[9px] text-paper-muted shrink-0">
+                            capped
+                          </span>
+                        ) : null}
                       </button>
                     );
                   })}
