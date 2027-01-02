@@ -274,4 +274,58 @@ describe('watercolorEngine', () => {
 
     expect(signatures.size).toBe(3);
   });
+
+  it('keeps bright sunlit colors luminous instead of crushing them dark, and responds to vibrancy', () => {
+    const w = 48;
+    const h = 48;
+    // Bright sunlit cyan sky + golden sunlit yellow lower half
+    const sunny = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        if (y < h / 2) {
+          sunny[o] = 115; sunny[o + 1] = 190; sunny[o + 2] = 240;
+        } else {
+          sunny[o] = 245; sunny[o + 1] = 205; sunny[o + 2] = 55;
+        }
+        sunny[o + 3] = 255;
+      }
+    }
+
+    const muted = generateWatercolor(sunny, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      vibrancy: 0.75,
+    });
+    const vibrant = generateWatercolor(sunny, w, h, {
+      ...DEFAULT_WATERCOLOR_PARAMS,
+      tapeBorderPct: 0,
+      maskingFluidEnabled: false,
+      vibrancy: 1.45,
+    });
+
+    const measureStats = (rgba: Uint8ClampedArray) => {
+      let lumSum = 0;
+      let satSum = 0;
+      const n = w * h;
+      for (let i = 0; i < n; i++) {
+        const o = i * 4;
+        const r = rgba[o];
+        const g = rgba[o + 1];
+        const b = rgba[o + 2];
+        lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+        satSum += (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+      }
+      return { meanLum: lumSum / n, meanSat: satSum / n };
+    };
+
+    const mStats = measureStats(muted.compositeRgba);
+    const vStats = measureStats(vibrant.compositeRgba);
+
+    // Sunlit painting must stay genuinely bright (mean luminance > 0.62, not dark mud)
+    expect(vStats.meanLum).toBeGreaterThan(0.62);
+    // Higher vibrancy produces visibly richer pigment chroma
+    expect(vStats.meanSat).toBeGreaterThan(mStats.meanSat + 0.06);
+  });
 });

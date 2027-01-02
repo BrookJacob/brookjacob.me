@@ -785,6 +785,7 @@ export function generateWatercolor(
   const { r: pr, g: pg, b: pb } = hexToRgb(params.paperHex);
   const styleMode: WatercolorStyleMode = params.styleMode ?? 'layered-glaze';
   const washGeometry: WatercolorWashGeometry = params.washGeometry ?? 'organic';
+  const vibrancy = clamp(params.vibrancy ?? 1.18, 0.5, 1.65);
   const detailLevel = clamp(params.detailLevel ?? 0.55, 0, 1);
   const brushScale = clamp(params.brushScale ?? 1.0, 0.4, 2.0);
   const washOverlap = clamp(params.washOverlap ?? 0.38, 0, 1);
@@ -1128,13 +1129,13 @@ export function generateWatercolor(
 
         let ur = bgR, ug = bgG, ub = bgB, dens = 0;
         if (params.underpaintingType === 'value-monochrome') {
-          dens = clamp((1 - l) * underStrength * 0.85 * mopBead, 0, 0.72);
+          dens = clamp((1 - l) * underStrength * 0.52 * mopBead, 0, 0.42);
         } else if (params.underpaintingType === 'temperature') {
-          const isWarm = clamp((l - 0.38) / 0.34, 0, 1);
-          ur = Math.round(coolR * (1 - isWarm) + (warmR * 0.75 + roseR * 0.25) * isWarm);
-          ug = Math.round(coolG * (1 - isWarm) + (warmG * 0.75 + roseG * 0.25) * isWarm);
-          ub = Math.round(coolB * (1 - isWarm) + (warmB * 0.75 + roseB * 0.25) * isWarm);
-          dens = clamp((0.2 + (1 - l) * 0.45) * underStrength * mopBead, 0, 0.62);
+          const isWarm = clamp((l - 0.36) / 0.34, 0, 1);
+          ur = Math.round(coolR * (1 - isWarm) + (warmR * 0.78 + roseR * 0.22) * isWarm);
+          ug = Math.round(coolG * (1 - isWarm) + (warmG * 0.78 + roseG * 0.22) * isWarm);
+          ub = Math.round(coolB * (1 - isWarm) + (warmB * 0.78 + roseB * 0.22) * isWarm);
+          dens = clamp((0.14 + (1 - l) * 0.26) * underStrength * mopBead, 0, 0.36);
         } else if (params.underpaintingType === 'toned-ground') {
           if (chosenUnderPigment) {
             const [tr, tg, tb] = resolvePigmentConsistencyRgb(chosenUnderPigment, 'tea');
@@ -1142,30 +1143,30 @@ export function generateWatercolor(
           } else {
             ur = warmR; ug = warmG; ub = warmB;
           }
-          dens = clamp(underStrength * 0.44 * mopBead, 0.08, 0.4);
+          dens = clamp(underStrength * 0.34 * mopBead, 0.06, 0.28);
         } else if (params.underpaintingType === 'complementary') {
           const sr = workSourceRgba[o], sg = workSourceRgba[o + 1], sb = workSourceRgba[o + 2];
           if (sg - Math.max(sr, sb) > 8) {
-            ur = Math.round(roseR * 0.6 + earthR * 0.4);
-            ug = Math.round(roseG * 0.6 + earthG * 0.4);
-            ub = Math.round(roseB * 0.6 + earthB * 0.4);
+            ur = Math.round(roseR * 0.65 + earthR * 0.35);
+            ug = Math.round(roseG * 0.65 + earthG * 0.35);
+            ub = Math.round(roseB * 0.65 + earthB * 0.35);
           } else if (sr - Math.max(sg, sb) > 10) {
             ur = Math.round(coolR * 0.5 + warmR * 0.35 + 35);
             ug = Math.round(coolG * 0.55 + warmG * 0.45);
             ub = Math.round(coolB * 0.65 + 25);
           } else {
-            ur = clamp(255 - sr * 0.55, 60, 235);
-            ug = clamp(255 - sg * 0.55, 60, 235);
-            ub = clamp(255 - sb * 0.55, 60, 235);
+            ur = clamp(255 - sr * 0.45, 90, 240);
+            ug = clamp(255 - sg * 0.45, 90, 240);
+            ub = clamp(255 - sb * 0.45, 90, 240);
           }
-          dens = clamp((0.16 + (1 - l) * 0.32) * underStrength * 0.82 * mopBead, 0, 0.42);
+          dens = clamp((0.1 + (1 - l) * 0.22) * underStrength * 0.72 * mopBead, 0, 0.28);
         } else if (params.underpaintingType === 'shadows-first') {
-          if (l < 0.56) {
-            const sh = clamp((0.56 - l) / 0.42, 0, 1);
+          if (l < 0.48) {
+            const sh = clamp((0.48 - l) / 0.38, 0, 1);
             ur = Math.round(bgR * 0.72 + roseR * 0.28);
             ug = Math.round(bgG * 0.78 + roseG * 0.22);
             ub = Math.round(bgB * 0.75 + coolB * 0.25);
-            dens = clamp(sh * underStrength * 0.9 * mopBead, 0, 0.7);
+            dens = clamp(sh * underStrength * 0.58 * mopBead, 0, 0.38);
           }
         }
 
@@ -1203,7 +1204,9 @@ export function generateWatercolor(
     compositeWatercolorRect(
       { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba: underpaintingRgba, wetPreviewRgba },
       params.paperHex,
-      params.dryingShift
+      params.dryingShift,
+      undefined,
+      vibrancy
     );
 
     const underNames = chosenUnderPigment
@@ -1289,8 +1292,8 @@ export function generateWatercolor(
     passWetStain.fill(0);
     passEdgeRing.fill(0);
 
-    const upperLumCut = clamp(0.94 - tPass * 0.45, 0.34, 0.96);
-    const lowerLumBoost = clamp(upperLumCut - 0.32, 0.06, 0.64);
+    const upperLumCut = clamp(0.96 - tPass * 0.54, 0.32, 0.96);
+    const lowerLumBoost = clamp(upperLumCut - 0.34, 0.05, 0.62);
     const passPigmentTally = new Uint32Array(activePigments.length);
 
     // Line & Wash intentionally shifts loose color washes slightly off the ink drawing!
@@ -1301,7 +1304,7 @@ export function generateWatercolor(
           ? Math.max(1, stepPx * 0.12 * washOverlap)
           : Math.max(0, stepPx * 0.05 * washOverlap);
 
-    // Step 2a: Deposit painterly wash shapes with organic jagged wet edges & brush overlap
+    // Step 2a: Deposit luminous target-value-aware wash shapes (prevents 3x multiplicative over-darkening)
     for (let y = 0; y < height; y++) {
       const row = y * width;
       for (let x = 0; x < width; x++) {
@@ -1327,15 +1330,35 @@ export function generateWatercolor(
         const localBlend = styleMode === 'botanical-crisp' ? 0.68 : styleMode === 'loose-alla-prima' ? 0.25 : 0.45;
         const effLum = reg.meanLum * (1 - localBlend) + lum[sp] * localBlend;
 
-        if (effLum >= upperLumCut) continue;
+        // Source saturation/chroma so bright sunny yellows, oranges & sky blues still get luminous color on Pass 1
+        const so = sp * 4;
+        const sMax = Math.max(workSourceRgba[so], workSourceRgba[so + 1], workSourceRgba[so + 2]);
+        const sMin = Math.min(workSourceRgba[so], workSourceRgba[so + 1], workSourceRgba[so + 2]);
+        const srcChroma = (sMax - sMin) / 255;
+
+        // Allow vivid high-luminance colors (e.g. sunlit Hansa Yellow / Sky Blue) into Pass 0
+        const effCut = pIdx === 0 ? clamp(upperLumCut + srcChroma * 0.06, 0.9, 0.99) : upperLumCut;
+        if (effLum >= effCut && !(pIdx === 0 && srcChroma > 0.25)) continue;
 
         // Line & Wash leaves intentional fresh breathing whites around shape edges (~8% skip)
-        if (styleMode === 'line-and-wash' && pIdx === 0 && reg.meanLum > 0.78) {
+        if (styleMode === 'line-and-wash' && pIdx === 0 && reg.meanLum > 0.8 && srcChroma < 0.22) {
           const skipN = periodicNoise2D(x * 0.04, y * 0.04, 31, params.seed + 223);
           if (skipN > 0.72) continue;
         }
 
-        const depth = clamp((upperLumCut - effLum) / Math.max(0.12, upperLumCut - lowerLumBoost), 0, 1);
+        // Target-luminance-aware check: inspect how dark the paper ALREADY is before laying another glaze!
+        const pj = p * 3;
+        const curLum = (0.2126 * pigmentRgb[pj] + 0.7152 * pigmentRgb[pj + 1] + 0.0722 * pigmentRgb[pj + 2]) / 255;
+        const targetLum = clamp(effLum * 1.03 + 0.015, 0.03, 0.98);
+        const lumGap = curLum - targetLum;
+        // On later passes, skip pixels that have already reached target value so sunlit midtones stay luminous!
+        if (pIdx > 0 && lumGap <= 0.025) continue;
+
+        const valueNeed =
+          pIdx === 0
+            ? clamp(Math.max((effCut - effLum) / Math.max(0.18, effCut - lowerLumBoost), srcChroma * 0.78), 0, 1)
+            : clamp(lumGap / Math.max(0.18, curLum * 0.75), 0, 1);
+
         const cand = candidates[reg.mixIdx];
 
         // Continuous organic mop-brush wash pooling (or crystalline cell edge rims in Faceted/Hexagonal modes)
@@ -1345,7 +1368,7 @@ export function generateWatercolor(
           const washFlow =
             0.65 * periodicNoise2D(x * washFreq, y * washFreq, 63, params.seed + pIdx * 59 + 11) +
             0.35 * periodicNoise2D(x * washFreq * 2.3, y * washFreq * 2.3, 63, params.seed + pIdx * 83 + 29);
-          poolVariation = clamp(0.84 + washFlow * (0.28 + washOverlap * 0.14), 0.72, 1.18);
+          poolVariation = clamp(0.86 + washFlow * (0.26 + washOverlap * 0.12), 0.74, 1.16);
         } else {
           // Subtle translucent center & slightly richer pigment rim along each polygonal/hexagonal wash cell
           const dxC = x - reg.cx;
@@ -1365,42 +1388,55 @@ export function generateWatercolor(
             ? 0.86 + 0.28 * hash01(x >> 3, y >> 1, params.seed + pIdx * 17)
             : 1.0;
 
+        // Pass-appropriate pigment concentration: luminous undertone for light washes -> masstone for core darks
+        const baseColor =
+          pIdx === 0
+            ? cand.undertoneRgb
+            : isFinalDarkPass && targetLum < 0.36
+              ? cand.masstoneRgb
+              : cand.rgb;
+        let wr = baseColor[0];
+        let wg = baseColor[1];
+        let wb = baseColor[2];
+
         // Wet-in-wet charging: borrow a subtle secondary hue from a neighboring region when wet
-        let wr = cand.rgb[0];
-        let wg = cand.rgb[1];
-        let wb = cand.rgb[2];
         if (params.chargingAmount > 0.05 && passWetness !== 'dry') {
           const chargeN = periodicNoise2D(x * 0.025, y * 0.025, 31, params.seed + pIdx * 97 + 13);
           if (chargeN > 0.56) {
             const nx = clamp(x + Math.round(reg.jitterX * stepPx * 0.9), 0, width - 1);
             const ny = clamp(y + Math.round(reg.jitterY * stepPx * 0.9), 0, height - 1);
             const nbCand = candidates[regions[regionMap[ny * width + nx]].mixIdx];
-            const cw = clamp((chargeN - 0.56) * 2.1 * params.chargingAmount * (0.35 + passWetSpec.spreadFactor * 0.65), 0, 0.65);
-            wr = Math.round(wr * (1 - cw) + nbCand.rgb[0] * cw);
-            wg = Math.round(wg * (1 - cw) + nbCand.rgb[1] * cw);
-            wb = Math.round(wb * (1 - cw) + nbCand.rgb[2] * cw);
+            const nbCol = pIdx === 0 ? nbCand.undertoneRgb : nbCand.rgb;
+            const cw = clamp((chargeN - 0.56) * 2.1 * params.chargingAmount * (0.35 + passWetSpec.spreadFactor * 0.65), 0, 0.58);
+            wr = Math.round(wr * (1 - cw) + nbCol[0] * cw);
+            wg = Math.round(wg * (1 - cw) + nbCol[1] * cw);
+            wb = Math.round(wb * (1 - cw) + nbCol[2] * cw);
           }
         }
 
+        // Balance deposit strength by pass role so Tea washes stay airy while Butter shadows build rich darks
+        const passStrength = pIdx === 0 ? 0.56 : isFinalDarkPass ? 0.78 : 0.62;
+        const consistencyWeight = 0.55 + consSpec.opticalDensity * 0.45;
+        const waterThinning = 0.76 + (1 - params.waterLoad) * 0.32;
         const mass = clamp(
-          depth *
-            passConsSpec.opticalDensity *
-            (0.45 + consSpec.opticalDensity * 0.55) *
+          valueNeed *
+            passStrength *
+            (0.65 + passConsSpec.opticalDensity * 0.35) *
+            consistencyWeight *
             reg.densityJitter *
             poolVariation *
             celluloseStreak *
-            (0.68 + (1 - params.waterLoad * 0.3)),
+            waterThinning,
           0,
-          0.95
+          0.88
         );
 
         if (mass <= 0.012) continue;
 
-        const j = p * 3;
-        passWetRgb[j] = wr; passWetRgb[j + 1] = wg; passWetRgb[j + 2] = wb;
+        passWetRgb[pj] = wr; passWetRgb[pj + 1] = wg; passWetRgb[pj + 2] = wb;
         passWetMass[p] = mass;
         passWetWater[p] = clamp(
-          (0.25 + params.waterLoad * 0.65) * (0.35 + passWetSpec.spreadFactor * 0.65) * (0.65 + depth * 0.35),
+          (0.25 + params.waterLoad * 0.65) * (0.35 + passWetSpec.spreadFactor * 0.65) * (0.65 + valueNeed * 0.35),
           0.08,
           1
         );
@@ -1533,7 +1569,9 @@ export function generateWatercolor(
       compositeWatercolorRect(
         { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba, wetPreviewRgba },
         params.paperHex,
-        params.dryingShift
+        params.dryingShift,
+        undefined,
+        vibrancy
       );
       options.onProgress({
         width,
@@ -1686,7 +1724,9 @@ export function generateWatercolor(
   compositeWatercolorRect(
     { width, height, pigmentRgb, washDensity, paperHeight, maskingMap, backrunMap, compositeRgba, wetPreviewRgba },
     params.paperHex,
-    params.dryingShift
+    params.dryingShift,
+    undefined,
+    vibrancy
   );
 
   // 9. Usage Stats, 2-Pigment Mix Recipes & Section 12 Common Problems Preflight

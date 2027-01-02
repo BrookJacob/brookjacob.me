@@ -583,6 +583,7 @@ export function applyWatercolorTouchSegment(
     | 'paletteMode'
     | 'customPigments'
     | 'calibratedPalette'
+    | 'vibrancy'
   >,
   cow?: WatercolorCowSnapshot
 ): WatercolorDirtyRect {
@@ -760,7 +761,7 @@ export function applyWatercolorTouchSegment(
     );
   }
 
-  compositeWatercolorRect(surface, params.paperHex, params.dryingShift, dirty);
+  compositeWatercolorRect(surface, params.paperHex, params.dryingShift, dirty, params.vibrancy ?? 1.18);
   return dirty;
 }
 
