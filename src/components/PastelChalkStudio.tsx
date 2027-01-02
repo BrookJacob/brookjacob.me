@@ -144,6 +144,7 @@ import {
   StudioHelpTip,
   StudioInspector,
   StudioPreflightCard,
+  StudioRecipeDropdown,
   StudioRecipeNotesTab,
   StudioRecipePicker,
   StudioSection,
@@ -823,6 +824,7 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
   const [canUndoTouchUp, setCanUndoTouchUp] = useState<boolean>(false);
   const [canRedoTouchUp, setCanRedoTouchUp] = useState<boolean>(false);
   const [isExportingLayers, setIsExportingLayers] = useState<boolean>(false);
+  const [inspectorTab, setInspectorTab] = useState<string>('media');
 
   const workingSurfaceRef = useRef<PastelWorkingSurface | null>(null);
   const strokeCowSnapshotRef = useRef<TiledCowSurfaceSnapshot | null>(null);
@@ -2746,6 +2748,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           }
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={handleApplyRecipe}
+                title="Pastel & Neocolor Recipes"
+                warningNote={
+                  touchUpCount > 0
+                    ? `${touchUpCount} manual touch-up stroke${touchUpCount === 1 ? '' : 's'} will replay over the new recipe.`
+                    : null
+                }
+              />
+            ) : undefined
+          }
           canUndo={history.canUndo || canUndoTouchUp}
           canRedo={history.canRedo || canRedoTouchUp}
           isDefaultState={isDefaultState}
@@ -3003,9 +3020,12 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
           ariaLabel="Pastel and chalk controls"
           mobileSummaryTitle={ws.studioMode === 'simple' ? 'Controls' : 'Inspector'}
           mobileSummaryMeta={result ? `${mediumShortLabel} · ${params.paperType}` : undefined}
-        >
-          {ws.studioMode === 'simple' ? (
-            <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
+          studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
+          activeTab={inspectorTab}
+          onActiveTabChange={setInspectorTab}
+          simpleContent={
+            <>
               <div className="space-y-2">
                 <span className="text-xs font-medium block">Artwork</span>
                 {artworkSourcePanel}
@@ -3160,50 +3180,42 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
               >
                 Export Pastel PNG / Stick Layers &rarr;
               </button>
-            </div>
-          ) : (
-            <Accordion.Root
-              type="multiple"
-              defaultValue={['source', 'recipes', 'shaping', 'medium', 'paper', 'palette', 'mix-lab']}
-              className="flex-1 min-h-0 overflow-y-auto"
-            >
-              <StudioSection
-                value="source"
-                title="Image"
-                badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}
-              >
-                {artworkSourcePanel}
-                <SliderField
-                  label="Working Resolution"
-                  value={maxDimension}
-                  min={STUDIO_WORKING_RES_MIN}
-                  max={STUDIO_WORKING_RES_MAX}
-                  step={50}
-                  showNumberInput
-                  numberSuffix="px"
-                  hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
-                  onChange={setMaxDimension}
-                />
-              </StudioSection>
+            </>
+          }
+          tabs={[
+            {
+              id: 'media',
+              label: 'Media',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['source', 'shaping', 'medium']}>
+                  <StudioSection
+                    value="source"
+                    title="Image"
+                    badge={ws.imageTransformsSummary ?? image.selectedPresetLabel}
+                  >
+                    {artworkSourcePanel}
+                    <SliderField
+                      label="Working Resolution"
+                      value={maxDimension}
+                      min={STUDIO_WORKING_RES_MIN}
+                      max={STUDIO_WORKING_RES_MAX}
+                      step={50}
+                      showNumberInput
+                      numberSuffix="px"
+                      hint={`Working ${image.workingSize.width}×${image.workingSize.height} (native ${image.nativeSize.width}×${image.nativeSize.height}).`}
+                      onChange={setMaxDimension}
+                    />
+                  </StudioSection>
 
-              <StudioSection value="recipes" title="Recipes" badge={`${RECIPES.length} presets`}>
-                <StudioRecipePicker
-                  recipes={RECIPES}
-                  activeRecipeId={activeRecipeId}
-                  onSelect={handleApplyRecipe}
-                  label="One-click pastel setups"
-                />
-              </StudioSection>
+                  <StudioSection
+                    value="shaping"
+                    title="Form & Shaping"
+                    badge={activeFormOption.shortLabel}
+                  >
+                    {formShapingPanel}
+                  </StudioSection>
 
-              <StudioSection
-                value="shaping"
-                title="Form & Shaping"
-                badge={activeFormOption.shortLabel}
-              >
-                {formShapingPanel}
-              </StudioSection>
-
-              <StudioSection value="medium" title="Medium, Wet Brush & Strokes" badge={mediumShortLabel}>
+                  <StudioSection value="medium" title="Medium, Wet Brush & Strokes" badge={mediumShortLabel}>
                 <ToggleGroup.Root
                   type="single"
                   value={params.medium}
@@ -3572,9 +3584,16 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     Re-seed Strokes (#{params.seed})
                   </button>
                 </div>
-              </StudioSection>
-
-              <StudioSection value="paper" title="Paper & Physical Size" badge={`${params.drawingWidthIn}" · ${params.paperType}`}>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'paper',
+              label: 'Paper',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['paper']}>
+                  <StudioSection value="paper" title="Paper & Physical Size" badge={`${params.drawingWidthIn}" · ${params.paperType}`}>
                 <SliderField
                   label="Physical Sheet Width"
                   value={params.drawingWidthIn}
@@ -3670,13 +3689,21 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                   valueDisplay={`${params.paperScale.toFixed(1)}×`}
                   onChange={(v) => updateParams({ paperScale: v }, 'paperScale')}
                 />
-              </StudioSection>
-
-              <StudioSection
-                value="palette"
-                title="Neocolor II · Tin, Calibration & Shopping"
-                badge={`${result?.sticks.length ?? params.stickCount}/30`}
-              >
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'sticks',
+              label: 'Sticks',
+              badge: result?.sticks.length ?? params.stickCount,
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['palette']}>
+                  <StudioSection
+                    value="palette"
+                    title="Neocolor II · Tin, Calibration & Shopping"
+                    badge={`${result?.sticks.length ?? params.stickCount}/30`}
+                  >
                 <p className="text-[11px] text-paper-muted dark:text-carbon-muted leading-snug m-0">
                   {params.trueStickColor ? 'Strictly matched' : 'Matched'} in CIELAB to the{' '}
                   <a
@@ -4025,14 +4052,15 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                               <span>{mx.coveragePct.toFixed(1)}%</span>
                               <button
                                 type="button"
-                                onClick={() =>
+                                onClick={() => {
                                   setInspectMixRequest({
                                     nonce: Date.now(),
                                     primaryCode: mx.primaryCode,
                                     secondaryCode: mx.secondaryCode,
                                     secondaryRatio: mx.secondaryRatio,
-                                  })
-                                }
+                                  });
+                                  setInspectorTab('mix');
+                                }}
                                 className="px-1 py-0.5 rounded border border-paper-border dark:border-carbon-border hover:bg-paper-border/25 cursor-pointer text-[9px]"
                               >
                                 Lab
@@ -4127,39 +4155,48 @@ export const PastelChalkStudio: FC<{ initialImageSrc?: string }> = ({ initialIma
                     Send Study to Watercolor Studio →
                   </button>
                 </div>
-              </StudioSection>
-
-              <StudioSection
-                value="mix-lab"
-                title="Pastel Mix Lab & Recipe Solver"
-                badge={`${enabledStickCodes.length} sticks`}
-              >
-                <Suspense
-                  fallback={
-                    <div className="py-4 text-center text-xs font-mono text-paper-muted dark:text-carbon-muted">
-                      Loading Mix Lab &amp; Recipe Solver…
-                    </div>
-                  }
-                >
-                  <PastelMixLab
-                    enabledCodes={enabledStickCodes}
-                    medium={params.medium}
-                    paperHex={params.paperHex}
-                    calibratedPalette={params.calibratedPalette}
-                    targetHex={solverTargetHex}
-                    onTargetHexChange={setSolverTargetHex}
-                    artworkMixRecipes={result?.mixRecipes}
-                    inspectMixRequest={inspectMixRequest}
-                    onLoadMixBrush={handleLoadMixBrush}
-                    onPickSingleStick={handlePickSingleStick}
-                    onEnableStickCode={handleEnableStickCode}
-                    onActivateEyedropper={handleActivateMixEyedropper}
-                  />
-                </Suspense>
-              </StudioSection>
-            </Accordion.Root>
-          )}
-        </StudioInspector>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+            {
+              id: 'mix',
+              label: 'Mix',
+              content: (
+                <Accordion.Root type="multiple" defaultValue={['mix-lab']}>
+                  <StudioSection
+                    value="mix-lab"
+                    title="Pastel Mix Lab & Recipe Solver"
+                    badge={`${enabledStickCodes.length} sticks`}
+                  >
+                    <Suspense
+                      fallback={
+                        <div className="py-4 text-center text-xs font-mono text-paper-muted dark:text-carbon-muted">
+                          Loading Mix Lab &amp; Recipe Solver…
+                        </div>
+                      }
+                    >
+                      <PastelMixLab
+                        enabledCodes={enabledStickCodes}
+                        medium={params.medium}
+                        paperHex={params.paperHex}
+                        calibratedPalette={params.calibratedPalette}
+                        targetHex={solverTargetHex}
+                        onTargetHexChange={setSolverTargetHex}
+                        artworkMixRecipes={result?.mixRecipes}
+                        inspectMixRequest={inspectMixRequest}
+                        onLoadMixBrush={handleLoadMixBrush}
+                        onPickSingleStick={handlePickSingleStick}
+                        onEnableStickCode={handleEnableStickCode}
+                        onActivateEyedropper={handleActivateMixEyedropper}
+                      />
+                    </Suspense>
+                  </StudioSection>
+                </Accordion.Root>
+              ),
+            },
+          ]}
+        />
       }
       overlays={
         <>
