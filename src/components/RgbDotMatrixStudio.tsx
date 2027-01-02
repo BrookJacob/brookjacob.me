@@ -33,7 +33,6 @@ import {
   StudioHeader,
   StudioRecipeDropdown,
   StudioShell,
-  StudioToolRail,
   StudioViewModeDropdown,
   clearDraft,
   loadDraft,
@@ -528,22 +527,10 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           )}
         </>
       }
-      toolRailDesktop={
-        <StudioToolRail
-          orientation="vertical"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          className="hidden @2xl/studio:flex"
-        />
-      }
-      toolRailMobile={
-        <StudioToolRail
-          orientation="horizontal"
-          activeTool={ws.activeRailTool}
-          onSelectTool={ws.setActiveRailTool}
-          className="flex @2xl/studio:hidden"
-        />
-      }
+      toolRail={{
+        activeTool: ws.activeRailTool,
+        onSelectTool: ws.setActiveRailTool,
+      }}
       stage={
         <StudioCanvasStage
           ariaLabel="Halftone canvas stage"
@@ -598,7 +585,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           }
           statusSlot={
             result && (
-              <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+              <div className="pointer-events-none absolute bottom-2.5 left-2.5 z-10 max-w-[calc(100%-1.25rem)] truncate px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
                 {params.colorModel.toUpperCase()}
                 {params.whiteUnderbase && params.colorModel === 'rgb' ? '+W' : ''} ·{' '}
                 {result.preflight.effectiveLpi.toFixed(0)} LPI ·{' '}

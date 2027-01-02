@@ -56,7 +56,6 @@ import {
   StudioRecipePicker,
   StudioSection,
   StudioShell,
-  StudioToolRail,
   StudioViewModeDropdown,
   bytesToBlob,
   clampWorkingResolution,
@@ -930,12 +929,10 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           onOpenExport={() => ws.setIsExportOpen(true)}
         />
       }
-      toolRailDesktop={
-        <StudioToolRail orientation="vertical" activeTool={ws.activeRailTool} onSelectTool={ws.setActiveRailTool} className="hidden @2xl/studio:flex" />
-      }
-      toolRailMobile={
-        <StudioToolRail orientation="horizontal" activeTool={ws.activeRailTool} onSelectTool={ws.setActiveRailTool} className="flex @2xl/studio:hidden" />
-      }
+      toolRail={{
+        activeTool: ws.activeRailTool,
+        onSelectTool: ws.setActiveRailTool,
+      }}
       stage={
         <StudioCanvasStage
           ariaLabel="Block transfer canvas stage"
@@ -983,7 +980,7 @@ export const BlockTransferStudio: FC<{ initialImageSrc?: string }> = ({ initialI
           }
           statusSlot={
             <div className="absolute bottom-2.5 left-2.5 right-2.5 z-10 flex flex-wrap items-center justify-between gap-2 pointer-events-none">
-              <div className="px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
+              <div className="max-w-full truncate px-2 py-0.5 rounded-md bg-paper-bg/85 dark:bg-carbon-bg/85 border border-paper-border/70 dark:border-carbon-border/70 backdrop-blur-xs text-[10px] font-mono text-paper-muted dark:text-carbon-muted">
                 {displayWidth} × {displayHeight} · {layout.cols}×{layout.rows} {TRANSFER_SHEETS[config.sheetId].shortLabel} · {config.mirrorHorizontal ? 'MIRRORED' : 'Normal'}
               </div>
               {viewMode === 'tiled-map' && layout.tiles.length > 1 && (
