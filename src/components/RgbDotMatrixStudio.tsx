@@ -31,6 +31,7 @@ import {
   StudioCanvasStage,
   StudioCoachMarks,
   StudioHeader,
+  StudioRecipeDropdown,
   StudioShell,
   StudioToolRail,
   StudioViewModeDropdown,
@@ -58,6 +59,7 @@ import {
   DOT_MATRIX_COACH_STEPS,
   DOT_MATRIX_DRAFT_KEY,
   DOT_MATRIX_PHOTO_DRAFT_KEY,
+  DOT_MATRIX_RECIPES,
   DOT_MATRIX_SHORTCUTS,
   INITIAL_DOT_MATRIX_SNAPSHOT,
   validateDotMatrixDraft,
@@ -453,6 +455,16 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
           processingLabel="Separating…"
           studioMode={ws.studioMode}
           onStudioModeChange={ws.setStudioMode}
+          recipesSlot={
+            ws.studioMode === 'pro' ? (
+              <StudioRecipeDropdown
+                recipes={DOT_MATRIX_RECIPES}
+                activeRecipeId={activeRecipeId}
+                onSelect={handleApplyRecipe}
+                title="Halftone & Print Recipes"
+              />
+            ) : undefined
+          }
           canUndo={history.canUndo}
           canRedo={history.canRedo}
           isDefaultState={isDefault}
@@ -600,6 +612,7 @@ export const RgbDotMatrixStudio: FC<RgbDotMatrixStudioProps> = ({ initialImageSr
         <DotMatrixInspector
           isCompact={ws.isCompact}
           studioMode={ws.studioMode}
+          activeRailTool={ws.activeRailTool}
           params={params}
           activeRecipeId={activeRecipeId}
           platePolarity={platePolarity}

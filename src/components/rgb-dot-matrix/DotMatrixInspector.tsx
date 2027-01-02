@@ -58,6 +58,7 @@ import { DOT_MATRIX_HELP, DOT_MATRIX_RECIPES } from './dotMatrixRecipes';
 export interface DotMatrixInspectorProps {
   isCompact: boolean;
   studioMode: BoilerplateStudioMode;
+  activeRailTool?: string;
   params: HalftoneParams;
   activeRecipeId: string | null;
   platePolarity: PlatePolarity;
@@ -126,6 +127,7 @@ const SpotInkLibrarySelectors: FC<{
 export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
   isCompact,
   studioMode,
+  activeRailTool,
   params,
   activeRecipeId,
   platePolarity,
@@ -286,102 +288,90 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
     />
   );
 
-  const panelBody =
-    studioMode === 'simple' ? (
-      <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-5">
-        {/* Source */}
-        <div className="space-y-2">
-          <span className="text-xs font-medium block">Artwork</span>
-          {artworkPanel}
-          <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
-            Drag &amp; drop onto canvas or press <kbd className="font-mono">Ctrl+V</kbd> to paste.
-          </p>
-        </div>
+  const simpleContent = (
+    <>
+      {/* Source */}
+      <div className="space-y-2">
+        <span className="text-xs font-medium block">Artwork</span>
+        {artworkPanel}
+        <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0">
+          Drag &amp; drop onto canvas or press <kbd className="font-mono">Ctrl+V</kbd> to paste.
+        </p>
+      </div>
 
-        <StudioRecipePicker
-          recipes={DOT_MATRIX_RECIPES}
-          activeRecipeId={activeRecipeId}
-          onSelect={onApplyRecipe}
-          label="Print Recipes"
+      <StudioRecipePicker
+        recipes={DOT_MATRIX_RECIPES}
+        activeRecipeId={activeRecipeId}
+        onSelect={onApplyRecipe}
+        label="Print Recipes"
+      />
+
+      <SliderField
+        label="Dot Density (Grid Spacing)"
+        value={params.gridSpacing}
+        min={HALFTONE_LIMITS.gridSpacingMin}
+        max={HALFTONE_LIMITS.gridSpacingMax}
+        step={1}
+        showNumberInput
+        numberSuffix="px"
+        onChange={(gridSpacing) => onParamsChange({ gridSpacing })}
+      />
+
+      <label htmlFor={simpleWidthId} className="block space-y-1 text-xs">
+        <span className="font-medium block">Print Width (inches)</span>
+        <input
+          id={simpleWidthId}
+          type="number"
+          min={1}
+          max={60}
+          step={0.25}
+          value={params.printWidthIn}
+          onChange={(e) => {
+            const v = parseFloat(e.target.value);
+            if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
+              onParamsChange({ printWidthIn: v });
+            }
+          }}
+          className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
         />
+      </label>
 
+      {preflight && (
+        <StudioPreflightCard metrics={preflightMetrics.slice(0, 2)} warnings={preflightWarnings} />
+      )}
+
+      <button
+        type="button"
+        onClick={onOpenExport}
+        className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer"
+      >
+        Export Film Plates / ZIP &rarr;
+      </button>
+    </>
+  );
+
+  const colorTabContent = (
+    <Accordion.Root type="multiple" defaultValue={['source', 'color']}>
+      <StudioSection value="source" title="Image" badge={imageTransformsSummary ?? selectedPresetLabel}>
+        {artworkPanel}
         <SliderField
-          label="Dot Density (Grid Spacing)"
-          value={params.gridSpacing}
-          min={HALFTONE_LIMITS.gridSpacingMin}
-          max={HALFTONE_LIMITS.gridSpacingMax}
-          step={1}
+          label="Working Resolution"
+          value={maxDimension}
+          min={STUDIO_WORKING_RES_MIN}
+          max={STUDIO_WORKING_RES_MAX}
+          step={50}
           showNumberInput
           numberSuffix="px"
-          onChange={(gridSpacing) => onParamsChange({ gridSpacing })}
+          onChange={onMaxDimensionChange}
+          hint={
+            nativeSize.width > workingSize.width || nativeSize.height > workingSize.height
+              ? `Preview ${workingSize.width}×${workingSize.height} (native ${nativeSize.width}×${nativeSize.height}).`
+              : `Native ${workingSize.width}×${workingSize.height}.`
+          }
         />
+      </StudioSection>
 
-        <label htmlFor={simpleWidthId} className="block space-y-1 text-xs">
-          <span className="font-medium block">Print Width (inches)</span>
-          <input
-            id={simpleWidthId}
-            type="number"
-            min={1}
-            max={60}
-            step={0.25}
-            value={params.printWidthIn}
-            onChange={(e) => {
-              const v = parseFloat(e.target.value);
-              if (Number.isFinite(v) && v >= 0.5 && v <= 60) {
-                onParamsChange({ printWidthIn: v });
-              }
-            }}
-            className="w-full min-h-[34px] px-2.5 py-1.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg font-mono text-xs"
-          />
-        </label>
-
-        {preflight && (
-          <StudioPreflightCard metrics={preflightMetrics.slice(0, 2)} warnings={preflightWarnings} />
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenExport}
-          className="w-full min-h-[38px] rounded-lg bg-paper-accent dark:bg-carbon-accent text-white dark:text-carbon-bg text-xs font-semibold hover:opacity-90 cursor-pointer"
-        >
-          Export Film Plates / ZIP &rarr;
-        </button>
-      </div>
-    ) : (
-      <Accordion.Root
-        type="multiple"
-        defaultValue={['source', 'recipes', 'color', 'halftone', 'mesh', 'plates']}
-        className="flex-1 min-h-0 overflow-y-auto"
-      >
-        <StudioSection value="source" title="Image" badge={imageTransformsSummary ?? selectedPresetLabel}>
-          {artworkPanel}
-          <SliderField
-            label="Working Resolution"
-            value={maxDimension}
-            min={STUDIO_WORKING_RES_MIN}
-            max={STUDIO_WORKING_RES_MAX}
-            step={50}
-            showNumberInput
-            numberSuffix="px"
-            onChange={onMaxDimensionChange}
-            hint={
-              nativeSize.width > workingSize.width || nativeSize.height > workingSize.height
-                ? `Preview ${workingSize.width}×${workingSize.height} (native ${nativeSize.width}×${nativeSize.height}).`
-                : `Native ${workingSize.width}×${workingSize.height}.`
-            }
-          />
-        </StudioSection>
-
-        <StudioSection value="recipes" title="Recipes" badge="4 presets">
-          <StudioRecipePicker
-            recipes={DOT_MATRIX_RECIPES}
-            activeRecipeId={activeRecipeId}
-            onSelect={onApplyRecipe}
-            label="One-click starting setups"
-          />
-        </StudioSection>
-
-        <StudioSection value="color" title="Color & Ink" badge={colorBadge}>
+      <StudioSection value="color" title="Color & Ink" badge={colorBadge}>
           <ToggleGroup.Root
             type="single"
             value={params.colorModel}
@@ -576,9 +566,13 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
               )}
             </div>
           )}
-        </StudioSection>
+      </StudioSection>
+    </Accordion.Root>
+  );
 
-        <StudioSection value="halftone" title="Halftone & Angles" badge={placementBadge}>
+  const halftoneTabContent = (
+    <Accordion.Root type="multiple" defaultValue={['halftone']}>
+      <StudioSection value="halftone" title="Halftone & Angles" badge={placementBadge}>
           <ToggleGroup.Root
             type="single"
             value={
@@ -778,9 +772,13 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
             valueDisplay={`${params.dotGainPercent}%`}
             onChange={(dotGainPercent) => onParamsChange({ dotGainPercent })}
           />
-        </StudioSection>
+      </StudioSection>
+    </Accordion.Root>
+  );
 
-        <StudioSection value="mesh" title="Mesh & Preflight" badge={preflightBadge}>
+  const platesTabContent = (
+    <Accordion.Root type="multiple" defaultValue={['mesh', 'plates']}>
+      <StudioSection value="mesh" title="Mesh & Preflight" badge={preflightBadge}>
           <div className="grid grid-cols-2 gap-2">
             <label htmlFor={meshSelectId} className="space-y-1 text-xs">
               <span className="inline-flex items-center gap-1 font-medium">
@@ -966,7 +964,7 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
           </ToggleGroup.Root>
         </StudioSection>
       </Accordion.Root>
-    );
+  );
 
   return (
     <StudioInspector
@@ -974,8 +972,19 @@ export const DotMatrixInspector: FC<DotMatrixInspectorProps> = ({
       ariaLabel="Halftone inspector"
       mobileSummaryTitle={studioMode === 'simple' ? 'Controls' : 'Inspector'}
       mobileSummaryMeta={`${colorBadge} · ${preflightBadge}`}
-    >
-      {panelBody}
-    </StudioInspector>
+      studioMode={studioMode}
+      activeRailTool={activeRailTool}
+      simpleContent={simpleContent}
+      tabs={[
+        { id: 'color', label: 'Color', content: colorTabContent },
+        { id: 'halftone', label: 'Halftone', content: halftoneTabContent },
+        {
+          id: 'plates',
+          label: 'Plates',
+          dotTone: preflightWarnings.length > 0 ? 'warn' : undefined,
+          content: platesTabContent,
+        },
+      ]}
+    />
   );
 };

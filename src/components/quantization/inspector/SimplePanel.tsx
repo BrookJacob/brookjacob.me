@@ -9,7 +9,8 @@
 import { useId, type FC } from 'react';
 import { useStudio } from '../state/useStudio';
 import { SliderField } from '../../studios/shared/SliderField';
-import { RecipePicker } from '../RecipePicker';
+import { StudioRecipePicker } from '../../studios/shared/StudioRecipePicker';
+import { QUANTIZATION_RECIPE_ITEMS } from '../RecipePicker';
 import { HelpTip } from '../HelpTip';
 import { IconCheck, IconCrop, IconExport } from '../../studios/shared/StudioIcons';
 import { GooglePhotosImportButton } from '../../studios/shared/GooglePhotosImportButton';
@@ -98,15 +99,18 @@ export const SimplePanel: FC = () => {
       {/* 2. Recipe */}
       <section
         aria-label="Starting recipe"
-        className="pt-4 border-t border-paper-border/60 dark:border-carbon-border/60 flex items-center justify-between gap-2"
+        className="pt-4 border-t border-paper-border/60 dark:border-carbon-border/60 space-y-2"
       >
-        <span className="text-[11px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted">
-          Recipe
-        </span>
-        <RecipePicker
-          onApplyRecipe={handleApplyRecipe}
-          hasEditsOrOverrides={history.hasEditsOrOverrides}
+        <StudioRecipePicker
+          recipes={QUANTIZATION_RECIPE_ITEMS}
+          onSelect={(item) => handleApplyRecipe(item.payload)}
+          label="Quick Recipes"
         />
+        {history.hasEditsOrOverrides && (
+          <p className="text-[10px] text-amber-800 dark:text-amber-300 m-0 leading-snug">
+            Applying a recipe remaps existing brush edits and recolors to the new palette.
+          </p>
+        )}
       </section>
 
       {/* 3. Ink Count */}

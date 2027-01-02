@@ -11,9 +11,10 @@ import * as Toggle from '@radix-ui/react-toggle';
 import { useStudio } from '../state/useStudio';
 import type { StudioMode } from '../state/types';
 import { IconCollapse, IconExpand, IconExport, IconRedo, IconUndo } from '../../studios/shared/StudioIcons';
+import { RecipePicker } from '../RecipePicker';
 
 export const StudioHeader: FC = () => {
-  const { refs, history, ui, worker } = useStudio();
+  const { refs, snapshot, history, ui, worker } = useStudio();
   const { isProcessing } = worker;
 
   return (
@@ -66,6 +67,13 @@ export const StudioHeader: FC = () => {
             Pro
           </ToggleGroup.Item>
         </ToggleGroup.Root>
+
+        {ui.studioMode === 'pro' && (
+          <RecipePicker
+            onApplyRecipe={snapshot.handleApplyRecipe}
+            hasEditsOrOverrides={history.hasEditsOrOverrides}
+          />
+        )}
 
         {/* Undo / Redo */}
         <div
