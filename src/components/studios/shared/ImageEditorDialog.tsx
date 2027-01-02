@@ -30,8 +30,10 @@ import {
   ASPECT_RATIO_PRESETS,
   DEFAULT_CROP_RECT,
   DEFAULT_IMAGE_TRANSFORMS,
+  IMAGE_STYLIZE_OPTIONS,
   MAX_STRAIGHTEN_DEG,
   applyHdrToneMapToRgba,
+  applyStylizeFilterToRgba,
   applyToneAdjustmentsToRgba,
   computeHdrLuminanceBase,
   fitCropToAspectRatio,
@@ -39,6 +41,7 @@ import {
   getOrientedDimensions,
   getTransformedDimensions,
   hasHdrAdjustments,
+  hasStylizeFilter,
   hasToneAdjustments,
   isDefaultCrop,
   isDefaultImageTransforms,
@@ -48,6 +51,7 @@ import {
   type AspectRatioPresetId,
   type CropHandle,
   type HdrLuminanceBase,
+  type ImageStylizeMode,
   type ImageTransforms,
   type NormalizedCropRect,
 } from '../../../lib/imageTransforms';
@@ -317,6 +321,16 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
           previewTransforms.saturation
         );
       }
+      if (hasStylizeFilter(previewTransforms)) {
+        applyStylizeFilterToRgba(
+          cache.scratch.data,
+          cache.width,
+          cache.height,
+          previewTransforms.stylizeMode,
+          previewTransforms.stylizeScale,
+          previewTransforms.stylizeOutline
+        );
+      }
       ctx.putImageData(cache.scratch, 0, 0);
     };
 
@@ -343,6 +357,9 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
     draft.hdr,
     draft.shadows,
     draft.highlights,
+    draft.stylizeMode,
+    draft.stylizeScale,
+    draft.stylizeOutline,
     isComparingOriginal,
     getRawSource,
   ]);
@@ -984,6 +1001,97 @@ export const ImageEditorDialog: FC<ImageEditorDialogProps> = ({
               valueDisplay={`${draft.saturation > 0 ? '+' : ''}${draft.saturation}`}
               onChange={(val) => setDraft((prev) => ({ ...prev, saturation: val }))}
             />
+          </section>
+
+          {/* 4. Stylize & Shapes Pre-Filter */}
+          <section className="pt-4 border-t border-paper-border/70 dark:border-carbon-border/70 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-[11px] font-mono uppercase tracking-wider text-paper-muted dark:text-carbon-muted m-0">
+                Stylize &amp; Shapes
+              </h2>
+              {hasStylizeFilter(draft) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      stylizeMode: 'none',
+                      stylizeScale: DEFAULT_IMAGE_TRANSFORMS.stylizeScale,
+                      stylizeOutline: 0,
+                    }))
+                  }
+                  className="text-[11px] font-semibold text-paper-accent dark:text-carbon-accent hover:underline cursor-pointer"
+                >
+                  Reset shapes
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5" role="group" aria-label="Shape stylize filter">
+              {IMAGE_STYLIZE_OPTIONS.map((opt) => {
+                const active = draft.stylizeMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() =>
+                      setDraft((prev) => ({ ...prev, stylizeMode: opt.id as ImageStylizeMode }))
+                    }
+                    className={`min-h-[30px] px-2 py-1 rounded-lg border text-[11px] font-semibold transition-colors cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-paper-accent dark:focus-visible:outline-carbon-accent ${
+                      active
+                        ? 'bg-paper-text dark:bg-carbon-text text-paper-bg dark:text-carbon-bg border-paper-text dark:border-carbon-text'
+                        : 'border-paper-border dark:border-carbon-border bg-paper-bg dark:bg-carbon-bg text-paper-text dark:text-carbon-text hover:bg-paper-border/25 dark:hover:bg-carbon-border/25'
+                    }`}
+                  >
+                    {opt.shortLabel}
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 leading-snug">
+              {IMAGE_STYLIZE_OPTIONS.find((opt) => opt.id === draft.stylizeMode)?.description}
+            </p>
+
+            {draft.stylizeMode !== 'none' && (
+              <>
+                <SliderField
+                  label={
+                    draft.stylizeMode === 'posterize'
+                      ? 'Tone Simplification'
+                      : draft.stylizeMode === 'kuwahara'
+                        ? 'Brush Radius'
+                        : 'Cell Size'
+                  }
+                  value={draft.stylizeScale}
+                  min={1}
+                  max={100}
+                  step={1}
+                  valueDisplay={
+                    draft.stylizeMode === 'posterize'
+                      ? `${Math.max(2, Math.min(12, Math.round(12 - (draft.stylizeScale / 100) * 10)))} levels`
+                      : draft.stylizeMode === 'kuwahara'
+                        ? `${Math.max(2, Math.min(10, Math.round(2 + (draft.stylizeScale / 100) * 8)))} px`
+                        : `${draft.stylizeScale}%`
+                  }
+                  onChange={(val) => setDraft((prev) => ({ ...prev, stylizeScale: val }))}
+                />
+
+                {(draft.stylizeMode === 'hex-cells' || draft.stylizeMode === 'voronoi-facets') && (
+                  <SliderField
+                    label="Cell Outlines"
+                    value={draft.stylizeOutline}
+                    min={0}
+                    max={100}
+                    step={2}
+                    valueDisplay={draft.stylizeOutline === 0 ? 'Off' : `${draft.stylizeOutline}%`}
+                    hint="Adds subtle stained-glass / geometric seams along cell boundaries."
+                    onChange={(val) => setDraft((prev) => ({ ...prev, stylizeOutline: val }))}
+                  />
+                )}
+              </>
+            )}
           </section>
         </aside>
       </div>

@@ -12,6 +12,53 @@ import { boxBlurFloatInto } from './dspUtils';
 
 export type QuarterTurn = 0 | 90 | 180 | 270;
 
+export type ImageStylizeMode =
+  | 'none'
+  | 'hex-cells'
+  | 'voronoi-facets'
+  | 'posterize'
+  | 'kuwahara';
+
+export interface ImageStylizeOption {
+  id: ImageStylizeMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const IMAGE_STYLIZE_OPTIONS: ReadonlyArray<ImageStylizeOption> = [
+  {
+    id: 'none',
+    label: 'None',
+    shortLabel: 'None',
+    description: 'Keep original photographic pixel detail.',
+  },
+  {
+    id: 'hex-cells',
+    label: 'Hex Cells',
+    shortLabel: 'Hex',
+    description: 'Tiles the image into crisp regular honeycomb hexagons with optional cell lines.',
+  },
+  {
+    id: 'voronoi-facets',
+    label: 'Voronoi Facets',
+    shortLabel: 'Voronoi',
+    description: 'Crystalline irregular polygonal facets with optional stained-glass seams.',
+  },
+  {
+    id: 'posterize',
+    label: 'Posterize',
+    shortLabel: 'Posterize',
+    description: 'Flattens continuous tones into bold graphic value bands for printmaking.',
+  },
+  {
+    id: 'kuwahara',
+    label: 'Kuwahara',
+    shortLabel: 'Kuwahara',
+    description: 'Edge-preserving painterly smoothing that groups noisy detail into clean brush shapes.',
+  },
+];
+
 export interface NormalizedCropRect {
   /** Normalized left edge in [0..1] within the oriented/straightened frame */
   x: number;
@@ -42,6 +89,12 @@ export interface ImageTransforms {
   shadows: number;
   /** Highlight recovery / boost in [-100..100], 0 = neutral (- recovers brights, + boosts) */
   highlights: number;
+  /** Optional geometric / painterly pre-filter applied before studio processing */
+  stylizeMode: ImageStylizeMode;
+  /** Filter scale/strength in [1..100] (cell size, posterize bands, or Kuwahara radius) */
+  stylizeScale: number;
+  /** Optional cell border / grout darkening in [0..100] for Hex Cells & Voronoi Facets */
+  stylizeOutline: number;
 }
 
 export type AspectRatioPresetId =
@@ -86,6 +139,9 @@ export const DEFAULT_IMAGE_TRANSFORMS: ImageTransforms = {
   hdr: 0,
   shadows: 0,
   highlights: 0,
+  stylizeMode: 'none',
+  stylizeScale: 35,
+  stylizeOutline: 0,
 };
 
 export const ASPECT_RATIO_PRESETS: ReadonlyArray<AspectRatioPreset> = [
@@ -133,6 +189,10 @@ export function hasToneAdjustments(t: ImageTransforms): boolean {
   );
 }
 
+export function hasStylizeFilter(t: ImageTransforms): boolean {
+  return t.stylizeMode !== 'none';
+}
+
 export function isDefaultImageTransforms(t: ImageTransforms): boolean {
   return (
     isDefaultCrop(t.crop) &&
@@ -140,7 +200,8 @@ export function isDefaultImageTransforms(t: ImageTransforms): boolean {
     Math.abs(t.straightenDeg) < EPS &&
     !t.flipX &&
     !t.flipY &&
-    !hasToneAdjustments(t)
+    !hasToneAdjustments(t) &&
+    !hasStylizeFilter(t)
   );
 }
 
@@ -159,7 +220,10 @@ export function imageTransformsEqual(a: ImageTransforms, b: ImageTransforms): bo
     a.saturation === b.saturation &&
     a.hdr === b.hdr &&
     a.shadows === b.shadows &&
-    a.highlights === b.highlights
+    a.highlights === b.highlights &&
+    a.stylizeMode === b.stylizeMode &&
+    a.stylizeScale === b.stylizeScale &&
+    a.stylizeOutline === b.stylizeOutline
   );
 }
 
@@ -218,6 +282,21 @@ export function validateImageTransforms(raw: unknown): ImageTransforms {
     typeof v === 'number' && Number.isFinite(v) ? Math.round(clamp(v, -100, 100)) : 0;
   const clampHdr = (v: unknown) =>
     typeof v === 'number' && Number.isFinite(v) ? Math.round(clamp(v, 0, 100)) : 0;
+  const stylizeMode: ImageStylizeMode =
+    obj.stylizeMode === 'hex-cells' ||
+    obj.stylizeMode === 'voronoi-facets' ||
+    obj.stylizeMode === 'posterize' ||
+    obj.stylizeMode === 'kuwahara'
+      ? obj.stylizeMode
+      : 'none';
+  const stylizeScale =
+    typeof obj.stylizeScale === 'number' && Number.isFinite(obj.stylizeScale)
+      ? Math.round(clamp(obj.stylizeScale, 1, 100))
+      : DEFAULT_IMAGE_TRANSFORMS.stylizeScale;
+  const stylizeOutline =
+    typeof obj.stylizeOutline === 'number' && Number.isFinite(obj.stylizeOutline)
+      ? Math.round(clamp(obj.stylizeOutline, 0, 100))
+      : DEFAULT_IMAGE_TRANSFORMS.stylizeOutline;
 
   return {
     crop,
@@ -231,6 +310,9 @@ export function validateImageTransforms(raw: unknown): ImageTransforms {
     hdr: clampHdr(obj.hdr),
     shadows: clampTone(obj.shadows),
     highlights: clampTone(obj.highlights),
+    stylizeMode,
+    stylizeScale,
+    stylizeOutline,
   };
 }
 
@@ -879,6 +961,377 @@ export function applyToneAdjustmentsToRgba(
   }
 }
 
+function hashGrid01(gx: number, gy: number, salt: number): number {
+  let h = (gx * 374761393 + gy * 668265263 + salt * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+
+/**
+ * Exact flat-top axial hexagon mosaic filter in O(N) time via cube-coordinate rounding.
+ */
+function applyHexCellsFilter(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number,
+  outline: number
+): void {
+  const n = width * height;
+  const minDim = Math.max(16, Math.min(width, height));
+  const radius = Math.max(3.5, minDim * (0.009 + (clamp(scale, 1, 100) / 100) * 0.068));
+  const invR = 1 / radius;
+  const SQRT3 = 1.7320508075688772;
+  const inv3 = 1 / 3;
+  const twoThirds = 2 / 3;
+  const sqrt3Over3 = SQRT3 / 3;
+
+  const qMax = Math.ceil((width * twoThirds) * invR) + 3;
+  const rMin = -Math.ceil((width * inv3) * invR) - 3;
+  const rMax = Math.ceil((height * sqrt3Over3) * invR) + 3;
+  const qSpan = qMax + 4;
+  const rSpan = rMax - rMin + 4;
+  const totalCells = qSpan * rSpan;
+
+  const cellIdx = new Int32Array(n);
+  const edgeMetric = outline > 0 ? new Float32Array(n) : null;
+  const sumR = new Float64Array(totalCells);
+  const sumG = new Float64Array(totalCells);
+  const sumB = new Float64Array(totalCells);
+  const counts = new Uint32Array(totalCells);
+
+  for (let y = 0; y < height; y++) {
+    const row = y * width;
+    for (let x = 0; x < width; x++) {
+      const fq = (twoThirds * x) * invR;
+      const fr = (-inv3 * x + sqrt3Over3 * y) * invR;
+      const fs = -fq - fr;
+
+      let rq = Math.round(fq);
+      let rr = Math.round(fr);
+      let rs = Math.round(fs);
+
+      const dq = Math.abs(rq - fq);
+      const dr = Math.abs(rr - fr);
+      const ds = Math.abs(rs - fs);
+
+      if (dq > dr && dq > ds) {
+        rq = -rr - rs;
+      } else if (dr > ds) {
+        rr = -rq - rs;
+      } else {
+        rs = -rq - rr;
+      }
+
+      const id = (rq + 2) * rSpan + (rr - rMin + 2);
+      const p = row + x;
+      cellIdx[p] = id;
+      const o = p * 4;
+      sumR[id] += data[o];
+      sumG[id] += data[o + 1];
+      sumB[id] += data[o + 2];
+      counts[id]++;
+
+      if (edgeMetric) {
+        // Exact cube-coordinate border proximity: max pairwise |diff| reaches 1.0 right on hex edges
+        const aq = fq - rq;
+        const ar = fr - rr;
+        const as = fs - rs;
+        const d1 = Math.abs(aq - ar);
+        const d2 = Math.abs(ar - as);
+        const d3 = Math.abs(as - aq);
+        edgeMetric[p] = d1 > d2 ? (d1 > d3 ? d1 : d3) : d2 > d3 ? d2 : d3;
+      }
+    }
+  }
+
+  const outAmt = clamp(outline, 0, 100) / 100;
+  const edgeThreshold = 1 - Math.min(0.24, Math.max(1.25 / radius, 0.055 + outAmt * 0.08));
+
+  for (let p = 0; p < n; p++) {
+    const id = cellIdx[p];
+    const cnt = counts[id] || 1;
+    let r = sumR[id] / cnt;
+    let g = sumG[id] / cnt;
+    let b = sumB[id] / cnt;
+
+    if (edgeMetric && outAmt > 0 && edgeMetric[p] > edgeThreshold) {
+      const t = clamp((edgeMetric[p] - edgeThreshold) / Math.max(1e-4, 1 - edgeThreshold), 0, 1);
+      const dark = 1 - t * outAmt * 0.72;
+      r *= dark;
+      g *= dark;
+      b *= dark;
+    }
+
+    const o = p * 4;
+    data[o] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+    data[o + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+    data[o + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+  }
+}
+
+/**
+ * Fast O(N) 3x3 jittered-grid Voronoi polygon facet filter with optional edge seams.
+ */
+function applyVoronoiFacetsFilter(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number,
+  outline: number
+): void {
+  const n = width * height;
+  const minDim = Math.max(16, Math.min(width, height));
+  const cellSize = Math.max(6, Math.round(minDim * (0.015 + (clamp(scale, 1, 100) / 100) * 0.095)));
+  const cols = Math.max(2, Math.ceil(width / cellSize));
+  const rows = Math.max(2, Math.ceil(height / cellSize));
+  const totalCells = cols * rows;
+
+  const seedX = new Float32Array(totalCells);
+  const seedY = new Float32Array(totalCells);
+  for (let gy = 0; gy < rows; gy++) {
+    for (let gx = 0; gx < cols; gx++) {
+      const idx = gy * cols + gx;
+      seedX[idx] = (gx + 0.14 + hashGrid01(gx, gy, 17) * 0.72) * cellSize;
+      seedY[idx] = (gy + 0.14 + hashGrid01(gx, gy, 53) * 0.72) * cellSize;
+    }
+  }
+
+  const cellIdx = new Int32Array(n);
+  const borderDist = outline > 0 ? new Float32Array(n) : null;
+  const sumR = new Float64Array(totalCells);
+  const sumG = new Float64Array(totalCells);
+  const sumB = new Float64Array(totalCells);
+  const counts = new Uint32Array(totalCells);
+
+  for (let y = 0; y < height; y++) {
+    const gy = Math.min(rows - 1, Math.floor(y / cellSize));
+    const gy0 = gy > 0 ? gy - 1 : 0;
+    const gy1 = gy + 1 < rows ? gy + 1 : rows - 1;
+    const row = y * width;
+
+    for (let x = 0; x < width; x++) {
+      const gx = Math.min(cols - 1, Math.floor(x / cellSize));
+      const gx0 = gx > 0 ? gx - 1 : 0;
+      const gx1 = gx + 1 < cols ? gx + 1 : cols - 1;
+
+      let bestId = 0;
+      let d1 = Infinity;
+      let d2 = Infinity;
+
+      for (let ny = gy0; ny <= gy1; ny++) {
+        const nRow = ny * cols;
+        for (let nx = gx0; nx <= gx1; nx++) {
+          const cid = nRow + nx;
+          const dx = x - seedX[cid];
+          const dy = y - seedY[cid];
+          const d = dx * dx + dy * dy;
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+            bestId = cid;
+          } else if (d < d2) {
+            d2 = d;
+          }
+        }
+      }
+
+      const p = row + x;
+      cellIdx[p] = bestId;
+      const o = p * 4;
+      sumR[bestId] += data[o];
+      sumG[bestId] += data[o + 1];
+      sumB[bestId] += data[o + 2];
+      counts[bestId]++;
+
+      if (borderDist) {
+        borderDist[p] = Math.sqrt(d2) - Math.sqrt(d1);
+      }
+    }
+  }
+
+  const outAmt = clamp(outline, 0, 100) / 100;
+  const linePx = Math.max(1.1, cellSize * (0.04 + outAmt * 0.065));
+
+  for (let p = 0; p < n; p++) {
+    const id = cellIdx[p];
+    const cnt = counts[id] || 1;
+    let r = sumR[id] / cnt;
+    let g = sumG[id] / cnt;
+    let b = sumB[id] / cnt;
+
+    if (borderDist && outAmt > 0 && borderDist[p] < linePx) {
+      const t = clamp(1 - borderDist[p] / linePx, 0, 1);
+      const dark = 1 - t * outAmt * 0.72;
+      r *= dark;
+      g *= dark;
+      b *= dark;
+    }
+
+    const o = p * 4;
+    data[o] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+    data[o + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+    data[o + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+  }
+}
+
+/**
+ * Tonal posterization filter with gentle pre-smoothing so flat bands stay clean.
+ */
+function applyPosterizeFilter(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number
+): void {
+  const n = width * height;
+  // scale 1 -> 12 levels (subtle), scale 100 -> 2 levels (high-contrast graphic)
+  const levels = Math.max(2, Math.min(12, Math.round(12 - (clamp(scale, 1, 100) / 100) * 10)));
+  const blurRad = scale >= 35 ? Math.max(1, Math.round((scale / 100) * 2.5)) : 0;
+
+  if (blurRad > 0 && width >= 4 && height >= 4) {
+    const ch = new Float32Array(n);
+    const tmp = new Float32Array(n);
+    const dst = new Float32Array(n);
+    for (let c = 0; c < 3; c++) {
+      for (let p = 0, i = c; p < n; p++, i += 4) ch[p] = data[i];
+      boxBlurFloatInto(ch, width, height, blurRad, tmp, dst);
+      for (let p = 0, i = c; p < n; p++, i += 4) {
+        data[i] = dst[p] <= 0 ? 0 : dst[p] >= 255 ? 255 : (dst[p] + 0.5) | 0;
+      }
+    }
+  }
+
+  const step = 255 / (levels - 1);
+  const lut = new Uint8ClampedArray(256);
+  for (let v = 0; v < 256; v++) {
+    lut[v] = Math.round(Math.round((v / 255) * (levels - 1)) * step);
+  }
+  for (let i = 0; i < data.length; i += 4) {
+    data[i] = lut[data[i]];
+    data[i + 1] = lut[data[i + 1]];
+    data[i + 2] = lut[data[i + 2]];
+  }
+}
+
+/**
+ * Exact O(N) 4-quadrant Kuwahara edge-preserving painterly filter via integral images.
+ */
+function applyKuwaharaFilter(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  scale: number
+): void {
+  const rad = Math.max(2, Math.min(10, Math.round(2 + (clamp(scale, 1, 100) / 100) * 8)));
+  const stride = width + 1;
+  const satSize = stride * (height + 1);
+
+  const satR = new Float64Array(satSize);
+  const satG = new Float64Array(satSize);
+  const satB = new Float64Array(satSize);
+  const satL = new Float64Array(satSize);
+  const satL2 = new Float64Array(satSize);
+
+  for (let y = 0; y < height; y++) {
+    let rowR = 0, rowG = 0, rowB = 0, rowL = 0, rowL2 = 0;
+    const prevOff = y * stride;
+    const curOff = (y + 1) * stride;
+    const imgRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const o = (imgRow + x) * 4;
+      const r = data[o];
+      const g = data[o + 1];
+      const b = data[o + 2];
+      const l = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      rowR += r;
+      rowG += g;
+      rowB += b;
+      rowL += l;
+      rowL2 += l * l;
+      const ci = curOff + x + 1;
+      const pi = prevOff + x + 1;
+      satR[ci] = satR[pi] + rowR;
+      satG[ci] = satG[pi] + rowG;
+      satB[ci] = satB[pi] + rowB;
+      satL[ci] = satL[pi] + rowL;
+      satL2[ci] = satL2[pi] + rowL2;
+    }
+  }
+
+  const out = new Uint8ClampedArray(data.length);
+  for (let y = 0; y < height; y++) {
+    const yTop = y - rad > 0 ? y - rad : 0;
+    const yBot = y + rad < height - 1 ? y + rad : height - 1;
+    const imgRow = y * width;
+    for (let x = 0; x < width; x++) {
+      const xLeft = x - rad > 0 ? x - rad : 0;
+      const xRight = x + rad < width - 1 ? x + rad : width - 1;
+
+      let bestVar = Infinity;
+      let bestR = 0, bestG = 0, bestB = 0;
+
+      // 4 overlapping quadrants sharing center pixel (x, y)
+      for (let q = 0; q < 4; q++) {
+        const qx0 = (q & 1) === 0 ? xLeft : x;
+        const qx1 = (q & 1) === 0 ? x : xRight;
+        const qy0 = q < 2 ? yTop : y;
+        const qy1 = q < 2 ? y : yBot;
+
+        const cnt = (qx1 - qx0 + 1) * (qy1 - qy0 + 1);
+        const i00 = qy0 * stride + qx0;
+        const i10 = qy0 * stride + (qx1 + 1);
+        const i01 = (qy1 + 1) * stride + qx0;
+        const i11 = (qy1 + 1) * stride + (qx1 + 1);
+
+        const sumL = satL[i11] - satL[i10] - satL[i01] + satL[i00];
+        const sumL2 = satL2[i11] - satL2[i10] - satL2[i01] + satL2[i00];
+        const meanL = sumL / cnt;
+        const variance = sumL2 / cnt - meanL * meanL;
+
+        if (variance < bestVar) {
+          bestVar = variance;
+          bestR = (satR[i11] - satR[i10] - satR[i01] + satR[i00]) / cnt;
+          bestG = (satG[i11] - satG[i10] - satG[i01] + satG[i00]) / cnt;
+          bestB = (satB[i11] - satB[i10] - satB[i01] + satB[i00]) / cnt;
+        }
+      }
+
+      const o = (imgRow + x) * 4;
+      out[o] = bestR <= 0 ? 0 : bestR >= 255 ? 255 : (bestR + 0.5) | 0;
+      out[o + 1] = bestG <= 0 ? 0 : bestG >= 255 ? 255 : (bestG + 0.5) | 0;
+      out[o + 2] = bestB <= 0 ? 0 : bestB >= 255 ? 255 : (bestB + 0.5) | 0;
+      out[o + 3] = data[o + 3];
+    }
+  }
+
+  data.set(out);
+}
+
+/**
+ * Applies the selected geometric / painterly stylize filter to RGBA pixel data in-place.
+ * No-op when `mode === 'none'`.
+ */
+export function applyStylizeFilterToRgba(
+  data: Uint8ClampedArray,
+  width: number,
+  height: number,
+  mode: ImageStylizeMode,
+  scale: number,
+  outline: number
+): void {
+  if (mode === 'none' || width <= 0 || height <= 0 || data.length < width * height * 4) return;
+  if (mode === 'hex-cells') {
+    applyHexCellsFilter(data, width, height, scale, outline);
+  } else if (mode === 'voronoi-facets') {
+    applyVoronoiFacetsFilter(data, width, height, scale, outline);
+  } else if (mode === 'posterize') {
+    applyPosterizeFilter(data, width, height, scale);
+  } else if (mode === 'kuwahara') {
+    applyKuwaharaFilter(data, width, height, scale);
+  }
+}
+
 /**
  * Renders only the geometric oriented/flipped/straightened preview onto `targetCanvas`
  * (without HDR or tone adjustments) so interactive modals can cache the base pixels
@@ -965,7 +1418,7 @@ export function renderOrientedPreviewToCanvas(
     maxPreviewDim
   );
   const ctx = targetCanvas.getContext('2d', { willReadFrequently: true });
-  if (ctx && hasToneAdjustments(transforms)) {
+  if (ctx && (hasToneAdjustments(transforms) || hasStylizeFilter(transforms))) {
     const imgData = ctx.getImageData(0, 0, dims.width, dims.height);
     if (hasHdrAdjustments(transforms)) {
       applyHdrToneMapToRgba(
@@ -977,12 +1430,24 @@ export function renderOrientedPreviewToCanvas(
         transforms.highlights
       );
     }
-    applyToneAdjustmentsToRgba(
-      imgData.data,
-      transforms.brightness,
-      transforms.contrast,
-      transforms.saturation
-    );
+    if (hasToneAdjustments(transforms)) {
+      applyToneAdjustmentsToRgba(
+        imgData.data,
+        transforms.brightness,
+        transforms.contrast,
+        transforms.saturation
+      );
+    }
+    if (hasStylizeFilter(transforms)) {
+      applyStylizeFilterToRgba(
+        imgData.data,
+        dims.width,
+        dims.height,
+        transforms.stylizeMode,
+        transforms.stylizeScale,
+        transforms.stylizeOutline
+      );
+    }
     ctx.putImageData(imgData, 0, 0);
   }
 
@@ -1046,7 +1511,7 @@ export function renderTransformedImageToCanvas(
   ctx.drawImage(source, -rawWidth / 2, -rawHeight / 2, rawWidth, rawHeight);
   ctx.restore();
 
-  if (hasToneAdjustments(transforms)) {
+  if (hasToneAdjustments(transforms) || hasStylizeFilter(transforms)) {
     const imgData = ctx.getImageData(0, 0, dims.workingWidth, dims.workingHeight);
     if (hasHdrAdjustments(transforms)) {
       applyHdrToneMapToRgba(
@@ -1058,12 +1523,24 @@ export function renderTransformedImageToCanvas(
         transforms.highlights
       );
     }
-    applyToneAdjustmentsToRgba(
-      imgData.data,
-      transforms.brightness,
-      transforms.contrast,
-      transforms.saturation
-    );
+    if (hasToneAdjustments(transforms)) {
+      applyToneAdjustmentsToRgba(
+        imgData.data,
+        transforms.brightness,
+        transforms.contrast,
+        transforms.saturation
+      );
+    }
+    if (hasStylizeFilter(transforms)) {
+      applyStylizeFilterToRgba(
+        imgData.data,
+        dims.workingWidth,
+        dims.workingHeight,
+        transforms.stylizeMode,
+        transforms.stylizeScale,
+        transforms.stylizeOutline
+      );
+    }
     ctx.putImageData(imgData, 0, 0);
   }
 
@@ -1090,6 +1567,10 @@ export function summarizeImageTransforms(t: ImageTransforms): string | null {
     t.saturation !== 0
   ) {
     parts.push('Tone');
+  }
+  if (t.stylizeMode !== 'none') {
+    const label = IMAGE_STYLIZE_OPTIONS.find((opt) => opt.id === t.stylizeMode)?.shortLabel;
+    if (label) parts.push(label);
   }
   return parts.length > 0 ? parts.join(' · ') : null;
 }

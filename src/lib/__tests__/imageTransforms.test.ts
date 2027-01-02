@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyHdrToneMapToRgba,
+  applyStylizeFilterToRgba,
   applyToneAdjustmentsToRgba,
   clampCropRect,
   computeHdrLuminanceBase,
@@ -10,6 +11,7 @@ import {
   flipTransforms,
   getOrientedDimensions,
   getTransformedDimensions,
+  hasStylizeFilter,
   imageTransformsEqual,
   isDefaultImageTransforms,
   MIN_CROP_FRACTION,
@@ -17,6 +19,7 @@ import {
   rotateTransforms90,
   summarizeImageTransforms,
   validateImageTransforms,
+  type ImageStylizeMode,
   type ImageTransforms,
 } from '../imageTransforms';
 
@@ -319,5 +322,49 @@ describe('imageTransforms', () => {
     expect(clamped.height).toBe(MIN_CROP_FRACTION);
     expect(clamped.x).toBe(0);
     expect(clamped.y).toBeCloseTo(1 - MIN_CROP_FRACTION, 5);
+  });
+
+  it('validates, summarizes, and renders all 4 Stylize & Shapes filters distinctly', () => {
+    const parsed = validateImageTransforms({
+      stylizeMode: 'hex-cells',
+      stylizeScale: 150,
+      stylizeOutline: -20,
+    });
+    expect(parsed.stylizeMode).toBe('hex-cells');
+    expect(parsed.stylizeScale).toBe(100);
+    expect(parsed.stylizeOutline).toBe(0);
+    expect(hasStylizeFilter(parsed)).toBe(true);
+    expect(isDefaultImageTransforms(parsed)).toBe(false);
+    expect(summarizeImageTransforms(parsed)).toBe('Hex');
+
+    const w = 64;
+    const h = 48;
+    const src = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const o = (y * w + x) * 4;
+        src[o] = Math.round((x / (w - 1)) * 235 + 10);
+        src[o + 1] = Math.round((y / (h - 1)) * 220 + 15);
+        src[o + 2] = Math.round((((x * 3 + y * 5) % 64) / 63) * 200 + 25);
+        src[o + 3] = 255;
+      }
+    }
+
+    const modes: ImageStylizeMode[] = ['hex-cells', 'voronoi-facets', 'posterize', 'kuwahara'];
+    const signatures = new Set<string>();
+    for (const mode of modes) {
+      const copy = new Uint8ClampedArray(src);
+      applyStylizeFilterToRgba(copy, w, h, mode, 45, 50);
+      expect(Array.from(copy)).not.toEqual(Array.from(src));
+      const sample = [
+        (10 * w + 12) * 4,
+        (24 * w + 32) * 4,
+        (36 * w + 48) * 4,
+      ]
+        .map((o) => `${copy[o]},${copy[o + 1]},${copy[o + 2]}`)
+        .join('|');
+      signatures.add(sample);
+    }
+    expect(signatures.size).toBe(4);
   });
 });
