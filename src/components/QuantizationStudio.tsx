@@ -102,13 +102,13 @@ const QuantizationStudioShell: FC = () => {
 
       {/* Main Workspace: Tool Rail + Canvas Stage + Inspector (BottomSheet when compact) */}
       <div className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0">
-        <ToolRail orientation="vertical" className="hidden @2xl/studio:flex" />
+        <ToolRail orientation="vertical" />
         <CanvasStage isCompact={isCompact} />
         <Inspector isCompact={isCompact} />
       </div>
 
       {/* Mobile / Narrow Bottom Tool Bar */}
-      <ToolRail orientation="horizontal" className="flex @2xl/studio:hidden" />
+      <ToolRail orientation="horizontal" />
     </FullscreenShell>
   );
 };

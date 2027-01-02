@@ -1,6 +1,12 @@
 /**
- * Reusable Radix Toolbar + Tooltip rail for boilerplate studios.
- * Ships with Pan (V) and Zoom (Z) plus optional studio-specific `extraTools`.
+ * Reusable Radix Toolbar + Tooltip rail for interactive studios.
+ * Ships with Pan (V) and Zoom (Z) by default (customizable via `baseTools`)
+ * plus optional studio-specific `extraTools`.
+ *
+ * When `responsive` is true (default), vertical rails automatically show only
+ * at `@2xl/studio`+ (`hidden @2xl/studio:flex`) and horizontal rails show only
+ * below `@2xl/studio` (`flex @2xl/studio:hidden`), preventing desktop/mobile
+ * rail mismatches across studios.
  */
 import type { FC, ReactNode } from 'react';
 import * as Toolbar from '@radix-ui/react-toolbar';
@@ -14,16 +20,28 @@ export interface StudioToolItem {
   icon: ReactNode;
 }
 
-const DEFAULT_NAV_TOOLS: StudioToolItem[] = [
+export const DEFAULT_NAV_TOOLS: ReadonlyArray<StudioToolItem> = [
   { id: 'pan', label: 'Move / Pan', hotkey: 'V', icon: <IconPan /> },
   { id: 'zoom', label: 'Zoom (Alt-click out)', hotkey: 'Z', icon: <IconZoom /> },
 ];
 
-export interface StudioToolRailProps {
-  orientation: 'vertical' | 'horizontal';
+export interface StudioToolRailConfig {
   activeTool: string;
   onSelectTool: (toolId: string) => void;
+  /** Optional callback fired when clicking an already-active tool attempts to toggle it off. */
+  onDeselectTool?: (currentToolId: string) => void;
+  /** Override base navigation tools (defaults to Pan + Zoom). */
+  baseTools?: ReadonlyArray<StudioToolItem>;
+  /** Studio-specific tools rendered after a divider. */
   extraTools?: ReadonlyArray<StudioToolItem>;
+  /** Accessible label for the inner ToggleGroup. */
+  groupAriaLabel?: string;
+}
+
+export interface StudioToolRailProps extends StudioToolRailConfig {
+  orientation: 'vertical' | 'horizontal';
+  /** Automatically apply `@2xl/studio` responsive visibility matching `orientation` (default: true). */
+  responsive?: boolean;
   className?: string;
 }
 
@@ -31,10 +49,19 @@ export const StudioToolRail: FC<StudioToolRailProps> = ({
   orientation,
   activeTool,
   onSelectTool,
+  onDeselectTool,
+  baseTools = DEFAULT_NAV_TOOLS,
   extraTools = [],
+  groupAriaLabel = 'Studio navigation and tools',
+  responsive = true,
   className = '',
 }) => {
   const isVertical = orientation === 'vertical';
+  const visibilityCls = responsive
+    ? isVertical
+      ? 'hidden @2xl/studio:flex'
+      : 'flex @2xl/studio:hidden'
+    : 'flex';
 
   const renderTool = (tool: StudioToolItem) => (
     <Tooltip.Root key={tool.id}>
@@ -69,22 +96,30 @@ export const StudioToolRail: FC<StudioToolRailProps> = ({
         orientation={orientation}
         loop
         aria-label="Studio tools"
-        className={`flex shrink-0 z-30 bg-paper-bg dark:bg-carbon-bg ${
+        className={`${visibilityCls} shrink-0 z-30 bg-paper-bg dark:bg-carbon-bg ${
           isVertical
             ? 'flex-col items-center gap-1 py-2 px-1.5 border-r border-paper-border dark:border-carbon-border'
-            : 'flex-row items-center justify-center gap-1 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-paper-border dark:border-carbon-border overflow-x-auto'
+            : 'flex-row items-center gap-1 px-2 pt-1.5 pb-[max(0.375rem,env(safe-area-inset-bottom))] border-t border-paper-border dark:border-carbon-border overflow-x-auto'
         } ${className}`}
       >
         <Toolbar.ToggleGroup
           type="single"
-          aria-label="Studio navigation and tools"
+          aria-label={groupAriaLabel}
           value={activeTool}
           onValueChange={(next) => {
-            if (next) onSelectTool(next);
+            if (next) {
+              onSelectTool(next);
+            } else if (onDeselectTool) {
+              onDeselectTool(activeTool);
+            }
           }}
-          className={`flex ${isVertical ? 'flex-col items-center gap-1' : 'flex-row items-center gap-1'}`}
+          className={`flex ${
+            isVertical
+              ? 'flex-col items-center gap-1'
+              : 'flex-row items-center gap-1 mx-auto min-w-max'
+          }`}
         >
-          {DEFAULT_NAV_TOOLS.map(renderTool)}
+          {baseTools.map(renderTool)}
           {extraTools.length > 0 && (
             <Toolbar.Separator
               className={

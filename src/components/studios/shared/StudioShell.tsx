@@ -21,6 +21,7 @@ import * as Toast from '@radix-ui/react-toast';
 import { FullscreenShell } from './FullscreenShell';
 import { StudioToastHost, type StudioNotice } from './StudioToastHost';
 import { StudioShortcutsDialog, type StudioShortcutItem } from './StudioShortcutsDialog';
+import { StudioToolRail, type StudioToolRailConfig } from './StudioToolRail';
 
 export interface StudioShellProps {
   studioTitle: string;
@@ -37,8 +38,12 @@ export interface StudioShellProps {
   isShortcutsOpen?: boolean;
   onShortcutsOpenChange?: (open: boolean) => void;
   header: ReactNode;
-  toolRailDesktop: ReactNode;
-  toolRailMobile: ReactNode;
+  /** Standardized responsive tool rail config (renders desktop left rail + mobile bottom rail automatically). */
+  toolRail?: StudioToolRailConfig;
+  /** Optional custom desktop tool rail override (legacy). */
+  toolRailDesktop?: ReactNode;
+  /** Optional custom mobile tool rail override (legacy). */
+  toolRailMobile?: ReactNode;
   stage: ReactNode;
   inspector: ReactNode;
   overlays?: ReactNode;
@@ -57,6 +62,7 @@ export const StudioShell: FC<StudioShellProps> = ({
   isShortcutsOpen = false,
   onShortcutsOpenChange,
   header,
+  toolRail,
   toolRailDesktop,
   toolRailMobile,
   stage,
@@ -149,7 +155,7 @@ export const StudioShell: FC<StudioShellProps> = ({
           onDrop={handleDrop}
           className="relative flex-1 min-h-0 flex flex-col @2xl/studio:flex-row overflow-hidden min-w-0"
         >
-          {toolRailDesktop}
+          {toolRail ? <StudioToolRail orientation="vertical" {...toolRail} /> : toolRailDesktop}
           {stage}
           {inspector}
 
@@ -167,7 +173,7 @@ export const StudioShell: FC<StudioShellProps> = ({
           )}
         </div>
 
-        {toolRailMobile}
+        {toolRail ? <StudioToolRail orientation="horizontal" {...toolRail} /> : toolRailMobile}
         <StudioToastHost notices={notices} onDismiss={onDismissNotice} />
       </FullscreenShell>
     </Toast.Provider>
