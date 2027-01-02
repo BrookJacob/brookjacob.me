@@ -1,23 +1,29 @@
 /**
- * Watercolor Studio — Shallow-Water Capillary Flow, Coffee-Ring Drying & Granulation Sim
+ * Watercolor Studio — Automatic Shallow-Water Capillary Flow, Paper Saturation,
+ * Coffee-Ring Evaporation & Granulation Settle/Lift Sim
  *
- * Pure TypeScript module (zero DOM dependencies) implementing Curtis et al.
- * watercolor pigment transport in 8-band Kubelka–Munk space:
- *   1. Valley-seeking capillary advection guided by 300gsm paper heightmap.
+ * Pure TypeScript module (zero DOM dependencies) implementing Curtis et al. +
+ * Section 15 watercolor pigment transport in 8-band Kubelka–Munk space:
+ *   1. Shallow-water hydraulic head flow guided by 300gsm paper heightmap,
+ *      water depth, board-tilt gravity, and damp-wash outward bloom surges.
  *   2. Outward evaporation flux (coffee-ring effect): water evaporates fastest at
- *      puddle boundaries, pulling suspended pigment outward from wash centers to
- *      create luminous translucent interiors and authentic darkened drying rims.
- *   3. Board-tilt gravity flow & bottom-edge bead pooling.
- *   4. Per-pigment mineral granulation trapping (heavy pigments settle into low
- *      paper valleys and flocculate while water continues past them).
- *   5. 8-band K-M subtractive pigment transport so colliding wet yellow & blue
- *      washes bleed into luminous green instead of muddy RGB averages.
+ *      puddle boundaries (`dryingSpeed`), pulling suspended pigment outward from wash
+ *      centers to create luminous translucent interiors and authentic darkened rims.
+ *   3. Separate suspended (`susp`) vs. settled (`dep`) pigment layers: heavy mineral
+ *      granulating pigments settle into deep paper valleys while staining pigments
+ *      resist re-lifting under subsequent glazes.
+ *   4. Paper fiber absorption (`water -> sat`) scaled by `paperAbsorbency` (cotton vs.
+ *      cellulose / hot-press) plus conservative capillary dampness creep.
+ *   5. 8-band K–M subtractive pigment transport so colliding wet yellow & blue washes
+ *      bleed into luminous green instead of muddy RGB averages.
  */
+import { DEFAULT_LIVE_PHYSICS_CONFIG } from './liveWatercolorConfig';
 import {
   FAST_BANDS,
   ks8ToSrgbBytes,
   rgbBytesToK8,
 } from './pastelMixing';
+import type { PaperWetnessState } from './watercolorTypesAndComposite';
 
 function clamp(v: number, min: number, max: number): number {
   return v < min ? min : v > max ? max : v;
@@ -36,7 +42,7 @@ export interface WatercolorFluidPassInput {
   wetWater: Float32Array;
   /** Per-pixel granulation factor [0..1] for the active pass. */
   wetGranulation: Float32Array;
-  /** Per-pixel staining factor [0..1] for the active pass (reduces mobility slightly). */
+  /** Per-pixel staining factor [0..1] for the active pass (reduces mobility & lifting). */
   wetStain: Float32Array;
   /** Output coffee-ring / backrun rim intensity [0..1] accumulated for this pass. */
   outEdgeRing: Float32Array;
@@ -50,14 +56,23 @@ export interface WatercolorFluidPassInput {
   granulationBoost: number;
   /** Number of fluid advection iterations (2..10). */
   iterations: number;
+  /** Paper fiber absorbency [0.1..1.0] (100% cotton cold-press ~0.62, hot-press ~0.4, cellulose ~0.82). */
+  paperAbsorbency?: number;
+  /** Drying / evaporation speed multiplier [0..2.5] (default 1.0). */
+  dryingSpeed?: number;
+  /** Brush mechanical agitation [0..1] governing re-lifting of settled pigment (default 0.35). */
+  brushAgitation?: number;
+  /** Paper wetness regime ('damp' activates paper saturation bloom surges). */
+  paperWetness?: PaperWetnessState;
 }
 
 const HALF_RES_THRESHOLD = 1350;
 
 /**
  * Runs iterative shallow-water capillary advection, outward coffee-ring pigment
- * migration, board-tilt gravity drift, and mineral granulation settling in-place
- * on a single wet watercolor wash pass.
+ * migration, board-tilt gravity drift, mineral granulation settling (`susp -> dep`),
+ * paper saturation absorption (`water -> sat`), and edge-accelerated evaporation
+ * in-place on a single wet watercolor wash pass.
  */
 export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): void {
   const {
@@ -76,10 +91,15 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
   const n = width * height;
   if (n <= 0) return;
 
+  const cfg = DEFAULT_LIVE_PHYSICS_CONFIG;
   const waterLoad = clamp(input.waterLoad, 0.08, 1.0);
   const coffeeRing = clamp(input.coffeeRingStrength, 0, 1.0);
   const granBoost = clamp(input.granulationBoost, 0.2, 1.8);
-  const gravity = Math.sin((clamp(input.boardTiltDeg, 0, 35) * Math.PI) / 180) * 0.55;
+  const absorbency = clamp(input.paperAbsorbency ?? 0.6, 0.1, 1.0);
+  const dryingSpeed = clamp(input.dryingSpeed ?? 1.0, 0, 2.5);
+  const agitation = clamp(input.brushAgitation ?? 0.35, 0, 1.0);
+  const isDampPaper = input.paperWetness === 'damp';
+  const gravity = Math.sin((clamp(input.boardTiltDeg, 0, 35) * Math.PI) / 180) * cfg.tiltGravityGain;
   const useHalfRes = Math.max(width, height) > HALF_RES_THRESHOLD;
 
   const sw = useHalfRes ? Math.ceil(width / 2) : width;
@@ -89,17 +109,21 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
 
   let curM = new Float32Array(sn);
   let nxtM = new Float32Array(sn);
+  const depM = new Float32Array(sn);
   let curW = new Float32Array(sn);
   let nxtW = new Float32Array(sn);
+  const curSat = new Float32Array(sn);
+  const nxtSat = new Float32Array(sn);
   let curK = new Float32Array(sn * FAST_BANDS);
   let nxtK = new Float32Array(sn * FAST_BANDS);
+  const depK = new Float32Array(sn * FAST_BANDS);
 
   const simPaper = useHalfRes ? new Float32Array(sn) : paperHeight;
   const simMask = useHalfRes ? new Float32Array(sn) : maskingMap;
   const simGran = useHalfRes ? new Float32Array(sn) : wetGranulation;
   const simStain = useHalfRes ? new Float32Array(sn) : wetStain;
   const scratchK = new Float32Array(FAST_BANDS);
-  const wetS = 0.36; // low scattering S for transparent watercolor in solution
+  const wetS = 0.36;
 
   let anyWet = false;
   if (useHalfRes) {
@@ -133,6 +157,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         const inv = 1 / cnt;
         curM[sp] = sm * inv;
         curW[sp] = swv * inv;
+        if (isDampPaper && curW[sp] > 0.02) curSat[sp] = 0.32;
         simPaper[sp] = sph * inv;
         simMask[sp] = smask * inv;
         simGran[sp] = sgr * inv;
@@ -147,6 +172,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       if (wv > 0.02 && m > 0.005) anyWet = true;
       curM[p] = m;
       curW[p] = wv;
+      if (isDampPaper && wv > 0.02) curSat[p] = 0.32;
       if (m > 1e-4) {
         const j = p * 3;
         rgbBytesToK8(wetRgb[j], wetRgb[j + 1], wetRgb[j + 2], wetS, scratchK, 0);
@@ -158,11 +184,15 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
 
   if (!anyWet) return;
 
-  // Scratch buffer marking puddle boundary proximity so evaporation pulls pigment outward
   const boundaryProx = new Float32Array(sn);
   const flowBase = 0.19 + waterLoad * 0.28;
   const valleyGain = 2.6 + granBoost * 1.5;
   const dryBleed = 0.16 * waterLoad;
+  const evapPullScale = coffeeRing * (0.75 + dryingSpeed * 0.6);
+  const absorbStep = cfg.absorbRate * absorbency * 1.2;
+  const creepStep = cfg.capillaryCreepRate * absorbency;
+  const evapStep = cfg.baseEvapRate * dryingSpeed * 1.25;
+  const liftScale = cfg.baseLiftRate + agitation * cfg.agitationLiftGain * 0.25;
 
   for (let iter = 0; iter < iters; iter++) {
     nxtM.fill(0);
@@ -188,6 +218,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       }
     }
 
+    // Flow & 8-band K-M advection
     for (let y = 0; y < sh; y++) {
       const row = y * sw;
       for (let x = 0; x < sw; x++) {
@@ -209,7 +240,6 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         const gran = simGran[p];
         const stain = simStain[p];
 
-        // Granulating pigments trap strongly in deep paper valleys; smooth organics flow freely
         const valleyTrap = 1 - clamp((1 - ph) * gran * granBoost * 0.72, 0, 0.78);
         const stainMobility = 1 - stain * 0.25;
 
@@ -217,38 +247,46 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
 
         if (x > 0 && simMask[p - 1] < 0.88) {
           const nbW = curW[p - 1];
-          const damp = nbW > 0.015 ? 1.0 : w > 0.2 ? dryBleed : 0;
+          const nbSat = curSat[p - 1];
+          const damp = nbW > 0.015 || nbSat > 0.03 ? 1.0 : w > 0.2 ? dryBleed : 0;
           if (damp > 0) {
             const dh = ph - simPaper[p - 1];
-            const evapPull = boundaryProx[p - 1] * coffeeRing * 1.35;
-            wL = damp * (Math.max(0.04, 0.22 + dh * valleyGain) + evapPull);
+            const evapPull = boundaryProx[p - 1] * evapPullScale;
+            const bloomPush = nbSat > 0.08 && w > nbW + 0.14 ? (w - nbW) * cfg.bloomPushGain * 0.55 : 0;
+            wL = damp * (Math.max(0.04, 0.22 + dh * valleyGain) + evapPull + bloomPush);
           }
         }
         if (x + 1 < sw && simMask[p + 1] < 0.88) {
           const nbW = curW[p + 1];
-          const damp = nbW > 0.015 ? 1.0 : w > 0.2 ? dryBleed : 0;
+          const nbSat = curSat[p + 1];
+          const damp = nbW > 0.015 || nbSat > 0.03 ? 1.0 : w > 0.2 ? dryBleed : 0;
           if (damp > 0) {
             const dh = ph - simPaper[p + 1];
-            const evapPull = boundaryProx[p + 1] * coffeeRing * 1.35;
-            wR = damp * (Math.max(0.04, 0.22 + dh * valleyGain) + evapPull);
+            const evapPull = boundaryProx[p + 1] * evapPullScale;
+            const bloomPush = nbSat > 0.08 && w > nbW + 0.14 ? (w - nbW) * cfg.bloomPushGain * 0.55 : 0;
+            wR = damp * (Math.max(0.04, 0.22 + dh * valleyGain) + evapPull + bloomPush);
           }
         }
         if (y > 0 && simMask[p - sw] < 0.88) {
           const nbW = curW[p - sw];
-          const damp = nbW > 0.015 ? 1.0 : w > 0.2 ? dryBleed : 0;
+          const nbSat = curSat[p - sw];
+          const damp = nbW > 0.015 || nbSat > 0.03 ? 1.0 : w > 0.2 ? dryBleed : 0;
           if (damp > 0) {
             const dh = ph - simPaper[p - sw];
-            const evapPull = boundaryProx[p - sw] * coffeeRing * 1.35;
-            wU = damp * (Math.max(0.02, 0.22 + dh * valleyGain - gravity) + evapPull);
+            const evapPull = boundaryProx[p - sw] * evapPullScale;
+            const bloomPush = nbSat > 0.08 && w > nbW + 0.14 ? (w - nbW) * cfg.bloomPushGain * 0.55 : 0;
+            wU = damp * (Math.max(0.02, 0.22 + dh * valleyGain - gravity) + evapPull + bloomPush);
           }
         }
         if (y + 1 < sh && simMask[p + sw] < 0.88) {
           const nbW = curW[p + sw];
-          const damp = nbW > 0.015 ? 1.0 : w > 0.2 ? dryBleed : 0;
+          const nbSat = curSat[p + sw];
+          const damp = nbW > 0.015 || nbSat > 0.03 ? 1.0 : w > 0.2 ? dryBleed : 0;
           if (damp > 0) {
             const dh = ph - simPaper[p + sw];
-            const evapPull = boundaryProx[p + sw] * coffeeRing * 1.35;
-            wD = damp * (Math.max(0.04, 0.22 + dh * valleyGain + gravity) + evapPull);
+            const evapPull = boundaryProx[p + sw] * evapPullScale;
+            const bloomPush = nbSat > 0.08 && w > nbW + 0.14 ? (w - nbW) * cfg.bloomPushGain * 0.55 : 0;
+            wD = damp * (Math.max(0.04, 0.22 + dh * valleyGain + gravity) + evapPull + bloomPush);
           }
         }
 
@@ -262,9 +300,8 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
           continue;
         }
 
-        // Rim pixels retain pigment arriving from interior (coffee-ring edge pinning)
-        const rimPin = 1 - boundaryProx[p] * coffeeRing * 0.58;
-        const outFrac = clamp(flowBase * w * valleyTrap * stainMobility * rimPin, 0, 0.58);
+        const rimPin = 1 - boundaryProx[p] * coffeeRing * cfg.rimPinStrength;
+        const outFrac = clamp(flowBase * w * valleyTrap * stainMobility * rimPin, 0, cfg.maxPigmentOutflowFrac);
         const keep = 1 - outFrac;
         const hasMass = m > 1e-6;
 
@@ -272,7 +309,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         if (hasMass) {
           for (let b = 0; b < FAST_BANDS; b++) nxtK[kOff + b] += curK[kOff + b] * keep;
         }
-        const waterOut = outFrac * 0.42;
+        const waterOut = clamp(outFrac * 0.42, 0, cfg.maxWaterOutflowFrac);
         nxtW[p] += w * (1 - waterOut);
 
         const invSum = 1 / sumW;
@@ -325,9 +362,106 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
     const tm = curM; curM = nxtM; nxtM = tm;
     const tw = curW; curW = nxtW; nxtW = tw;
     const tk = curK; curK = nxtK; nxtK = tk;
+
+    // Settle & Lift (susp <-> dep), Absorb (water -> sat), Edge-Accelerated Evaporation
+    for (let p = 0; p < sn; p++) {
+      const w = curW[p];
+      const ph = simPaper[p];
+      const gran = simGran[p];
+      const stain = simStain[p];
+      const kOff = p * FAST_BANDS;
+
+      // Lift low-staining settled pigment gently when water & agitation are active
+      const dm = depM[p];
+      if (w > 0.02 && dm > 1e-6) {
+        const liftFrac = clamp(liftScale * w * (1 - stain * 0.9), 0, 0.25);
+        if (liftFrac > 1e-5) {
+          const lifted = dm * liftFrac;
+          const keepD = 1 - liftFrac;
+          depM[p] = dm * keepD;
+          curM[p] += lifted;
+          for (let b = 0; b < FAST_BANDS; b++) {
+            const dk = depK[kOff + b] * liftFrac;
+            depK[kOff + b] *= keepD;
+            curK[kOff + b] += dk;
+          }
+        }
+      }
+
+      // Settle suspended pigment preferentially into low paper valleys for granulating minerals
+      const sm = curM[p];
+      if (sm > 1e-6) {
+        const settleFrac = clamp(
+          cfg.baseSettleRate * (1 + (1 - ph) * gran * granBoost * cfg.granulationValleyGain),
+          0,
+          0.42
+        );
+        const settled = sm * settleFrac;
+        const keepS = 1 - settleFrac;
+        depM[p] += settled;
+        curM[p] = sm * keepS;
+        for (let b = 0; b < FAST_BANDS; b++) {
+          const dk = curK[kOff + b] * settleFrac;
+          depK[kOff + b] += dk;
+          curK[kOff + b] *= keepS;
+        }
+      }
+
+      // Absorb surface water into paper saturation
+      if (w > 0.01 && simMask[p] < 0.88) {
+        const cap = Math.max(0, cfg.maxSaturation - curSat[p]);
+        const abs = Math.min(w * 0.3, cap, absorbStep);
+        curW[p] = w - abs;
+        curSat[p] += abs;
+      }
+
+      // Edge-accelerated evaporation
+      if (evapStep > 0 && curW[p] > 0) {
+        const evap = evapStep * (1 + boundaryProx[p] * cfg.edgeEvapMultiplier);
+        curW[p] = Math.max(0, curW[p] - evap);
+      }
+      nxtSat[p] = curSat[p];
+    }
+
+    // Conservative capillary damp creep in paper fibers
+    if (creepStep > 0.002) {
+      for (let y = 0; y < sh; y++) {
+        const row = y * sw;
+        for (let x = 0; x < sw; x++) {
+          const p = row + x;
+          const sP = curSat[p];
+          if (x + 1 < sw && simMask[p + 1] < 0.88) {
+            const sQ = curSat[p + 1];
+            if (sP > 0.02 || sQ > 0.02) {
+              const d = (sP - sQ) * creepStep;
+              nxtSat[p] -= d;
+              nxtSat[p + 1] += d;
+            }
+          }
+          if (y + 1 < sh && simMask[p + sw] < 0.88) {
+            const sQ = curSat[p + sw];
+            if (sP > 0.02 || sQ > 0.02) {
+              const d = (sP - sQ) * creepStep;
+              nxtSat[p] -= d;
+              nxtSat[p + sw] += d;
+            }
+          }
+        }
+      }
+      for (let p = 0; p < sn; p++) curSat[p] = Math.max(0, nxtSat[p]);
+    }
   }
 
-  // Resolve 8-band K/S back to RGB + write mass & water back to full-res buffers
+  // Recombine settled `dep` + mobile `susp` before writing back to full-res buffers
+  for (let p = 0; p < sn; p++) {
+    const dm = depM[p];
+    if (dm > 1e-6) {
+      curM[p] += dm;
+      const kOff = p * FAST_BANDS;
+      for (let b = 0; b < FAST_BANDS; b++) curK[kOff + b] += depK[kOff + b];
+    }
+  }
+
   if (useHalfRes) {
     const halfRgb = new Uint8ClampedArray(sn * 3);
     for (let sp = 0; sp < sn; sp++) {
@@ -357,8 +491,10 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
         const w00 = (1 - tx) * (1 - ty), w10 = tx * (1 - ty), w01 = (1 - tx) * ty, w11 = tx * ty;
         const gp = gRow + x;
         const m = curM[i00] * w00 + curM[i10] * w10 + curM[i01] * w01 + curM[i11] * w11;
+        const wv = curW[i00] * w00 + curW[i10] * w10 + curW[i01] * w01 + curW[i11] * w11;
+        const sv = curSat[i00] * w00 + curSat[i10] * w10 + curSat[i01] * w01 + curSat[i11] * w11;
         wetMass[gp] = clamp(m, 0, 1.8);
-        wetWater[gp] = clamp(curW[i00] * w00 + curW[i10] * w10 + curW[i01] * w01 + curW[i11] * w11, 0, 1);
+        wetWater[gp] = clamp(Math.max(wv, sv * 0.72), 0, 1);
         if (m > 1e-4) {
           const mw00 = curM[i00] * w00, mw10 = curM[i10] * w10, mw01 = curM[i01] * w01, mw11 = curM[i11] * w11;
           const invMw = 1 / Math.max(1e-6, mw00 + mw10 + mw01 + mw11);
@@ -374,7 +510,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
     for (let p = 0; p < n; p++) {
       const m = curM[p];
       wetMass[p] = clamp(m, 0, 1.8);
-      wetWater[p] = clamp(curW[p], 0, 1);
+      wetWater[p] = clamp(Math.max(curW[p], curSat[p] * 0.72), 0, 1);
       if (m > 1e-4) {
         const [rr, gg, bb] = ks8ToSrgbBytes(curK, p * FAST_BANDS, wetS * m);
         const j = p * 3;
@@ -384,6 +520,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
   }
 
   // Full-res drying backrun / coffee-ring rim calculation
+  const dryRingGain = 0.7 + dryingSpeed * 0.35;
   for (let y = 0; y < height; y++) {
     const row = y * width;
     for (let x = 0; x < width; x++) {
@@ -401,7 +538,7 @@ export function simulateWatercolorFluidPass(input: WatercolorFluidPassInput): vo
       const rim = Math.max(0, w - minNbW) * 1.45 + Math.max(0, w - meanNbW) * 0.85;
 
       const edgeVal = clamp(
-        rim * (0.45 + coffeeRing * 0.95) * (0.5 + waterLoad * 0.6) * clamp(m * 1.5, 0, 1),
+        rim * (0.45 + coffeeRing * 0.95) * (0.5 + waterLoad * 0.6) * dryRingGain * clamp(m * 1.5, 0, 1),
         0,
         1
       );

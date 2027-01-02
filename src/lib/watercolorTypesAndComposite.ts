@@ -446,6 +446,12 @@ export interface WatercolorParams {
   dryBrushAmount: number;
   /** Granulation emphasis multiplier (0.2..1.6). */
   granulationBoost: number;
+  /** Paper fiber absorbency (0.1..1.0; auto-tuned by cotton/cellulose & finish). */
+  paperAbsorbency?: number;
+  /** Evaporation / drying speed multiplier (0..2.5) driving coffee-ring rim darkening. */
+  dryingSpeed?: number;
+  /** Brush agitation (0..1) controlling underlayer re-lifting & Neocolor II dissolution. */
+  brushAgitation?: number;
   /** Wet-to-dry drying lightening shift (0.05..0.28; watercolor dries lighter than it looks wet). */
   dryingShift: number;
   /** Optional sparing white gouache pinpoint highlights (0..1, Section 8). */
@@ -496,6 +502,9 @@ export const DEFAULT_WATERCOLOR_PARAMS: WatercolorParams = {
   chargingAmount: 0.42,
   dryBrushAmount: 0.25,
   granulationBoost: 1.0,
+  paperAbsorbency: 0.6,
+  dryingSpeed: 1.0,
+  brushAgitation: 0.35,
   dryingShift: 0.14,
   whiteGouacheHighlights: 0,
   textures: {

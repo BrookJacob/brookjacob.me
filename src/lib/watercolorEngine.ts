@@ -1450,6 +1450,19 @@ export function generateWatercolor(
       }
     }
 
+    const defaultAbsorbency =
+      params.paperFiber === 'cellulose'
+        ? 0.8
+        : params.paperFinish === 'hot-press'
+          ? 0.42
+          : params.paperFinish === 'rough'
+            ? 0.72
+            : 0.6;
+    const effectiveAbsorbency = params.paperAbsorbency ?? defaultAbsorbency;
+    const effectiveDryingSpeed =
+      params.dryingSpeed ?? (params.paperFiber === 'cellulose' ? 1.35 : 1.0);
+    const effectiveAgitation = params.brushAgitation ?? 0.35;
+
     simulateWatercolorFluidPass({
       width,
       height,
@@ -1466,6 +1479,10 @@ export function generateWatercolor(
       coffeeRingStrength: styleCoffeeRing * 0.65,
       granulationBoost: granScale,
       iterations: options.previewOnly ? 2 : 4,
+      paperAbsorbency: effectiveAbsorbency,
+      dryingSpeed: effectiveDryingSpeed,
+      brushAgitation: effectiveAgitation,
+      paperWetness: params.paperWetness,
     });
 
     const coveredPx = lockWetPassOntoSurface(0.22, false);
@@ -1728,6 +1745,15 @@ export function generateWatercolor(
       ? Math.max(2, Math.round(baseIters * 0.5))
       : clamp(Math.round(baseIters * styleFluidMult), 2, 9);
 
+    const passDefaultAbsorbency =
+      params.paperFiber === 'cellulose'
+        ? 0.8
+        : params.paperFinish === 'hot-press'
+          ? 0.42
+          : params.paperFinish === 'rough'
+            ? 0.72
+            : 0.6;
+
     simulateWatercolorFluidPass({
       width,
       height,
@@ -1747,6 +1773,10 @@ export function generateWatercolor(
           : styleCoffeeRing * (0.55 + params.edgeSoftness * 0.45),
       granulationBoost: granScale,
       iterations: fluidIters,
+      paperAbsorbency: params.paperAbsorbency ?? passDefaultAbsorbency,
+      dryingSpeed: params.dryingSpeed ?? (params.paperFiber === 'cellulose' ? 1.35 : 1.0),
+      brushAgitation: params.brushAgitation ?? 0.35,
+      paperWetness: passWetness,
     });
 
     // Step 2c: Lock dried glaze layer optically onto the paper surface via K-M transmittance

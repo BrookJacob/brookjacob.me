@@ -1790,6 +1790,33 @@ export const WatercolorStudio: FC<WatercolorStudioProps> = ({ initialImageSrc })
                     onChange={(v) => updateParams({ waterLoad: v }, 'waterLoad')}
                   />
                   <SliderField
+                    label="Brush Agitation (Soft ↔ Lifting)"
+                    value={params.brushAgitation ?? 0.35}
+                    min={0}
+                    max={1.0}
+                    step={0.05}
+                    valueDisplay={`${Math.round((params.brushAgitation ?? 0.35) * 100)}%`}
+                    onChange={(v) => updateParams({ brushAgitation: v }, 'brushAgitation')}
+                  />
+                  <SliderField
+                    label="Paper Absorbency"
+                    value={params.paperAbsorbency ?? 0.6}
+                    min={0.1}
+                    max={1.0}
+                    step={0.05}
+                    valueDisplay={`${Math.round((params.paperAbsorbency ?? 0.6) * 100)}%`}
+                    onChange={(v) => updateParams({ paperAbsorbency: v }, 'paperAbsorbency')}
+                  />
+                  <SliderField
+                    label="Drying Speed (Rim Darkening)"
+                    value={params.dryingSpeed ?? 1.0}
+                    min={0}
+                    max={2.5}
+                    step={0.1}
+                    valueDisplay={`${(params.dryingSpeed ?? 1.0).toFixed(1)}×`}
+                    onChange={(v) => updateParams({ dryingSpeed: v }, 'dryingSpeed')}
+                  />
+                  <SliderField
                     label="Wet-to-Dry Shift"
                     value={params.dryingShift}
                     min={0.05}
