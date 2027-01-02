@@ -20,6 +20,44 @@ import {
 import { IconClose, STUDIO_TAB_TRIGGER_CLS } from '../studios/shared';
 
 const PLAN_STORAGE_KEY = 'brookjacob-watercolor-starter-plan-v1';
+const NC2_EXERCISES_STORAGE_KEY = 'brookjacob-watercolor-nc2-exercises-v1';
+
+const NEOCOLOR_FIVE_WAYS = [
+  {
+    title: '1. Draw, then wet',
+    detail: 'Apply color dry and brush over it with water. Some stroke texture usually survives, especially where you pressed hard.',
+  },
+  {
+    title: '2. Draw into wet paper',
+    detail: 'Lines turn soft, rich, and dense. They are harder to move afterwards.',
+  },
+  {
+    title: '3. Lift from the stick',
+    detail: 'Stroke a wet brush directly on the crayon and paint with it like pan watercolor.',
+  },
+  {
+    title: '4. Make a palette',
+    detail: 'Scribble heavy patches on scrap watercolor paper or a palette, then pick up and mix with a brush.',
+  },
+  {
+    title: '5. Draw over a dry wash',
+    detail: 'Adds crisp, broken wax texture on top of soft color.',
+  },
+] as const;
+
+const NEOCOLOR_DIFFERENCES = [
+  { label: 'Pressure sets strength', detail: 'Light pressure dissolves into a pale tint. Heavy pressure gives strong color and more leftover line.' },
+  { label: 'Water amount sets surviving line', detail: 'A damp brush keeps the drawing. A wet, scrubbed brush dissolves much more of it.' },
+  { label: 'Underpaintings move', detail: 'Neocolor II stays rewettable—brush a second layer gently and once, or draw it dry over the first and wet only where needed.' },
+  { label: 'Lighter over darker works dry', detail: 'Lighter colors can partly cover darker ones when applied dry. Wetting them then mixes the two.' },
+  { label: 'Wax resist needs water-resistant wax', detail: 'Use a water-resistant crayon such as Neocolor I or a white candle.' },
+] as const;
+
+const NEOCOLOR_EXERCISES = [
+  { id: 'nc1', task: 'Make a swatch card: each color at light, medium, and heavy pressure, with half of each patch wetted.' },
+  { id: 'nc2', task: 'Wet identical patches with a damp brush, a loaded brush, and a scrubbing motion. Compare what survives.' },
+  { id: 'nc3', task: 'Repeat the Pear in Sunlight project, drawing each layer lightly with Neocolor II before wetting it.' },
+] as const;
 
 const TWO_WEEK_PLAN = [
   { id: 'd1', days: 'Days 1–2', task: 'Flat and graded washes (tilt board ~15°, pick up the bottom bead)' },
@@ -66,11 +104,14 @@ export const CrashCourseGuideDrawer: FC<CrashCourseGuideDrawerProps> = ({
   onLoadPearStudy,
 }) => {
   const [checkedDays, setCheckedDays] = useState<Record<string, boolean>>({});
+  const [checkedNcExercises, setCheckedNcExercises] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     try {
       const raw = localStorage.getItem(PLAN_STORAGE_KEY);
       if (raw) setCheckedDays(JSON.parse(raw) as Record<string, boolean>);
+      const rawNc = localStorage.getItem(NC2_EXERCISES_STORAGE_KEY);
+      if (rawNc) setCheckedNcExercises(JSON.parse(rawNc) as Record<string, boolean>);
     } catch {
       // ignore storage failure
     }
@@ -81,6 +122,18 @@ export const CrashCourseGuideDrawer: FC<CrashCourseGuideDrawerProps> = ({
       const next = { ...prev, [id]: !prev[id] };
       try {
         localStorage.setItem(PLAN_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage failure
+      }
+      return next;
+    });
+  };
+
+  const toggleNcExercise = (id: string) => {
+    setCheckedNcExercises((prev) => {
+      const next = { ...prev, [id]: !prev[id] };
+      try {
+        localStorage.setItem(NC2_EXERCISES_STORAGE_KEY, JSON.stringify(next));
       } catch {
         // ignore storage failure
       }
@@ -115,6 +168,7 @@ export const CrashCourseGuideDrawer: FC<CrashCourseGuideDrawerProps> = ({
               <Tabs.Trigger value="water" className={STUDIO_TAB_TRIGGER_CLS}>Water Control</Tabs.Trigger>
               <Tabs.Trigger value="underpainting" className={STUDIO_TAB_TRIGGER_CLS}>5 Underpaintings</Tabs.Trigger>
               <Tabs.Trigger value="pear" className={STUDIO_TAB_TRIGGER_CLS}>Pear Study</Tabs.Trigger>
+              <Tabs.Trigger value="neocolor" className={STUDIO_TAB_TRIGGER_CLS}>Neocolor II</Tabs.Trigger>
               <Tabs.Trigger value="problems" className={STUDIO_TAB_TRIGGER_CLS}>Fixes &amp; 2-Week Plan</Tabs.Trigger>
             </Tabs.List>
 
@@ -239,6 +293,69 @@ export const CrashCourseGuideDrawer: FC<CrashCourseGuideDrawerProps> = ({
               <p className="text-[11px] italic text-paper-muted dark:text-carbon-muted m-0">
                 Paint it three times on postcard-sized 300gsm cotton sheets. The third will surprise you.
               </p>
+            </Tabs.Content>
+
+            <Tabs.Content value="neocolor" className="p-5 overflow-y-auto flex-1 min-h-0 space-y-4 text-xs focus:outline-none">
+              <div className="p-3 rounded-xl border border-indigo-500/35 bg-indigo-500/10">
+                <div className="font-serif text-sm font-bold">Watercolor Basics with Neocolor II</div>
+                <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 mt-0.5 leading-relaxed">
+                  Neocolor II is a water-soluble wax pastel: treat it as drawing you can partly turn into paint. The color starts dry on paper and stays rewettable.
+                </p>
+              </div>
+
+              <div>
+                <h3 className="font-serif text-sm font-bold mb-2">Five Ways to Use Them</h3>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {NEOCOLOR_FIVE_WAYS.map((way) => (
+                    <div
+                      key={way.title}
+                      className="p-2.5 rounded-lg border border-paper-border dark:border-carbon-border bg-paper-border/10 dark:bg-carbon-border/15"
+                    >
+                      <div className="font-semibold">{way.title}</div>
+                      <p className="text-[11px] text-paper-muted dark:text-carbon-muted m-0 mt-1 leading-snug">
+                        {way.detail}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <h3 className="font-serif text-sm font-bold mb-2">What Changes from Tube Watercolor</h3>
+                <ul className="space-y-1.5 pl-4 m-0 list-disc text-paper-text dark:text-carbon-text leading-relaxed">
+                  {NEOCOLOR_DIFFERENCES.map((item) => (
+                    <li key={item.label}>
+                      <strong>{item.label}:</strong>{' '}
+                      <span className="text-paper-muted dark:text-carbon-muted">{item.detail}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div>
+                <h3 className="font-serif text-sm font-bold mb-2">Three Starter Exercises</h3>
+                <div className="space-y-1.5">
+                  {NEOCOLOR_EXERCISES.map((ex, idx) => (
+                    <label
+                      key={ex.id}
+                      className="flex items-start gap-2.5 p-2 rounded-lg border border-paper-border/70 dark:border-carbon-border/70 hover:bg-paper-border/15 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(checkedNcExercises[ex.id])}
+                        onChange={() => toggleNcExercise(ex.id)}
+                        className="mt-0.5 accent-paper-accent dark:accent-carbon-accent"
+                      />
+                      <span>
+                        <strong className="font-mono text-[11px] mr-1.5">#{idx + 1}:</strong>
+                        <span className={checkedNcExercises[ex.id] ? 'line-through text-paper-muted' : ''}>
+                          {ex.task}
+                        </span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
             </Tabs.Content>
 
             <Tabs.Content value="problems" className="p-5 overflow-y-auto flex-1 min-h-0 space-y-5 text-xs focus:outline-none">
